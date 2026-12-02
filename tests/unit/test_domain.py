@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from core.domain.agent import AgentSpec, instance_id, parse_instance_id
+from core.domain.agent import AgentInstance, AgentSpec, instance_id, parse_instance_id
 from core.domain.approval import APPROVAL_TTL, Approval, ApprovalError, ApprovalStatus
 from core.domain.budget import Budget
 from core.domain.policy import Decision, PolicyDecision
@@ -140,6 +140,8 @@ def test_tool_definition_validates_name_and_limits() -> None:
         description="Search a mailbox.",
         input_model=_SearchInput,
         risk=ToolRisk.READ,
+        external_effect=False,
+        returns_untrusted=True,
         timeout_s=10,
         max_output_chars=8000,
         idempotent=True,
@@ -204,3 +206,46 @@ def test_approval_rejects_inconsistent_states(overrides: dict[str, Any]) -> None
 def test_budget_limits_are_positive() -> None:
     with pytest.raises(ValidationError):
         Budget(max_steps=0, max_tokens=1, max_cost_usd=Decimal(1), timeout_s=1)
+
+
+def test_an_agent_instance_is_the_spec_bound_to_one_space() -> None:
+    spec = _spec(
+        tools=("mail.search",),
+        permissions={"mailboxes": ("example",), "label_prefixes": ("AF/",)},
+        can_delegate_to=("tracker",),
+    )
+    instance = spec.instantiate(Space.SYNAPTION, {"mailboxes": ("synaption_workspace",)})
+    assert (instance.id, instance.space) == ("email.synaption", Space.SYNAPTION)
+    assert (instance.version, instance.model, instance.tools) == (
+        spec.version,
+        spec.model,
+        spec.tools,
+    )
+    # The space's own values replace the spec's for the same key; other keys are kept.
+    assert instance.permissions == {
+        "mailboxes": ("synaption_workspace",),
+        "label_prefixes": ("AF/",),
+    }
+    assert instance.can_delegate_to == ("tracker.synaption",)
+    assert spec.instantiate(Space.PERSONAL).permissions["mailboxes"] == ("example",)
+    with pytest.raises(ValueError, match="does not run in space synaption"):
+        _spec(spaces=[Space.PERSONAL]).instantiate(Space.SYNAPTION)
+
+
+def test_an_agent_instance_keeps_to_its_space_and_lists_each_tool_once() -> None:
+    data = _spec().instantiate(Space.PERSONAL).model_dump()
+    with pytest.raises(ValidationError, match="its own space"):
+        AgentInstance.model_validate(data | {"id": "email.synaption"})
+    with pytest.raises(ValidationError, match="only inside its own space"):
+        AgentInstance.model_validate(data | {"can_delegate_to": ("tracker.synaption",)})
+    with pytest.raises(ValidationError, match="must not repeat"):
+        AgentInstance.model_validate(data | {"tools": ("mail.search", "mail.search")})
+
+
+def test_a_run_becomes_tainted_and_stays_tainted() -> None:
+    run = Run(space=Space.PERSONAL, task_id=uuid4(), agent_id="email.personal", started_at=NOW)
+    assert not run.tainted
+    tainted = run.taint()
+    assert tainted.tainted
+    assert tainted.taint().tainted
+    assert tainted.finish(RunStatus.DONE, NOW).tainted

@@ -2,7 +2,7 @@
 
 PostgreSQL 16 with pgvector. Schema changes are Alembic migrations in `db/migrations/`, applied by
 the one-shot `db-migrate` container (`make migrate` or `make up`). This page describes the schema
-after M3; the design decisions are in ADR 0002 (roles, RLS), ADR 0004 (embeddings) and ADR 0005
+after M2 and M3; the design decisions are in ADR 0002 (roles, RLS), ADR 0004 (embeddings) and ADR 0005
 (secrets, retention). How memory is written and searched is in [MEMORY.md](MEMORY.md).
 
 ## Roles
@@ -49,7 +49,7 @@ cannot point to a row in another space even when the writer could see both.
 | Table | Space roles may | Notes |
 | --- | --- | --- |
 | `tasks` | select, insert, update | `agent_id` must belong to the row's space. |
-| `runs` | select, insert, update | |
+| `runs` | select, insert, update | `tainted` can be set and never cleared. See below. |
 | `steps` | select, insert | |
 | `approvals` | select, insert, update | |
 | `message_content` | select, insert | Email bodies. `content_hash` must equal `sha256(content)`. |
@@ -65,6 +65,26 @@ when retention deletes the body. Every `SECURITY DEFINER` function sets
 
 `tests/db` discovers tables with a `space` column from the system catalog and fails if one lacks
 forced RLS, a policy for either space role, or an isolation seed.
+
+## Runs and taint
+
+`runs.tainted` records that a run has read text written by other people (PLAN G7,
+[RUNTIME.md](RUNTIME.md#taint-plan-g7)). It starts false.
+
+| Rule | Enforced by |
+| --- | --- |
+| A tainted run cannot become untainted. | Trigger `taint_is_permanent` on `runs`. |
+| The episode of a tainted run must be untrusted. | Trigger `follow_taint` on `memory_episodes`. |
+
+The episode trigger reads the run under a row lock (`FOR SHARE`). If another transaction is
+setting the flag at that moment, the insert waits for it and then sees the result, so a trusted
+episode cannot slip in while the taint is being written. A trusted episode written before the
+run was tainted stays as it is, and recording the taint is never refused.
+
+Both functions run as the inserting role, which sees only its own space's runs. The row lock
+needs `UPDATE` on `runs`, which the space roles have. If M4 replaces that grant
+([PLAN.md](PLAN.md), follow-ups), it must keep a column-level `UPDATE` or move the check into a
+function that may lock the row.
 
 ## Memory tables
 

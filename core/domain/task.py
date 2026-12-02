@@ -89,6 +89,8 @@ class Run(BaseModel):
     task_id: UUID
     agent_id: str
     status: RunStatus = RunStatus.RUNNING
+    # True once the run has read text written by other people (PLAN G7). Never goes back.
+    tainted: bool = False
     started_at: AwareDatetime
     finished_at: AwareDatetime | None = None
 
@@ -109,3 +111,6 @@ class Run(BaseModel):
         if status is RunStatus.RUNNING:
             raise ValueError("finish needs a final status")
         return self.model_validate(self.model_dump() | {"status": status, "finished_at": at})
+
+    def taint(self) -> "Run":
+        return self.model_validate(self.model_dump() | {"tainted": True})

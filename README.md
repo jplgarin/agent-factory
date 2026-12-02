@@ -8,7 +8,9 @@ This repository is public and contains code, docs and synthetic examples only. R
 lives in a separate private repository loaded through `AF_CONFIG_DIR`.
 
 **Status:** the foundation is being built. Done so far: M0 (repository, tooling, local stack), M1
-(database, space isolation, audit chain) and M3 (memory, context builder). No agents yet. See
+(database, space isolation, audit chain), M2 (model layer, runtime, tools, policy) and M3 (memory,
+context builder). The parts are tested but not yet wired into running workflows: that is M4. No
+agents yet. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
 
@@ -55,10 +57,12 @@ Temporal UI: http://127.0.0.1:8080.
 | `make test-integration` | Tests against the running stack |
 | `make migrate` | Create or update database roles, apply migrations |
 | `make eval` | Placeholder until M5b |
+| `make llm-smoke` | One live model call through the runtime (needs `AF_ANTHROPIC_API_KEY`) |
 | `make stats` | Memory and CPU per container |
 
 Schema, roles and the audit chain: [docs/DATABASE.md](docs/DATABASE.md). Memory, embeddings and the
-context builder: [docs/MEMORY.md](docs/MEMORY.md).
+context builder: [docs/MEMORY.md](docs/MEMORY.md). The agent loop, budgets, tools, policy, the
+model layer and the MCP client: [docs/RUNTIME.md](docs/RUNTIME.md).
 
 `core/` may import only the standard library and pydantic; a unit test enforces it. Vendor code goes
 under `integrations/`, processes under `apps/`.

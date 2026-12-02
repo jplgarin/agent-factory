@@ -1,0 +1,239 @@
+# Runtime, model layer, tools and policy
+
+How one agent run works (SPEC 4.2 and 4.6, M2 in the plan): the model proposes, and
+deterministic code decides what runs. Everything in `core/` here is pure: no network, no
+database, no clock. The two pieces that touch the outside, the Anthropic adapter and the MCP
+client, live under `integrations/`.
+
+| Part | Where |
+| --- | --- |
+| Messages, `LLMProvider`, scripted fake, cost arithmetic | `core/llm/` |
+| Tool definitions and the per-space registry | `core/domain/tool.py`, `core/tools/` |
+| Policy engine | `core/policy/` |
+| State machine, budgets, in-process runner | `core/runtime/` |
+| Anthropic adapter and price table | `integrations/llm/anthropic/` |
+| MCP client | `integrations/mcp_client/` |
+
+M2 delivers these parts and their tests. Running them as Temporal workflows and activities, with
+the agent registry, delegation and the approvals API, is M4.
+
+## The loop
+
+`AgentRuntime` is a state machine (PLAN G13, ADR 0001). It never does anything itself. It
+returns a command, the caller carries it out and reports back with an observation.
+
+```mermaid
+stateDiagram-v2
+  [*] --> PLAN: start(context)
+  PLAN --> ACT: the model proposed tool calls
+  ACT --> ACT: next call of the same reply
+  ACT --> PLAN: results go back to the model (OBSERVE)
+  PLAN --> PLAN: summary of older turns, or one correction of the answer
+  PLAN --> DONE: answer fits the output model
+  PLAN --> ESCALATED: model escalated or refused
+  PLAN --> FAILED: bad answer twice, or the model call failed
+  PLAN --> BUDGET_EXCEEDED
+  ACT --> BUDGET_EXCEEDED
+```
+
+| Command | The caller must | Observation it returns |
+| --- | --- | --- |
+| `CallLLM` | send the request to the model, within `timeout_s` | `LLMReplied`, or `LLMFailed` after its own retries |
+| `CallTool` | run the tool with the given arguments and idempotency key | `ToolReturned` (also for a tool that failed) |
+| `RequestApproval` | show the payload to the owner and wait | `ApprovalResolved`: approved, rejected or expired |
+| `Finish` | store the result; the run is over | none |
+
+Each step also returns the audit events to write. The state is plain data and survives being
+stored as JSON between steps, which is what a workflow does. The same observations always give
+the same state, commands and audit events.
+
+`core/runtime/local.py` carries out the commands in one process. It is used by tests, by the
+smoke test and later by evals. It is not durable, so real tasks do not use it.
+
+What the machine guarantees:
+
+- A `CallTool` command exists only for a call the policy engine allowed, or that the owner
+  approved after the engine asked. No other code path creates one.
+- A tool that fails, a call that is denied and arguments that do not validate are answers the
+  model receives. None of them ends the run.
+- Tool output is cut to the tool's `max_output_chars`. Output written by other people is fenced
+  with `core/untrusted.py`, the same fence the context builder uses.
+- The final answer must fit the agent's output model. One correction is allowed, then the run
+  fails with `invalid_output`.
+- The model can stop and hand the task to the owner with the built-in tool `runtime.escalate`.
+  A refusal by the model also ends the run as escalated.
+- Reporting something the machine is not waiting for raises `ProtocolError`. An approval can
+  only be answered with an approval decision for that same call.
+
+Calls of one reply are handled one after the other, in the order the model gave them, and their
+results go back together. Running independent calls in parallel can be added later without
+changing the commands.
+
+### Older turns are summarised
+
+When the estimated prompt is larger than `compact_over_tokens` (60,000 by default), the machine
+asks the model for a summary of the oldest turns and replaces them with it. The latest
+`keep_recent_exchanges` exchanges (2 by default) stay word for word. A later summary includes
+the earlier one. If the run is tainted, the summary is fenced like any untrusted text. A summary
+that fails is skipped and not tried again, so a run cannot loop on summaries.
+
+## Budgets
+
+A task has four hard limits (SPEC 2.8). They are checked before every command.
+
+| Budget | Counts | Stops the run when |
+| --- | --- | --- |
+| `max_steps` | Model calls and executed tool calls. A denied call is not a step. | steps used reach the limit |
+| `max_tokens` | Every token of every model call: prompt, cached and output | tokens used reach the limit, or the next prompt cannot fit |
+| `max_cost_usd` | Cost of every model call, computed here from the token counts | cost reaches the limit, or the next call might pass it |
+| `timeout_s` | Time since the run started, as reported by the caller | the time is used up |
+
+A run over budget ends with status `budget_exceeded` and a `BudgetExceeded` value naming the
+budget, the limit and what was used. It is a result, not an exception.
+
+Two details keep the limits hard:
+
+- Before a model call, the output it may produce is capped to what the token budget and the
+  cost budget still allow. The cost cap assumes the whole prompt is billed at the dearest rate.
+  If not even one output token fits, the call is not made.
+- Every command carries the time that is left, so the caller never waits longer than the run may
+  still take.
+
+Limits of this design, stated plainly:
+
+- The size of a prompt is estimated before the call (one token per three UTF-8 bytes) and
+  measured after it. For text the estimate runs high. If the provider counts more than the
+  estimate, the token or cost budget can be passed by the difference on that one call. The check
+  after the call then stops the run.
+- Time spent waiting for the owner's approval is not charged to the time budget. An approval has
+  its own 24 hour limit (SPEC 4.6). Without this, any task that needs an approval would time
+  out while waiting.
+
+Cost is computed in `core/llm/pricing.py` from the token counts a provider reports. A model
+without a price cannot be used: the run is refused before its first call.
+
+## Tools
+
+A `ToolDefinition` is written in this repository, next to the integration that serves the tool.
+Besides the name, the description and the input model, it states:
+
+| Field | Meaning |
+| --- | --- |
+| `risk` | `read`, `write` or `irreversible` |
+| `external_effect` | The tool can pass data to someone outside: sending a message, calling a URL the model chose |
+| `returns_untrusted` | The output holds text written by other people: an email, a web page, a file |
+| `timeout_s`, `max_output_chars`, `idempotent` | Limits and whether a repeat is harmless |
+| `argument_limits` | Which arguments are tied to a permission of the agent |
+
+`external_effect` and `returns_untrusted` have no default. Whoever adds a tool has to decide
+both.
+
+An argument limit says, for example, that `mailbox_id` must be one of the agent's `mailboxes`,
+or that every label must start with one of its `label_prefixes`. The allowed values belong to
+the agent instance and come from the private configuration (PLAN G5), so the public spec never
+holds a mailbox ID.
+
+A `ToolRegistry` holds the tools of one space. A tool that is switched off is not registered,
+so nothing can call it (ADR 0003). The model is shown only the tools the agent declares and
+the space has registered, plus `runtime.escalate`.
+
+## Policy
+
+`core.policy.engine.decide` is a pure function. The first rule that applies decides, and its
+name is recorded with the decision.
+
+| Order | Rule | Decision | When |
+| --- | --- | --- | --- |
+| 1 | `space.agent` | deny | The agent belongs to another space than the run |
+| 2 | `space.registry` | deny | The tool registry belongs to another space than the run |
+| 3 | `tool.undeclared` | deny | The agent's spec does not list the tool |
+| 4 | `tool.unregistered` | deny | The tool is not registered in this space |
+| 5 | `taint.external_effect` | deny | The run is tainted and the tool is irreversible or has an external effect |
+| 6 | `arguments.limit` | deny | An argument is outside what the agent's permissions allow |
+| 7 | `risk.irreversible` | require approval | The tool is irreversible |
+| 8 | `allow` | allow | None of the above |
+
+### Taint (PLAN G7)
+
+A run becomes tainted when it reads text written by other people. That happens when:
+
+- its context includes untrusted memory,
+- its brief was written by a run that was tainted,
+- a tool with `returns_untrusted` answers, or
+- the caller marks a result as untrusted, which is how the result of a tainted delegated run
+  will arrive in M4.
+
+Taint never goes away. A tainted run cannot call a tool that is irreversible or has an
+external effect, whatever the agent declares, and no approval is requested for such a call:
+the rule sits before the approval rule. So an email cannot talk an agent into sending
+something, even with the owner one click away from approving it.
+
+The database records the same fact: `runs.tainted` can be set and never cleared, and the
+episode of a tainted run must be untrusted ([DATABASE.md](DATABASE.md#runs-and-taint)).
+
+## Model layer
+
+`LLMProvider` has one method, `complete(request) -> response`. Requests and responses are
+provider-neutral: a system text, messages made of text, tool calls and tool results, the tools
+on offer, an output limit and an optional JSON schema for the answer. `FakeLLMProvider` replies
+from a script and is what every unit test uses (SPEC 6).
+
+The Anthropic adapter (`integrations/llm/anthropic/`, PLAN G1):
+
+- marks the system prompt and the tool definitions for prompt caching, since they are the same
+  on every call of a run,
+- sends the output schema as a JSON schema output format,
+- sends tool names with `__` in place of `.`,
+- turns API errors into a short kind and whether a retry can help. The API's own message is
+  dropped, because it can repeat prompt text,
+- does not retry by itself. Retrying belongs to the caller, so a workflow sees every attempt.
+
+Prices are in `integrations/llm/anthropic/pricing.py`, read from the documentation on
+2026-12-02, in USD per million tokens:
+
+| Model | Input | Output | Cache write (5 min) | Cache read |
+| --- | --- | --- | --- | --- |
+| `claude-haiku-5-5`, prompt up to 100,000 tokens | 0.10 | 0.50 | 0.125 | 0.01 |
+| `claude-haiku-5-5`, prompt over 100,000 tokens | 0.50 | 2.50 | 0.625 | 0.05 |
+| `claude-sonnet-5-5` | 2 | 10 | 2.50 | 0.10 |
+| `claude-opus-5-5` | 4 | 20 | 5 | 0.20 |
+
+Not verified yet: the adapter has been tested against a stub of the API, not against the API
+itself, because no key exists for this project yet. The first real call is the smoke test:
+
+```sh
+AF_ANTHROPIC_API_KEY=... make llm-smoke
+```
+
+It runs one synthetic task through the real runtime (a tool call, then a JSON answer), prints
+the token counts and the cost, and costs a fraction of a cent. It is run by hand, never in CI.
+
+## MCP client
+
+Every integration is an MCP server started by one space's worker as a child process and reached
+over stdin and stdout (ADR 0003). `integrations/mcp_client/client.py` does three things:
+
+1. **Checks the server on start-up.** The tools it lists are compared with the definitions
+   written in this repository. The server is refused if it offers a tool we do not define,
+   lacks one we do, lists one twice, or describes other arguments (the JSON schemas must be
+   equal). What a server says about its own safety is ignored.
+2. **Calls tools** with the tool's timeout. A tool that reports an error, fails or does not
+   answer in time gives an error output for the model. A server that is gone raises
+   `ToolUnavailableError`, which the caller may retry. Non-text content is named and not
+   passed on.
+3. **Keeps secrets apart.** A child process gets only the environment in its configuration,
+   plus PATH and the like. The worker's own variables, such as its database URL, are not
+   passed on. `McpToolExecutor` belongs to one space and refuses servers and commands of the
+   other.
+
+The executor checks the arguments against the input model again before the call. Checking the
+policy again at that point is added with the Temporal activity in M4.
+
+## What M4 adds on top
+
+- A Temporal workflow that carries out the commands as activities, with retries and the
+  idempotency key each `CallTool` already carries.
+- Writing the audit events and the `steps` rows of each transition, and setting `runs.tainted`
+  as soon as the state is tainted.
+- The agent registry, delegation as a child workflow, and approvals through the gateway.
+- One Anthropic key per space in the worker settings.

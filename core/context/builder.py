@@ -23,7 +23,7 @@ from core.context.documents import FileRef, Preferences, SpaceProfile
 from core.context.tokens import TokenCounter, Utf8TokenEstimator
 from core.domain.agent import parse_instance_id
 from core.domain.space import Space
-from core.domain.tool import ToolDefinition
+from core.domain.tool import ToolDefinition, ToolSpec
 from core.memory.models import Episode, MemoryMatch, Trust
 from core.untrusted import NOTICE, wrap_untrusted
 
@@ -139,16 +139,6 @@ class ContextBlock(BaseModel):
     sha256: str
 
 
-class ToolSpec(BaseModel):
-    """A tool as it is presented to the model."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str
-    description: str
-    input_schema: dict[str, JsonValue]
-
-
 class IncludedText(BaseModel):
     """A memory item or episode that went into the context: its ID and the hash of its text."""
 
@@ -259,14 +249,7 @@ def _render_brief(brief: BaseModel) -> str:
 
 
 def _tool_specs(tools: tuple[ToolDefinition, ...]) -> tuple[ToolSpec, ...]:
-    return tuple(
-        ToolSpec(
-            name=tool.name,
-            description=tool.description,
-            input_schema=tool.input_model.model_json_schema(),
-        )
-        for tool in sorted(tools, key=lambda tool: tool.name)
-    )
+    return tuple(tool.spec() for tool in sorted(tools, key=lambda tool: tool.name))
 
 
 def _render_tools(specs: tuple[ToolSpec, ...]) -> str:

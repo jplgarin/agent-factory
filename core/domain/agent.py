@@ -1,4 +1,5 @@
 import re
+from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Self
 
@@ -65,3 +66,51 @@ class AgentSpec(BaseModel):
         if space not in self.spaces:
             raise ValueError(f"agent {self.id} does not run in space {space.value}")
         return instance_id(self.id, space)
+
+    def instantiate(
+        self, space: Space, permissions: Mapping[str, tuple[str, ...]] | None = None
+    ) -> "AgentInstance":
+        """The agent as it runs in one space (PLAN G5).
+
+        `permissions` are the space's own values from the private configuration, such as its
+        mailbox IDs. They replace the spec's value for the same key.
+        """
+        return AgentInstance(
+            id=self.instance_id(space),
+            space=space,
+            version=self.version,
+            model=self.model,
+            tools=self.tools,
+            permissions={**self.permissions, **(permissions or {})},
+            budgets=self.budgets,
+            can_delegate_to=tuple(instance_id(agent, space) for agent in self.can_delegate_to),
+            max_delegation_depth=self.max_delegation_depth,
+        )
+
+
+class AgentInstance(BaseModel):
+    """One agent bound to exactly one space. Policy, budgets and audit key on its ID."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    space: Space
+    version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
+    model: str = Field(min_length=1)
+    tools: tuple[str, ...] = ()
+    permissions: dict[str, tuple[str, ...]] = Field(default_factory=dict[str, tuple[str, ...]])
+    budgets: Budget
+    can_delegate_to: tuple[str, ...] = ()
+    max_delegation_depth: int = Field(default=2, ge=0, le=5)
+
+    @model_validator(mode="after")
+    def _one_space(self) -> Self:
+        _, own_space = parse_instance_id(self.id)
+        if own_space is not self.space:
+            raise ValueError("an agent instance ID must end with its own space")
+        for other in self.can_delegate_to:
+            if parse_instance_id(other)[1] is not self.space:
+                raise ValueError("an agent delegates only inside its own space")
+        if len(set(self.tools)) != len(self.tools):
+            raise ValueError("tools must not repeat")
+        return self

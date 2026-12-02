@@ -19,6 +19,23 @@ SPEC 2.7 requires that a restart mid-task loses and duplicates nothing. SPEC 3 a
 9. **One Temporal namespace and task queue per space**, polled by that space's worker only (see ADR 0002). A workflow in one space cannot start a child in the other because the other namespace's worker does not exist in its process.
 10. **Code changes to workflows** use Temporal's patching API so in-flight runs replay safely.
 
+## Amendments from M2
+
+M2 implemented decision 1 in `core/runtime` ([RUNTIME.md](../RUNTIME.md)). Differences from the
+text above:
+
+1. **Commands.** The machine issues `CallLLM`, `CallTool`, `RequestApproval` and `Finish`.
+   `Escalate` and `Fail` are not separate commands: `Finish` carries a result whose status is
+   done, escalated, failed or budget exceeded, so a driver has one way to end a run. `Delegate`
+   arrives with delegation in M4.
+2. **The policy check is inside the step function**, not in the activity. A `CallTool` command
+   can only be created after the engine allowed the call. The activity repeats the check in M4.
+3. **Time waiting for an approval is not charged** to the run's time budget. Decision 7 gives an
+   approval its own 24 hour limit.
+4. **An in-process driver** (`core/runtime/local.py`) carries out the same commands for tests,
+   evals and the smoke test. It is not used for real tasks.
+5. **The idempotency key** of decision 4 is `<run id>:<step number>:<tool>`.
+
 ## Alternatives considered
 
 - *Agent loop entirely inside one activity*: simple, but a crash repeats every LLM and tool call in the loop, which breaks SPEC 2.7.
@@ -31,9 +48,9 @@ SPEC 2.7 requires that a restart mid-task loses and duplicates nothing. SPEC 3 a
 
 ## How it will be verified
 
-- Unit tests of the state machine (no Temporal).
+- Unit tests of the state machine (no Temporal). Done: `tests/unit/test_runtime.py`.
 - Durability test (SPEC 6): kill the worker after the provider call returns but before the activity completes; restart; assert the run finishes once and the side effect exists once.
-- Budget tests: each budget type produces a clean `BudgetExceeded` result.
+- Budget tests: each budget type produces a clean `BudgetExceeded` result. Done: `tests/unit/test_runtime_budgets.py`.
 - Replay test of recorded histories against the current workflow code.
 
 Unverified, to read in M4: current Temporal payload and history size limits.

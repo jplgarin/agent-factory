@@ -9,6 +9,7 @@ from uuid import UUID
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -23,6 +24,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -102,6 +104,8 @@ class RunRow(Base):
     status: Mapped[RunStatus] = mapped_column(RUN_STATUS)
     started_at: Mapped[datetime] = mapped_column(TIMESTAMP)
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    # Set once the run has read untrusted text (PLAN G7). A trigger refuses to clear it.
+    tainted: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 class StepRow(Base):
