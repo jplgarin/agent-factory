@@ -223,3 +223,24 @@ async def test_a_worker_refuses_a_task_of_the_other_space(harness: Harness) -> N
         )
     finally:
         await other.close()
+
+
+async def test_a_delegated_workflow_that_is_ended_from_outside_is_reported_to_the_delegator(
+    harness: Harness,
+) -> None:
+    """Someone ends the delegated workflow in Temporal while it waits for an approval. The
+    run that delegated is told the task did not finish, and goes on."""
+    harness.llm.script(LEAD, reply(delegate("d1", "email.personal")), final())
+    harness.llm.script(EMAIL, reply(call("c1", "mail.purge")))
+    request = harness.request(LEAD)
+    handle = await harness.start(request)
+    child = await harness.until("SELECT id FROM tasks WHERE parent_task_id = $1", request.task_id)
+    await harness.pending_approval(child["id"])
+    await harness.client.get_workflow_handle(str(child["id"])).terminate("test")
+    result = await asyncio.wait_for(handle.result(), timeout=30)
+    assert result.status is RunStatus.DONE
+    assert (await harness.told(LEAD))[0] == {
+        "type": "delegation_failed",
+        "reason": "child_workflow_failed",
+    }
+    assert result.usage.delegations == 0

@@ -399,26 +399,30 @@ class RunActivities:
         finished = (
             None if result is None else (result.status, record.at, result.model_dump(mode="json"))
         )
-        async with self._engine.begin() as conn:
-            if not await advance_run(
-                conn,
-                space=record.space,
-                run_id=record.run_id,
-                seq=record.seq,
-                tainted=record.tainted,
-                finished=finished,
-            ):
-                return
-            for draft in record.audit:
-                await append_event(conn, draft)
-            if result is None:
-                status = (
-                    TaskStatus.WAITING_APPROVAL if record.waiting_approval else TaskStatus.RUNNING
-                )
-                await set_task_status(conn, record.space, record.task_id, status)
-                return
-            await set_task_status(conn, record.space, record.task_id, TASK_STATUS_OF[result.status])
-            await self._remember(conn, record, result)
+        try:
+            async with self._engine.begin() as conn:
+                if not await advance_run(
+                    conn,
+                    space=record.space,
+                    run_id=record.run_id,
+                    seq=record.seq,
+                    tainted=record.tainted,
+                    finished=finished,
+                ):
+                    return
+                for draft in record.audit:
+                    await append_event(conn, draft)
+                if result is None:
+                    waiting = record.waiting_approval
+                    status = TaskStatus.WAITING_APPROVAL if waiting else TaskStatus.RUNNING
+                    await set_task_status(conn, record.space, record.task_id, status)
+                    return
+                final = TASK_STATUS_OF[result.status]
+                await set_task_status(conn, record.space, record.task_id, final)
+                await self._remember(conn, record, result)
+        except RunRecordError:
+            # A transition out of order, or for a run that is not there: a retry cannot help.
+            raise _fatal("record_out_of_order") from None
 
     async def _remember(
         self, conn: AsyncConnection, record: RecordTransition, result: RunResult

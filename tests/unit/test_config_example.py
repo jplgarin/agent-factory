@@ -11,7 +11,9 @@ def _files() -> list[Path]:
     out: list[Path] = []
     for name in SCANNED:
         path = ROOT / name
-        out.extend(p for p in ([path] if path.is_file() else path.rglob("*")) if p.is_file())
+        found = [path] if path.is_file() else path.rglob("*")
+        # Compiled files hold the same strings as their sources, run together with bytes.
+        out.extend(p for p in found if p.is_file() and "__pycache__" not in p.parts)
     return out
 
 

@@ -19,6 +19,10 @@ from core.orchestration.registry import AgentRegistry
 from core.runtime.machine import RuntimeSettings
 from core.tools.registry import ToolRegistry
 
+# Temporal refuses a payload over 2 MB (docs.temporal.io, self-hosted defaults, read
+# 2026-12-02). A model request close to that is not sent: the run fails with a reason.
+MAX_REQUEST_BYTES = 1_500_000
+
 
 class CatalogError(Exception):
     pass
@@ -33,6 +37,7 @@ class Catalog:
     outputs: Mapping[str, type[BaseModel]]
     prices: PriceTable
     settings: RuntimeSettings = field(default_factory=RuntimeSettings)
+    max_request_bytes: int = MAX_REQUEST_BYTES
 
     def __post_init__(self) -> None:
         if self.agents.space is not self.space or self.tools.space is not self.space:

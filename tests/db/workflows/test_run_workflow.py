@@ -4,14 +4,18 @@ Temporal, with every step written to the database."""
 import uuid
 from typing import Any
 
+from temporalio.worker import Replayer
+
+from apps.worker.worker import DATA_CONVERTER, workflow_runner
+from apps.worker.workflows import AgentRunWorkflow
 from core.audit.chain import verify_chain
 from core.domain.task import RunStatus
 from core.llm.provider import LLMError
 from core.orchestration.brief import TaskBrief
 from core.runtime.ports import ToolUnavailableError
 from db.audit import load_chain
-from tests.db.workflows.conftest import EMAIL, Harness, output
-from tests.unit.runtime_fakes import call, final, reply, search
+from tests.db.workflows.conftest import EMAIL, LEAD, Harness, output
+from tests.unit.runtime_fakes import PURGE, call, delegate, final, reply, search
 
 
 async def _run_row(harness: Harness, task_id: uuid.UUID) -> Any:
@@ -178,3 +182,55 @@ async def test_a_run_over_budget_ends_as_budget_exceeded(harness: Harness) -> No
     assert result.exceeded.kind.value == "steps"
     task = await harness.row("SELECT status FROM tasks WHERE id = $1", request.task_id)
     assert task["status"] == "budget_exceeded"
+
+
+async def test_a_recorded_run_replays_against_the_current_code(harness: Harness) -> None:
+    """ADR 0001: after a restart Temporal replays a run from its history, and the workflow
+    code must reach the same commands. This run has a delegation, a tool call and an
+    approval in it."""
+    harness.llm.script(LEAD, reply(delegate("d1", "email.personal")), final())
+    # The approval comes first: once the search has tainted the run, no irreversible tool
+    # may be asked for at all.
+    harness.llm.script(EMAIL, reply(call("c1", PURGE.name)), reply(search("c2")), final())
+    harness.tools.answer("mail.search", output("one message"))
+    harness.tools.answer(PURGE.name, output("purged"))
+    request = harness.request(LEAD)
+    handle = await harness.start(request)
+    child = await harness.until("SELECT id FROM tasks WHERE parent_task_id = $1", request.task_id)
+    approval_id = await harness.pending_approval(child["id"])
+    await harness.decide(child["id"], approval_id, approved=True)
+    result = await handle.result()
+    assert result.status is RunStatus.DONE
+    replayer = Replayer(
+        workflows=[AgentRunWorkflow],
+        workflow_runner=workflow_runner(),
+        data_converter=DATA_CONVERTER,
+    )
+    for workflow_id in (str(request.task_id), str(child["id"])):
+        history = await harness.client.get_workflow_handle(workflow_id).fetch_history()
+        await replayer.replay_workflow(history)
+
+
+async def test_a_task_that_cannot_begin_ends_as_failed_with_its_reason(harness: Harness) -> None:
+    (harness.config_dir / "spaces" / "personal" / "prompts" / "email.md").unlink()
+    request, result = await harness.run()
+    assert (result.status, result.reason) == (RunStatus.FAILED, "config_error")
+    assert harness.llm.requests == []
+    task = await harness.row("SELECT status FROM tasks WHERE id = $1", request.task_id)
+    assert task["status"] == "failed"
+    run = await _run_row(harness, request.task_id)
+    assert (run["status"], run["transition_seq"]) == ("failed", 1)
+
+
+async def test_a_model_request_too_big_for_one_payload_is_not_sent(harness: Harness) -> None:
+    """Temporal refuses large payloads. The run ends with a reason instead of getting stuck
+    on a request it can never schedule."""
+    object.__setattr__(harness.catalog, "max_request_bytes", 3000)
+    harness.llm.script(EMAIL, reply(call("c1", "tracker.get_status")), final())
+    harness.tools.answer("tracker.get_status", output("x" * 2000))
+    request, result = await harness.run()
+    assert (result.status, result.reason) == (RunStatus.FAILED, "llm_request_too_large")
+    # The first request fitted; the second, with the tool's output in it, did not.
+    assert len(harness.llm.of(EMAIL)) == 1
+    task = await harness.row("SELECT status FROM tasks WHERE id = $1", request.task_id)
+    assert task["status"] == "failed"

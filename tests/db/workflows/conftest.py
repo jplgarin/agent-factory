@@ -142,9 +142,10 @@ def build_catalog(space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Catalog
 
 
 @dataclass
-class Harness:
-    env: WorkflowEnvironment
-    client: Client
+class Bench:
+    """The activities of one space with the test database and fakes behind them. Enough to
+    call an activity directly, the way a retry would."""
+
     database: Database
     space: Space
     catalog: Catalog
@@ -155,7 +156,6 @@ class Harness:
     engine: AsyncEngine
     conn: asyncpg.Connection
     config_dir: Path
-    task_ids: list[uuid.UUID] = field(default_factory=list[uuid.UUID])
 
     def request(self, agent: AgentSpec = EMAIL, **overrides: Any) -> RunRequest:
         data: dict[str, Any] = {
@@ -168,21 +168,6 @@ class Harness:
             "requested_by": "owner",
         }
         return RunRequest.model_validate(data | overrides)
-
-    async def start(self, request: RunRequest) -> WorkflowHandle[Any, RunResult]:
-        self.task_ids.append(request.task_id)
-        return await self.client.start_workflow(
-            WORKFLOW,
-            request,
-            id=str(request.task_id),
-            task_queue=self.space.task_queue,
-            result_type=RunResult,
-        )
-
-    async def run(self, agent: AgentSpec = EMAIL, **overrides: Any) -> tuple[RunRequest, RunResult]:
-        request = self.request(agent, **overrides)
-        handle = await self.start(request)
-        return request, await asyncio.wait_for(handle.result(), timeout=60)
 
     async def told(self, agent: AgentSpec) -> list[dict[str, Any]]:
         """The tool results in the latest request to `agent`'s model, parsed where they are
@@ -229,6 +214,45 @@ class Harness:
                     return found
                 await asyncio.sleep(0.05)
 
+    async def events_of_run(self, run_id: uuid.UUID) -> list[tuple[str, dict[str, Any]]]:
+        rows = await self.conn.fetch(
+            "SELECT event_type, payload FROM audit_events WHERE run_id = $1 ORDER BY seq", run_id
+        )
+        return [(row["event_type"], json.loads(row["payload"])) for row in rows]
+
+    async def approve(self, approval_id: uuid.UUID, *, approved: bool = True) -> None:
+        """Record the owner's decision the only way it can be recorded: as the gateway."""
+        gateway = create_engine(self.database.gateway_url(self.space))
+        try:
+            async with gateway.begin() as conn:
+                await decide_approval(conn, approval_id, approved=approved, decided_by="owner")
+        finally:
+            await gateway.dispose()
+
+
+@dataclass
+class Harness(Bench):
+    """A bench with a Temporal server and a worker of the space running on it."""
+
+    env: WorkflowEnvironment
+    client: Client
+    task_ids: list[uuid.UUID] = field(default_factory=list[uuid.UUID])
+
+    async def start(self, request: RunRequest) -> WorkflowHandle[Any, RunResult]:
+        self.task_ids.append(request.task_id)
+        return await self.client.start_workflow(
+            WORKFLOW,
+            request,
+            id=str(request.task_id),
+            task_queue=self.space.task_queue,
+            result_type=RunResult,
+        )
+
+    async def run(self, agent: AgentSpec = EMAIL, **overrides: Any) -> tuple[RunRequest, RunResult]:
+        request = self.request(agent, **overrides)
+        handle = await self.start(request)
+        return request, await asyncio.wait_for(handle.result(), timeout=60)
+
     async def pending_approval(self, task_id: uuid.UUID) -> uuid.UUID:
         row = await self.until(
             "SELECT id FROM approvals WHERE task_id = $1 AND status = 'pending'", task_id
@@ -238,12 +262,7 @@ class Harness:
     async def decide(self, task_id: uuid.UUID, approval_id: uuid.UUID, *, approved: bool) -> None:
         """What the gateway does with the owner's decision: record it with the gateway's
         role, then signal the workflow."""
-        gateway = create_engine(self.database.gateway_url(self.space))
-        try:
-            async with gateway.begin() as conn:
-                await decide_approval(conn, approval_id, approved=approved, decided_by="owner")
-        finally:
-            await gateway.dispose()
+        await self.approve(approval_id, approved=approved)
         await self.signal(task_id, approval_id, approved=approved)
 
     async def signal(self, task_id: uuid.UUID, approval_id: uuid.UUID, *, approved: bool) -> None:
@@ -285,15 +304,9 @@ def specs() -> tuple[AgentSpec, ...]:
 
 
 @pytest.fixture
-async def harness(
-    request: pytest.FixtureRequest,
-    database: Database,
-    tmp_path: Path,
-    space: Space,
-    specs: tuple[AgentSpec, ...],
-) -> AsyncIterator[Harness]:
-    time_skipping = request.node.get_closest_marker("time_skipping") is not None
-    env = await _environment(time_skipping)
+async def bench(
+    database: Database, tmp_path: Path, space: Space, specs: tuple[AgentSpec, ...]
+) -> AsyncIterator[Bench]:
     catalog = build_catalog(space, specs)
     worker_catalog.install(catalog)
     engine = create_engine(database.space_url(space))
@@ -309,15 +322,23 @@ async def harness(
         channel=channel,
     )
     try:
-        async with build_worker(env.client, space, activities):
-            yield Harness(
-                env, env.client, database, space, catalog, llm, tools, channel, activities,
-                engine, conn, tmp_path,
-            )  # fmt: skip
+        yield Bench(
+            database, space, catalog, llm, tools, channel, activities, engine, conn, tmp_path
+        )
     finally:
         worker_catalog.uninstall(space)
         await conn.close()
         await engine.dispose()
+
+
+@pytest.fixture
+async def harness(request: pytest.FixtureRequest, bench: Bench) -> AsyncIterator[Harness]:
+    time_skipping = request.node.get_closest_marker("time_skipping") is not None
+    env = await _environment(time_skipping)
+    try:
+        async with build_worker(env.client, bench.space, bench.activities):
+            yield Harness(**vars(bench), env=env, client=env.client)
+    finally:
         await env.shutdown()
 
 

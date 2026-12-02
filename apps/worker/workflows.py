@@ -11,6 +11,7 @@ restart. Time comes from `workflow.now()` and IDs from `workflow.uuid4()`.
 """
 
 import asyncio
+import re
 from datetime import timedelta
 from uuid import UUID
 
@@ -42,7 +43,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from core.domain.approval import APPROVAL_TTL, ApprovalStatus
     from core.domain.task import RunStatus, TaskOrigin
-    from core.llm.models import LLMResponse
+    from core.llm.models import LLMRequest, LLMResponse
     from core.runtime.budget import RunUsage
     from core.runtime.machine import AgentRuntime, RunConfig
     from core.runtime.state import (
@@ -64,9 +65,6 @@ with workflow.unsafe.imports_passed_through():
         Transition,
     )
 
-# Temporal refuses a payload over 2 MB (docs.temporal.io, self-hosted defaults, read
-# 2026-12-02). A model request close to that is refused here, with a reason, instead.
-MAX_REQUEST_BYTES = 1_500_000
 # One attempt at a model call. The whole call, retries included, gets what the run has left.
 LLM_ATTEMPT_TIMEOUT_S = 300.0
 LLM_RETRY = RetryPolicy(
@@ -94,18 +92,21 @@ RECORD_TIMEOUT = timedelta(seconds=30)
 BEGIN_TIMEOUT = timedelta(seconds=120)
 # Room for the journal writes around a tool call, on top of the tool's own timeout.
 TOOL_MARGIN_S = 15.0
-_LABEL_MAX = 60
+_LABEL = re.compile(r"[a-z][a-z0-9_]{0,59}")
 
 
-def _label(error: ActivityError, default: str) -> str:
+def failure_label(error: ActivityError, default: str) -> str:
     """A short fixed name for why an activity failed. Never the failure's message."""
     cause = error.cause
     if isinstance(cause, temporal_errors.TimeoutError):
         return "timeout"
     kind = cause.type if isinstance(cause, ApplicationError) else None
-    if kind and len(kind) <= _LABEL_MAX and kind.replace("_", "a").isalnum() and kind.islower():
-        return kind
-    return default
+    return kind if kind and _LABEL.fullmatch(kind) else default
+
+
+def too_large(request: LLMRequest, limit: int) -> bool:
+    """Whether a model request is too big to travel through Temporal as one payload."""
+    return len(request.model_dump_json().encode()) > limit
 
 
 @workflow.defn(name=WORKFLOW)
@@ -116,6 +117,7 @@ class AgentRunWorkflow:
         # The approval that was opened for a tool call, by the call's ID.
         self._approvals: dict[str, UUID] = {}
         self._agent_version = ""
+        self._max_request_bytes = 0
 
     @workflow.signal(name=APPROVAL_SIGNAL)
     def resolve_approval(self, decision: ApprovalDecision) -> None:
@@ -145,8 +147,9 @@ class AgentRunWorkflow:
                 usage=RunUsage(),
                 tainted=request.tainted_brief,
             )
-        self._agent_version = plan.agent.version
         known = catalog.for_space(request.space)
+        self._agent_version = plan.agent.version
+        self._max_request_bytes = known.max_request_bytes
         runtime = AgentRuntime(
             RunConfig(
                 space=request.space,
@@ -217,7 +220,7 @@ class AgentRunWorkflow:
         return DelegationsReturned(outcomes=tuple(outcomes))
 
     async def _call_llm(self, command: CallLLM, state: RunState) -> Observation:
-        if len(command.request.model_dump_json().encode()) > MAX_REQUEST_BYTES:
+        if too_large(command.request, self._max_request_bytes):
             return LLMFailed(error="request_too_large")
         left = max(command.timeout_s, 1.0)
         try:
@@ -238,7 +241,7 @@ class AgentRunWorkflow:
                 retry_policy=LLM_RETRY,
             )
         except ActivityError as error:
-            return LLMFailed(error=_label(error, "error"))
+            return LLMFailed(error=failure_label(error, "error"))
         return LLMReplied(response=response)
 
     async def _call_tool(
@@ -257,7 +260,7 @@ class AgentRunWorkflow:
                 call_id=command.call_id,
                 output="the tool could not be run",
                 is_error=True,
-                error_type=_label(error, "unavailable"),
+                error_type=failure_label(error, "unavailable"),
             )
 
     async def _ask_owner(self, command: RequestApproval) -> ApprovalResolved:
