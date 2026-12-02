@@ -27,6 +27,22 @@ ALLOWED_DB_PASSWORDS = {
     "worker-personal": {"AF_PERSONAL_DB_PASSWORD"},
     "worker-synaption": {"AF_SYNAPTION_DB_PASSWORD"},
 }
+# Which Anthropic key each app container may receive: a worker its own space's, and the
+# gateway and the migration job none (docs/ORCHESTRATION.md).
+MODEL_KEYS = {"AF_ANTHROPIC_API_KEY_PERSONAL", "AF_ANTHROPIC_API_KEY_SYNAPTION"}
+ALLOWED_MODEL_KEYS = {
+    "worker-personal": {"AF_ANTHROPIC_API_KEY_PERSONAL"},
+    "worker-synaption": {"AF_ANTHROPIC_API_KEY_SYNAPTION"},
+}
+# The only part of the private configuration each container may see.
+CONFIG_MOUNTS = {
+    "worker-personal": [
+        "${AF_CONFIG_DIR_HOST:-./config.example}/spaces/personal:/config/spaces/personal:ro"
+    ],
+    "worker-synaption": [
+        "${AF_CONFIG_DIR_HOST:-./config.example}/spaces/synaption:/config/spaces/synaption:ro"
+    ],
+}
 _VAR = re.compile(r"\$\{([A-Z0-9_]+)")
 _URL_USER = re.compile(r"postgresql://([^:@/]+)")
 
@@ -78,3 +94,20 @@ def test_database_urls_log_in_as_the_matching_role() -> None:
     for name, roles in expected.items():
         urls = _strings(_services()[name].get("environment"))
         assert {user for url in urls for user in _URL_USER.findall(url)} == roles, name
+
+
+def test_each_worker_gets_only_its_own_model_key() -> None:
+    for name, service in _services().items():
+        assert _variables(service) & MODEL_KEYS == ALLOWED_MODEL_KEYS.get(name, set()), name
+
+
+def test_each_worker_sees_only_its_own_folder_of_the_private_configuration() -> None:
+    """The personal worker cannot read the synaption profile, and the gateway and the
+    migration job read no private configuration at all."""
+    for name, service in _services().items():
+        if service.get("image") != APP_IMAGE:
+            continue
+        mounts = [str(volume) for volume in service.get("volumes", [])]
+        assert mounts == CONFIG_MOUNTS.get(name, []), name
+        expected = "/config" if name in CONFIG_MOUNTS else None
+        assert (service.get("environment") or {}).get("AF_CONFIG_DIR") == expected, name

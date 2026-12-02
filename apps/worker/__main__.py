@@ -3,21 +3,29 @@ import signal
 
 import structlog
 from temporalio.client import Client
-from temporalio.worker import Worker
 
 from apps.shared.checks import database_check, temporal_check
 from apps.shared.logging import configure_logging
 from apps.shared.settings import WorkerSettings
-from apps.worker.activities import ping
+from apps.worker import catalog as worker_catalog
+from apps.worker.assembly import build_activities, build_catalog, build_engine
 from apps.worker.health_server import HealthServer
+from apps.worker.worker import DATA_CONVERTER, build_worker
 
 log = structlog.get_logger(__name__)
 
 
 async def run(settings: WorkerSettings) -> None:
     space = settings.space
-    client = await Client.connect(settings.temporal_address, namespace=space.temporal_namespace)
-    worker = Worker(client, task_queue=space.task_queue, activities=[ping])
+    catalog = build_catalog(space, settings.config_dir)
+    worker_catalog.install(catalog)
+    engine = build_engine(settings)
+    client = await Client.connect(
+        settings.temporal_address,
+        namespace=space.temporal_namespace,
+        data_converter=DATA_CONVERTER,
+    )
+    worker = build_worker(client, space, build_activities(settings, catalog, engine))
 
     async def worker_running() -> None:
         if not worker.is_running:
@@ -32,7 +40,13 @@ async def run(settings: WorkerSettings) -> None:
         settings.check_timeout_s,
     )
     port = await health.start(settings.health_host, settings.health_port)
-    log.info("worker_starting", task_queue=space.task_queue, health_port=port)
+    log.info(
+        "worker_starting",
+        task_queue=space.task_queue,
+        health_port=port,
+        agents=[agent.id for agent in catalog.agents.instances()],
+        model_configured=settings.anthropic_api_key is not None,
+    )
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -49,6 +63,7 @@ async def run(settings: WorkerSettings) -> None:
         if not worker_task.done():
             await worker.shutdown()
         await health.stop()
+        await engine.dispose()
     await worker_task
 
 

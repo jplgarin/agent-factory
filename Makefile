@@ -18,7 +18,7 @@ lint: ## Ruff lint and format check
 typecheck: ## Pyright (strict on core/)
 	uv run pyright
 
-test: ## Unit and database tests with coverage (database tests need Docker)
+test: ## Unit, database and workflow tests with coverage (needs Docker; downloads Temporal's test servers once)
 	uv run pytest --cov --cov-report=term
 	uv run coverage report --include='core/*' --fail-under=90
 

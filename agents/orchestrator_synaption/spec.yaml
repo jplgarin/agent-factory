@@ -1,0 +1,20 @@
+# The orchestrator of the synaption space (SPEC 4.5): it receives the owner's tasks, splits
+# them and hands the parts to the specialist agents of its space.
+id: orchestrator_synaption
+description: Receives the owner's tasks in the synaption space, splits them and delegates the parts.
+spaces: [synaption]
+version: 0.1.0
+model: claude-sonnet-5-5
+# Relative to the space's folder in the private configuration (config.example/README.md).
+system_prompt_path: prompts/orchestrator.md
+# An orchestrator acts only by delegating. It holds no tools of its own.
+tools: []
+output_schema: agents.outputs:Report
+budgets:
+  max_steps: 30
+  max_tokens: 200000
+  max_cost_usd: "1.00"
+  timeout_s: 900
+# No specialist agent exists yet. The first one, the email agent, arrives in M5.
+can_delegate_to: []
+max_delegation_depth: 2

@@ -35,8 +35,12 @@ class AgentSpec(BaseModel):
     spaces: tuple[Space, ...] = Field(min_length=1)
     version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     model: str = Field(min_length=1)
+    # Relative to the space's own folder in the configuration directory, so each space has
+    # its own prompt and a worker needs only its own space's folder.
     system_prompt_path: str = Field(min_length=1)
     tools: tuple[str, ...] = ()
+    # The name of the model the agent's answer must fit. For agents loaded from `agents/`
+    # it is `module:Class` of a class in that package.
     output_schema: str = Field(min_length=1)
     budgets: Budget
     permissions: dict[str, tuple[str, ...]] = Field(default_factory=dict[str, tuple[str, ...]])
@@ -55,7 +59,7 @@ class AgentSpec(BaseModel):
     def _relative_prompt_path(cls, value: str) -> str:
         path = PurePosixPath(value)
         if path.is_absolute() or ".." in path.parts:
-            raise ValueError("system_prompt_path must be relative to the config directory")
+            raise ValueError("system_prompt_path must be relative to the space's config folder")
         return value
 
     @model_validator(mode="after")

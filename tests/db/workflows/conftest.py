@@ -286,12 +286,6 @@ async def _environment(time_skipping: bool) -> WorkflowEnvironment:
         pytest.skip(f"no Temporal {kind} server here: {type(error).__name__}")
 
 
-def pytest_configure(config: pytest.Config) -> None:
-    config.addinivalue_line(
-        "markers", "time_skipping: needs the Temporal test server that jumps over waits"
-    )
-
-
 @pytest.fixture
 def space() -> Space:
     return Space.PERSONAL
