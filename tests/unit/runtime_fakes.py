@@ -396,6 +396,11 @@ class FakeTools:
         self._outputs = outputs
         self.commands: list[CallTool] = []
 
+    def answer(
+        self, tool: str, output: ToolOutput | Exception | Callable[[CallTool], ToolOutput]
+    ) -> None:
+        self._outputs[tool] = output
+
     async def execute(self, command: CallTool) -> ToolOutput:
         self.commands.append(command)
         output = self._outputs.get(command.tool)

@@ -368,7 +368,13 @@ class AgentRuntime:
                 config.agent.id,
                 {"step_no": state.usage.steps, "outcome": "failed", "error": observation.error},
             )
-            command = self._finish(work, RunStatus.FAILED, reason=f"llm_{observation.error}")
+            # A call that ended because the run's time ran out is the time budget at work.
+            over = self._over_budget(work)
+            command = (
+                self._finish(work, RunStatus.FAILED, reason=f"llm_{observation.error}")
+                if over is None
+                else self._stop(work, over)
+            )
         elif (
             isinstance(awaiting, AwaitingTool)
             and isinstance(observation, ToolReturned)

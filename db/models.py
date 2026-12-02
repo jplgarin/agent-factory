@@ -154,7 +154,6 @@ class ApprovalRow(Base):
     __table_args__ = (
         ForeignKeyConstraint(["space", "task_id"], ["tasks.space", "tasks.id"]),
         ForeignKeyConstraint(["space", "run_id"], ["runs.space", "runs.id"]),
-        UniqueConstraint("space", "run_id", "call_id"),
         CheckConstraint("expires_at > requested_at", name="expires_after_request"),
         CheckConstraint(
             "(status = 'pending') = (decided_at IS NULL)", name="decided_at_iff_resolved"
@@ -169,7 +168,7 @@ class ApprovalRow(Base):
     space: Mapped[Space] = mapped_column(SPACE)
     task_id: Mapped[UUID]
     run_id: Mapped[UUID]
-    # The tool call the approval is for. A run asks at most once per call.
+    # The tool call the approval is for, as the model numbered it, and the tool it names.
     call_id: Mapped[str] = mapped_column(Text)
     tool: Mapped[str] = mapped_column(Text)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)

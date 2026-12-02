@@ -258,9 +258,6 @@ def upgrade() -> None:
     # No code wrote approvals before this revision, so the new columns need no backfill.
     op.add_column("approvals", sa.Column("call_id", sa.Text(), nullable=False))
     op.add_column("approvals", sa.Column("tool", sa.Text(), nullable=False))
-    op.create_unique_constraint(
-        op.f("uq_approvals_space_run_id_call_id"), "approvals", ["space", "run_id", "call_id"]
-    )
     op.create_table(
         "tool_effects",
         sa.Column(
@@ -347,7 +344,6 @@ def downgrade() -> None:
     op.drop_table("tool_effects")
     op.execute("DROP FUNCTION tool_effects_finished_is_final()")
     op.execute("DROP TYPE tool_effect_status")
-    op.drop_constraint(op.f("uq_approvals_space_run_id_call_id"), "approvals", type_="unique")
     op.drop_column("approvals", "tool")
     op.drop_column("approvals", "call_id")
     op.drop_constraint(op.f("ck_runs_result_iff_finished"), "runs", type_="check")

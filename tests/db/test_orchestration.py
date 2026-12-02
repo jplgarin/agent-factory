@@ -21,7 +21,6 @@ from core.domain.task import Run, RunStatus, Task, TaskOrigin, TaskStatus
 from db.approvals import (
     ApprovalConflictError,
     ApprovalNotFoundError,
-    approval_for_call,
     decide_approval,
     expire_approval,
     get_approval,
@@ -334,27 +333,20 @@ async def test_opening_an_approval_twice_keeps_the_first(
 ) -> None:
     task_id = await seeds.task(worker, OWN)
     run_id = await seeds.run(worker, OWN, task_id)
-
-    def request() -> Approval:
-        return Approval.request(
-            space=OWN, task_id=task_id, run_id=run_id, payload={"tool": "mail.send_draft"}, at=NOW
-        )
-
-    first, second = request(), request()
+    first = Approval.request(
+        space=OWN, task_id=task_id, run_id=run_id, payload={"tool": "mail.send_draft"}, at=NOW
+    )
+    # The same approval as a retried activity sends it, with another payload by mistake.
+    again = first.model_copy(update={"payload": {"tool": "mail.purge"}})
     async with worker_engine.begin() as conn:
-        assert await open_approval(conn, first, call_id="c1", tool="mail.send_draft") == first.id
-        assert await open_approval(conn, second, call_id="c1", tool="mail.send_draft") == first.id
-        other = await open_approval(conn, second, call_id="c2", tool="mail.send_draft")
-        assert other == second.id
-        found = await approval_for_call(conn, OWN, run_id, "c1")
+        await open_approval(conn, first, call_id="c1", tool="mail.send_draft")
+        await open_approval(conn, again, call_id="c1", tool="mail.purge")
+        found = await get_approval(conn, OWN, first.id)
         assert found is not None
-        assert (found[0].id, found[0].status, found[1]) == (
-            first.id,
-            ApprovalStatus.PENDING,
-            "mail.send_draft",
-        )
-        assert await approval_for_call(conn, OWN, run_id, "c9") is None
-        assert await approval_for_call(conn, OTHER, run_id, "c1") is None
+        assert found.approval == first
+        assert (found.call_id, found.tool) == ("c1", "mail.send_draft")
+        assert await get_approval(conn, OTHER, first.id) is None
+        assert await get_approval(conn, OWN, uuid.uuid4()) is None
     decided = first.decide(approved=True, by="owner", at=NOW + timedelta(minutes=1))
     with pytest.raises(ValueError, match="opened as pending"):
         async with worker_engine.begin() as conn:

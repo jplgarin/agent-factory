@@ -11,7 +11,7 @@ from core.domain.task import RunStatus
 from core.llm.models import StopReason, TextPart
 from core.runtime.budget import BudgetExceeded, BudgetKind, RunUsage, elapsed_s, exceeded
 from core.runtime.machine import RuntimeSettings
-from core.runtime.state import CallLLM, CallTool, Finish, Phase, RequestApproval
+from core.runtime.state import CallLLM, CallTool, Finish, LLMFailed, Phase, RequestApproval
 from tests.unit.runtime_fakes import (
     MODEL,
     PRICES,
@@ -227,6 +227,19 @@ def test_time_waiting_for_the_owner_is_not_charged() -> None:
     run.llm(reply(search("c2")), seconds=two_hours + 51)
     assert _stopped(run, BudgetKind.TIME).used == 61
     assert run.events("budget_usage")[-1]["approval_wait_s"] == 7200
+
+
+def test_a_model_call_that_fails_once_the_time_is_used_up_stops_for_the_time_budget() -> None:
+    """The caller waits for a model call no longer than the run has left. When that wait
+    ends the call, the run stopped for its time budget, and that is what it reports."""
+    run = _run(timeout_s=60)
+    command = run.feed(LLMFailed(error="timeout"), seconds=60)
+    assert _stopped(run, BudgetKind.TIME).used == 60
+    assert command.result.reason is None
+    # A call that fails with time to spare is a failure of the model call.
+    early = _run(timeout_s=60)
+    command = early.feed(LLMFailed(error="timeout"), seconds=59)
+    assert (command.result.status, command.result.reason) == (RunStatus.FAILED, "llm_timeout")
 
 
 def test_a_run_inside_every_budget_reports_what_it_used() -> None:

@@ -7,7 +7,7 @@ from typing import Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.audit.chain import AuditEventDraft
-from core.domain.approval import ApprovalStatus
+from core.domain.approval import Approval, ApprovalStatus
 from core.runtime.state import CallTool, Delegation, DelegationOutcome, RequestApproval
 
 
@@ -61,3 +61,11 @@ class NoDelegation:
 
     async def run(self, delegation: Delegation) -> DelegationOutcome:
         return DelegationOutcome(call_id=delegation.call_id, error="delegation_unavailable")
+
+
+class ApprovalChannel(Protocol):
+    """How the owner hears that an approval is waiting (SPEC 4.6). The approval itself is in
+    the database and is decided through the gateway, whatever the channel: a channel only
+    announces, so adding one, such as a messaging app, cannot add a way to approve."""
+
+    async def announce(self, approval: Approval) -> None: ...

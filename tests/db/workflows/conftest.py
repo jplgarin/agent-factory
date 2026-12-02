@@ -1,0 +1,291 @@
+"""Runs real workflows: a Temporal server, a worker in this process, the test database, and
+a scripted model in place of the real one (SPEC 6).
+
+Most tests use the Temporal development server, where time passes normally. Tests marked
+`time_skipping` use the test server that jumps over waits, to check the 24 hour limit of an
+approval. Both are downloaded on first use. Where that is not possible the tests are
+skipped, except on CI, where a missing server is a failure.
+"""
+
+import asyncio
+import json
+import os
+import uuid
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import asyncpg
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+from temporalio.client import Client, WorkflowHandle
+from temporalio.testing import WorkflowEnvironment
+
+from apps.worker import catalog as worker_catalog
+from apps.worker.activities import ConfigDirContexts, RunActivities
+from apps.worker.catalog import Catalog
+from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
+from apps.worker.worker import DATA_CONVERTER, build_worker
+from core.domain.agent import AgentSpec
+from core.domain.approval import Approval
+from core.domain.budget import Budget
+from core.domain.space import Space
+from core.domain.task import TaskOrigin
+from core.llm.models import LLMRequest, LLMResponse
+from core.llm.pricing import PriceTable
+from core.llm.provider import LLMError
+from core.memory.embedding import FakeEmbeddingProvider
+from core.orchestration.brief import TaskBrief
+from core.orchestration.registry import AgentRegistry
+from core.runtime.machine import RuntimeSettings
+from core.runtime.ports import ToolOutput
+from core.runtime.state import RunResult
+from core.tools.registry import ToolRegistry
+from db.approvals import decide_approval
+from db.engine import create_engine
+from tests.db.conftest import Database
+from tests.unit.runtime_fakes import (
+    MAILBOXES,
+    ORCHESTRATOR,
+    PERSONAL_TOOLS,
+    PRICES,
+    PURGE,
+    RESEARCHER,
+    SPEC,
+    SYNAPTION_TOOLS,
+    FakeTools,
+    Triage,
+)
+
+ON_CI = bool(os.environ.get("CI"))
+# A Temporal CLI binary already on this machine, for places that cannot download one.
+DEV_SERVER = os.environ.get("AF_TEMPORAL_DEV_SERVER")
+PROMPT = "You are a synthetic agent used in tests.\n"
+BUDGET = Budget(max_steps=20, max_tokens=50_000, max_cost_usd=Decimal("1"), timeout_s=300)
+
+Scripted = LLMResponse | LLMError | Callable[[LLMRequest], LLMResponse]
+
+
+def _with_model(spec: AgentSpec, **changes: Any) -> AgentSpec:
+    return AgentSpec.model_validate(spec.model_dump() | changes)
+
+
+# Each synthetic agent talks to its own model name, so a test can script each agent's
+# replies apart, whatever order parallel runs call the model in.
+EMAIL = _with_model(SPEC, model="model-email", tools=(*SPEC.tools, PURGE.name))
+RESEARCH = _with_model(RESEARCHER, model="model-researcher", tools=("mail.search",))
+LEAD = _with_model(ORCHESTRATOR, model="model-orchestrator")
+SPECS = (EMAIL, RESEARCH, LEAD)
+MODEL_PRICES = PriceTable(prices={spec.model: PRICES.price("test-model") for spec in SPECS})
+
+
+class ScriptedLLM:
+    """Answers each agent's model calls from that agent's own script."""
+
+    def __init__(self) -> None:
+        self.scripts: dict[str, list[Scripted]] = {}
+        self.requests: list[LLMRequest] = []
+
+    def script(self, agent: AgentSpec, *replies: Scripted) -> None:
+        self.scripts.setdefault(agent.model, []).extend(replies)
+
+    async def complete(self, request: LLMRequest) -> LLMResponse:
+        self.requests.append(request)
+        script = self.scripts.get(request.model) or []
+        if not script:
+            raise LLMError("script_exhausted", retryable=False)
+        reply = script.pop(0)
+        if isinstance(reply, LLMError):
+            raise reply
+        if callable(reply):
+            reply = reply(request)
+        return reply.model_copy(update={"model": request.model})
+
+    def of(self, agent: AgentSpec) -> list[LLMRequest]:
+        return [request for request in self.requests if request.model == agent.model]
+
+
+class Announced:
+    def __init__(self) -> None:
+        self.approvals: list[Approval] = []
+
+    async def announce(self, approval: Approval) -> None:
+        self.approvals.append(approval)
+
+
+def write_config(root: Path, space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Path:
+    """A synthetic configuration directory for one space."""
+    folder = root / "spaces" / space.value
+    (folder / "prompts").mkdir(parents=True, exist_ok=True)
+    (folder / "profile.yaml").write_text(
+        "name: Alex Example\nlanguages: [en]\ntimezone: Europe/Madrid\n"
+    )
+    (folder / "preferences.yaml").write_text("rules:\n  - Be brief.\n")
+    for spec in specs:
+        (folder / spec.system_prompt_path).write_text(PROMPT)
+    return root
+
+
+def build_catalog(space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Catalog:
+    tools = PERSONAL_TOOLS if space is Space.PERSONAL else SYNAPTION_TOOLS
+    permissions = {"email": {"mailboxes": MAILBOXES[space], "label_prefixes": ("AF/",)}}
+    return Catalog(
+        space=space,
+        agents=AgentRegistry(space, specs, permissions),
+        tools=ToolRegistry(space, (*tools, PURGE)),
+        outputs={"triage": Triage},
+        prices=MODEL_PRICES,
+        settings=RuntimeSettings(),
+    )
+
+
+@dataclass
+class Harness:
+    env: WorkflowEnvironment
+    client: Client
+    database: Database
+    space: Space
+    catalog: Catalog
+    llm: ScriptedLLM
+    tools: FakeTools
+    channel: Announced
+    activities: RunActivities
+    engine: AsyncEngine
+    conn: asyncpg.Connection
+    task_ids: list[uuid.UUID] = field(default_factory=list[uuid.UUID])
+
+    def request(self, agent: AgentSpec = EMAIL, **overrides: Any) -> RunRequest:
+        data: dict[str, Any] = {
+            "space": self.space,
+            "task_id": uuid.uuid4(),
+            "agent_id": agent.instance_id(self.space),
+            "brief": TaskBrief(objective="Triage the newest message."),
+            "budget": BUDGET,
+            "origin": TaskOrigin.API,
+            "requested_by": "owner",
+        }
+        return RunRequest.model_validate(data | overrides)
+
+    async def start(self, request: RunRequest) -> WorkflowHandle[Any, RunResult]:
+        self.task_ids.append(request.task_id)
+        return await self.client.start_workflow(
+            WORKFLOW,
+            request,
+            id=str(request.task_id),
+            task_queue=self.space.task_queue,
+            result_type=RunResult,
+        )
+
+    async def run(self, agent: AgentSpec = EMAIL, **overrides: Any) -> tuple[RunRequest, RunResult]:
+        request = self.request(agent, **overrides)
+        handle = await self.start(request)
+        return request, await asyncio.wait_for(handle.result(), timeout=60)
+
+    async def events(self, task_id: uuid.UUID) -> list[tuple[str, dict[str, Any]]]:
+        """The audit events of a task, oldest first, as (type, payload)."""
+        rows = await self.conn.fetch(
+            "SELECT event_type, payload FROM audit_events WHERE task_id = $1 ORDER BY seq",
+            task_id,
+        )
+        return [(row["event_type"], json.loads(row["payload"])) for row in rows]
+
+    async def row(self, sql: str, *args: object) -> asyncpg.Record:
+        found = await self.conn.fetchrow(sql, *args)
+        assert found is not None, sql
+        return found
+
+    async def until(self, sql: str, *args: object, timeout_s: float = 30.0) -> asyncpg.Record:
+        """Wait until `sql` returns a row."""
+        async with asyncio.timeout(timeout_s):
+            while True:
+                found = await self.conn.fetchrow(sql, *args)
+                if found is not None:
+                    return found
+                await asyncio.sleep(0.05)
+
+    async def pending_approval(self, task_id: uuid.UUID) -> uuid.UUID:
+        row = await self.until(
+            "SELECT id FROM approvals WHERE task_id = $1 AND status = 'pending'", task_id
+        )
+        return row["id"]
+
+    async def decide(self, task_id: uuid.UUID, approval_id: uuid.UUID, *, approved: bool) -> None:
+        """What the gateway does with the owner's decision: record it with the gateway's
+        role, then signal the workflow."""
+        gateway = create_engine(self.database.gateway_url(self.space))
+        try:
+            async with gateway.begin() as conn:
+                await decide_approval(conn, approval_id, approved=approved, decided_by="owner")
+        finally:
+            await gateway.dispose()
+        await self.signal(task_id, approval_id, approved=approved)
+
+    async def signal(self, task_id: uuid.UUID, approval_id: uuid.UUID, *, approved: bool) -> None:
+        handle = self.client.get_workflow_handle(str(task_id))
+        await handle.signal(
+            APPROVAL_SIGNAL, ApprovalDecision(approval_id=approval_id, approved=approved)
+        )
+
+
+async def _environment(time_skipping: bool) -> WorkflowEnvironment:
+    try:
+        if time_skipping:
+            return await WorkflowEnvironment.start_time_skipping(data_converter=DATA_CONVERTER)
+        return await WorkflowEnvironment.start_local(
+            data_converter=DATA_CONVERTER, dev_server_existing_path=DEV_SERVER
+        )
+    except Exception as error:
+        if ON_CI:
+            raise
+        kind = "time-skipping test" if time_skipping else "development"
+        pytest.skip(f"no Temporal {kind} server here: {type(error).__name__}")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "time_skipping: needs the Temporal test server that jumps over waits"
+    )
+
+
+@pytest.fixture
+def space() -> Space:
+    return Space.PERSONAL
+
+
+@pytest.fixture
+async def harness(
+    request: pytest.FixtureRequest, database: Database, tmp_path: Path, space: Space
+) -> AsyncIterator[Harness]:
+    time_skipping = request.node.get_closest_marker("time_skipping") is not None
+    env = await _environment(time_skipping)
+    catalog = build_catalog(space)
+    worker_catalog.install(catalog)
+    engine = create_engine(database.space_url(space))
+    conn = await database.connect(space.db_role)
+    llm, tools, channel = ScriptedLLM(), FakeTools({}), Announced()
+    activities = RunActivities(
+        catalog=catalog,
+        engine=engine,
+        llm=llm,
+        tools=tools,
+        contexts=ConfigDirContexts(write_config(tmp_path, space)),
+        embedder=FakeEmbeddingProvider(),
+        channel=channel,
+    )
+    try:
+        async with build_worker(env.client, space, activities):
+            yield Harness(
+                env, env.client, database, space, catalog, llm, tools, channel, activities,
+                engine, conn,
+            )  # fmt: skip
+    finally:
+        worker_catalog.uninstall(space)
+        await conn.close()
+        await engine.dispose()
+        await env.shutdown()
+
+
+def output(text: str = "ok", **more: Any) -> ToolOutput:
+    return ToolOutput(text=text, **more)

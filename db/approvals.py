@@ -5,6 +5,7 @@ owner's decision: `approval_decide` cannot be called by a worker's role, and no 
 update the table directly (docs/DATABASE.md).
 """
 
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -32,6 +33,15 @@ _NOT_FOUND = "P0002"
 _CONFLICT = "55000"
 
 
+@dataclass(frozen=True)
+class ApprovalRecord:
+    """A stored approval with the tool call it is for."""
+
+    approval: Approval
+    call_id: str
+    tool: str
+
+
 class ApprovalNotFoundError(Exception):
     pass
 
@@ -46,9 +56,8 @@ def _sqlstate(error: DBAPIError) -> str | None:
 
 async def open_approval(
     conn: AsyncConnection, approval: Approval, *, call_id: str, tool: str
-) -> UUID:
-    """Store a pending approval. A run asks once per tool call: asking again returns the ID
-    of the approval that is already there."""
+) -> None:
+    """Store a pending approval. Opening the same approval again changes nothing."""
     if approval.status is not ApprovalStatus.PENDING:
         raise ValueError("an approval is opened as pending")
     await conn.execute(
@@ -67,14 +76,6 @@ async def open_approval(
         )
         .on_conflict_do_nothing()
     )
-    stored = await conn.execute(
-        select(ApprovalRow.id).where(
-            ApprovalRow.space == approval.space,
-            ApprovalRow.run_id == approval.run_id,
-            ApprovalRow.call_id == call_id,
-        )
-    )
-    return stored.scalar_one()
 
 
 async def expire_approval(conn: AsyncConnection, approval_id: UUID) -> ApprovalStatus:
@@ -108,30 +109,18 @@ async def decide_approval(
     return ApprovalStatus(status)
 
 
-async def get_approval(conn: AsyncConnection, space: Space, approval_id: UUID) -> Approval | None:
+async def get_approval(
+    conn: AsyncConnection, space: Space, approval_id: UUID
+) -> ApprovalRecord | None:
     row = (
         await conn.execute(
-            select(*_COLUMNS).where(ApprovalRow.space == space, ApprovalRow.id == approval_id)
-        )
-    ).one_or_none()
-    return None if row is None else Approval.model_validate(row._asdict())
-
-
-async def approval_for_call(
-    conn: AsyncConnection, space: Space, run_id: UUID, call_id: str
-) -> tuple[Approval, str] | None:
-    """The approval a run asked for one tool call, with the tool it names."""
-    row = (
-        await conn.execute(
-            select(*_COLUMNS, ApprovalRow.tool).where(
-                ApprovalRow.space == space,
-                ApprovalRow.run_id == run_id,
-                ApprovalRow.call_id == call_id,
+            select(*_COLUMNS, ApprovalRow.call_id, ApprovalRow.tool).where(
+                ApprovalRow.space == space, ApprovalRow.id == approval_id
             )
         )
     ).one_or_none()
     if row is None:
         return None
     data = row._asdict()
-    tool = data.pop("tool")
-    return Approval.model_validate(data), tool
+    call_id, tool = data.pop("call_id"), data.pop("tool")
+    return ApprovalRecord(Approval.model_validate(data), call_id, tool)
