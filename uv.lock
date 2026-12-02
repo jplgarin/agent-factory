@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 
 [[package]]
@@ -44,7 +44,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-settings", specifier = ">=2.16.3" },
     { name = "pyyaml", specifier = ">=6.0.4" },
-    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.58,<2.2" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.9,<2.2" },
     { name = "structlog", specifier = ">=26.1.0" },
     { name = "temporalio", specifier = ">=1.36.1" },
     { name = "tzdata", specifier = ">=2026.1" },

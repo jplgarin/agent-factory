@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Row, Select, or_, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from core.domain.space import Space
@@ -49,7 +49,7 @@ def _content_hash(text: str) -> bytes:
     return hashlib.sha256(text.encode()).digest()
 
 
-def _item(row: Row[Any]) -> MemoryItem:
+def _item(row: Row[*tuple[Any, ...]]) -> MemoryItem:
     return MemoryItem(
         id=row.id,
         space=row.space,
@@ -155,7 +155,7 @@ class SemanticMemoryStore:
         if not include_untrusted:
             matching = matching.where(_ITEM.trust == Trust.TRUSTED)
         candidates = (
-            matching.distinct(_ITEM.content_hash)
+            matching.ext(distinct_on(_ITEM.content_hash))
             .order_by(_ITEM.content_hash, _ITEM.trust, _ITEM.created_at, _ITEM.id)
             .subquery()
         )
@@ -167,7 +167,7 @@ class SemanticMemoryStore:
         ]
 
 
-def _episodes() -> Select[Any]:
+def _episodes() -> Select[*tuple[Any, ...]]:
     return select(
         _EPISODE.id,
         _EPISODE.space,
