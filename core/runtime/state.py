@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, mod
 
 from core.audit.chain import AuditEventDraft
 from core.domain.approval import ApprovalStatus
+from core.domain.budget import Budget
 from core.domain.space import Space
 from core.domain.task import RunStatus
 from core.domain.tool import ToolSpec
@@ -25,6 +26,7 @@ from core.llm.models import (
     ToolResultPart,
     ToolUsePart,
 )
+from core.orchestration.brief import DelegationBrief
 from core.runtime.budget import BudgetExceeded, BudgetKind, RunUsage
 from core.untrusted import wrap_untrusted
 
@@ -35,7 +37,8 @@ SUMMARY_SOURCE = "runtime.summary"
 class Phase(StrEnum):
     """SPEC 4.2: PLAN -> ACT -> OBSERVE -> (repeat) -> DONE | ESCALATE | FAILED.
 
-    PLAN: a model call is outstanding. ACT: a tool call or an approval is outstanding.
+    PLAN: a model call is outstanding. ACT: a tool call, an approval or a delegated task is
+    outstanding.
     OBSERVE is the moment a tool result is folded into the conversation; the machine never
     rests there, so it is not a stored phase. A run over budget ends in BUDGET_EXCEEDED.
     """
@@ -79,7 +82,18 @@ class AwaitingApproval(BaseModel):
     requested_at: AwareDatetime
 
 
-Awaiting = Annotated[AwaitingLLM | AwaitingTool | AwaitingApproval, Field(discriminator="kind")]
+class AwaitingDelegation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["delegation"] = "delegation"
+    # The delegations started together, in the order the model proposed them.
+    call_ids: tuple[str, ...] = Field(min_length=1)
+
+
+Awaiting = Annotated[
+    AwaitingLLM | AwaitingTool | AwaitingApproval | AwaitingDelegation,
+    Field(discriminator="kind"),
+]
 
 
 class PendingCall(BaseModel):
@@ -210,6 +224,38 @@ class RequestApproval(BaseModel):
     payload: dict[str, JsonValue]
 
 
+class Delegation(BaseModel):
+    """One task handed to another agent of the same space (SPEC 4.5)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    call_id: str
+    # The ID of the delegated task. It follows from the run and the call, so carrying out
+    # the same command twice names the same task.
+    task_id: UUID
+    agent_id: str
+    brief: DelegationBrief
+    # Never more than the delegating run has left, and never more than the agent's own.
+    budget: Budget
+    depth: int = Field(ge=1)
+    depth_limit: int = Field(ge=0)
+    # True when the delegating run had read untrusted text when it wrote the brief (G7).
+    tainted_brief: bool
+
+
+class Delegate(BaseModel):
+    """Start these tasks side by side and report back when all have ended. Only the runtime
+    creates this, and only for delegations the policy engine allowed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["delegate"] = "delegate"
+    space: Space
+    task_id: UUID
+    run_id: UUID
+    delegations: tuple[Delegation, ...] = Field(min_length=1)
+
+
 class Finish(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -219,7 +265,9 @@ class Finish(BaseModel):
     result: RunResult
 
 
-Command = Annotated[CallLLM | CallTool | RequestApproval | Finish, Field(discriminator="kind")]
+Command = Annotated[
+    CallLLM | CallTool | RequestApproval | Delegate | Finish, Field(discriminator="kind")
+]
 
 
 class LLMReplied(BaseModel):
@@ -249,8 +297,20 @@ class ToolReturned(BaseModel):
     is_error: bool = False
     error_type: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*$", max_length=60)
     # True if the output holds untrusted text even though the tool's definition does not say
-    # so, for example the result of a delegated run that was tainted (PLAN G7).
+    # so.
     untrusted: bool = False
+    # Set when the caller already cut `output` to the tool's limit, so that a large output
+    # never travels as a whole: the size and the hash of what the tool really returned.
+    full_chars: int | None = Field(default=None, ge=0)
+    full_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _cut_is_described(self) -> Self:
+        if (self.full_chars is None) != (self.full_sha256 is None):
+            raise ValueError("a cut output gives both its full size and its full hash")
+        if self.full_chars is not None and self.full_chars < len(self.output):
+            raise ValueError("the full output cannot be shorter than the part shown")
+        return self
 
 
 class ApprovalResolved(BaseModel):
@@ -267,8 +327,33 @@ class ApprovalResolved(BaseModel):
         return self
 
 
+class DelegationOutcome(BaseModel):
+    """How one delegated task ended. `result` is None when the task could not be run at all;
+    `error` then says why, as a fixed label."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    call_id: str
+    result: RunResult | None = None
+    error: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*$", max_length=60)
+
+    @model_validator(mode="after")
+    def _one_of(self) -> Self:
+        if (self.result is None) == (self.error is None):
+            raise ValueError("a delegation ends with a result or with an error")
+        return self
+
+
+class DelegationsReturned(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["delegations_returned"] = "delegations_returned"
+    outcomes: tuple[DelegationOutcome, ...] = Field(min_length=1)
+
+
 Observation = Annotated[
-    LLMReplied | LLMFailed | ToolReturned | ApprovalResolved, Field(discriminator="kind")
+    LLMReplied | LLMFailed | ToolReturned | ApprovalResolved | DelegationsReturned,
+    Field(discriminator="kind"),
 ]
 
 

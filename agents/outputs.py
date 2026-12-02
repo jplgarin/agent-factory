@@ -1,0 +1,19 @@
+"""Output models shared by agents. A spec names one as `agents.outputs:<Class>`."""
+
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+Line = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+
+
+class Report(BaseModel):
+    """What an orchestrator answers the owner with."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str = Field(min_length=1, max_length=4000)
+    # What was done, one item per step or per delegated task.
+    details: tuple[Line, ...] = Field(default=(), max_length=30)
+    # What the owner still has to decide or provide.
+    open_questions: tuple[Line, ...] = Field(default=(), max_length=10)

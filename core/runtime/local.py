@@ -4,6 +4,7 @@ It is not durable: if the process stops, the run is lost. Real tasks run as Temp
 workflows that carry out the same commands as activities (ADR 0001, M4).
 """
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -13,6 +14,8 @@ from core.runtime.machine import AgentRuntime
 from core.runtime.ports import (
     ApprovalResolver,
     AuditSink,
+    Delegator,
+    NoDelegation,
     RejectApprovals,
     ToolExecutor,
     ToolUnavailableError,
@@ -21,6 +24,8 @@ from core.runtime.state import (
     ApprovalResolved,
     CallLLM,
     CallTool,
+    Delegate,
+    DelegationsReturned,
     Finish,
     LLMFailed,
     LLMReplied,
@@ -44,6 +49,7 @@ class LocalRunner:
         llm: LLMProvider,
         tools: ToolExecutor,
         approvals: ApprovalResolver | None = None,
+        delegator: Delegator | None = None,
         audit: AuditSink | None = None,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
@@ -51,6 +57,7 @@ class LocalRunner:
         self._llm = llm
         self._tools = tools
         self._approvals: ApprovalResolver = approvals or RejectApprovals()
+        self._delegator: Delegator = delegator or NoDelegation()
         self._audit = audit
         self._clock = clock
 
@@ -69,7 +76,14 @@ class LocalRunner:
             for draft in transition.audit:
                 await self._audit.append(draft)
 
-    async def _carry_out(self, command: CallLLM | CallTool | RequestApproval) -> Observation:
+    async def _carry_out(
+        self, command: CallLLM | CallTool | RequestApproval | Delegate
+    ) -> Observation:
+        if isinstance(command, Delegate):
+            outcomes = await asyncio.gather(
+                *(self._delegator.run(delegation) for delegation in command.delegations)
+            )
+            return DelegationsReturned(outcomes=tuple(outcomes))
         if isinstance(command, CallLLM):
             try:
                 return LLMReplied(response=await self._llm.complete(command.request))

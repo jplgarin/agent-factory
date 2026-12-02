@@ -45,7 +45,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["core", "apps", "db", "integrations"]
+packages = ["core", "apps", "db", "integrations", "agents"]
 
 [tool.ruff]
 line-length = 100
@@ -59,7 +59,7 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "ASYNC", "RUF", "SIM", "PT", "N"]
 "tests/**" = ["S101", "S104", "S105", "S106", "S608"]
 
 [tool.pyright]
-include = ["core", "apps", "db", "integrations", "scripts", "tests"]
+include = ["core", "apps", "db", "integrations", "agents", "scripts", "tests"]
 strict = ["core"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
@@ -74,10 +74,11 @@ addopts = "--strict-markers -m 'not integration'"
 markers = [
     "integration: needs the running Docker Compose stack (make up)",
     "db: starts a throwaway Postgres container (needs Docker)",
+    "time_skipping: needs the Temporal test server that jumps over waits",
 ]
 
 [tool.coverage.run]
-source = ["core", "apps", "db", "integrations", "scripts"]
+source = ["core", "apps", "db", "integrations", "agents", "scripts"]
 branch = true
 # Process wiring; exercised by the stack tests (make test-integration), not unit tests.
 omit = ["*/__main__.py"]

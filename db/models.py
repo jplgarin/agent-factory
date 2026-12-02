@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from core.domain.approval import ApprovalStatus
+from core.domain.effect import ToolEffectStatus
 from core.domain.space import Space
 from core.domain.step import StepKind
 from core.domain.task import RunStatus, TaskOrigin, TaskPriority, TaskStatus
@@ -95,6 +96,8 @@ class RunRow(Base):
         ForeignKeyConstraint(["space", "task_id"], ["tasks.space", "tasks.id"]),
         CheckConstraint("agent_id LIKE ('%.' || space::text)", name="agent_in_space"),
         CheckConstraint("(status = 'running') = (finished_at IS NULL)", name="finished_iff_done"),
+        CheckConstraint("(status = 'running') = (result IS NULL)", name="result_iff_finished"),
+        CheckConstraint("transition_seq >= 0", name="transition_seq_non_negative"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -106,6 +109,10 @@ class RunRow(Base):
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     # Set once the run has read untrusted text (PLAN G7). A trigger refuses to clear it.
     tainted: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # How many transitions of the state machine have been recorded. Each is recorded once,
+    # in order, whatever an activity retry does (docs/ORCHESTRATION.md).
+    transition_seq: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
 class StepRow(Base):
@@ -161,12 +168,53 @@ class ApprovalRow(Base):
     space: Mapped[Space] = mapped_column(SPACE)
     task_id: Mapped[UUID]
     run_id: Mapped[UUID]
+    # The tool call the approval is for, as the model numbered it, and the tool it names.
+    call_id: Mapped[str] = mapped_column(Text)
+    tool: Mapped[str] = mapped_column(Text)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     status: Mapped[ApprovalStatus] = mapped_column(_enum(ApprovalStatus, "approval_status"))
     requested_at: Mapped[datetime] = mapped_column(TIMESTAMP)
     expires_at: Mapped[datetime] = mapped_column(TIMESTAMP)
     decided_by: Mapped[str | None] = mapped_column(Text)
     decided_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class ToolEffectRow(Base):
+    """The journal of tool calls (ADR 0001, decision 4): the intent is written before the
+    call and the result after it, so a repeated activity returns the stored result."""
+
+    __tablename__ = "tool_effects"
+    __table_args__ = (
+        ForeignKeyConstraint(["space", "run_id"], ["runs.space", "runs.id"]),
+        CheckConstraint(HASH_CHECK.format("arguments_sha256"), name="arguments_hash_size"),
+        CheckConstraint(
+            "(status = 'finished') = (finished_at IS NOT NULL AND output IS NOT NULL"
+            " AND is_error IS NOT NULL AND untrusted IS NOT NULL)",
+            name="result_iff_finished",
+        ),
+        CheckConstraint(
+            "(full_chars IS NULL) = (full_sha256 IS NULL)"
+            " AND (full_sha256 IS NULL OR octet_length(full_sha256) = 32)",
+            name="full_output_described",
+        ),
+        CheckConstraint("step_no >= 0", name="step_no_non_negative"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    run_id: Mapped[UUID]
+    step_no: Mapped[int] = mapped_column(Integer)
+    tool: Mapped[str] = mapped_column(Text)
+    arguments_sha256: Mapped[bytes] = mapped_column(LargeBinary)
+    status: Mapped[ToolEffectStatus] = mapped_column(_enum(ToolEffectStatus, "tool_effect_status"))
+    output: Mapped[str | None] = mapped_column(Text)
+    is_error: Mapped[bool | None] = mapped_column(Boolean)
+    error_type: Mapped[str | None] = mapped_column(Text)
+    untrusted: Mapped[bool | None] = mapped_column(Boolean)
+    full_chars: Mapped[int | None] = mapped_column(Integer)
+    full_sha256: Mapped[bytes | None] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
 
 
 class MessageContentRow(Base):

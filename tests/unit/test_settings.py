@@ -20,7 +20,8 @@ def base_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 def test_gateway_defaults_bind_loopback(base_env: Path) -> None:
     settings = GatewaySettings()  # pyright: ignore[reportCallIssue]
     assert settings.host == "127.0.0.1"
-    assert settings.config_dir == base_env
+    # The gateway reads nothing of the private configuration.
+    assert not hasattr(settings, "config_dir")
 
 
 def test_secrets_never_appear_in_repr(base_env: Path) -> None:
@@ -30,9 +31,26 @@ def test_secrets_never_appear_in_repr(base_env: Path) -> None:
 
 
 def test_missing_config_dir_is_rejected(base_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AF_SPACE", "personal")
+    assert WorkerSettings().config_dir == base_env  # pyright: ignore[reportCallIssue]
     monkeypatch.setenv("AF_CONFIG_DIR", str(base_env / "missing"))
     with pytest.raises(ValidationError):
-        GatewaySettings()  # pyright: ignore[reportCallIssue]
+        WorkerSettings()  # pyright: ignore[reportCallIssue]
+    GatewaySettings()  # pyright: ignore[reportCallIssue]
+
+
+def test_a_worker_may_have_no_model_key(base_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AF_SPACE", "personal")
+    assert WorkerSettings().anthropic_api_key is None  # pyright: ignore[reportCallIssue]
+    # Compose passes an unset key on as an empty variable.
+    for empty in ("", "   "):
+        monkeypatch.setenv("AF_ANTHROPIC_API_KEY", empty)
+        assert WorkerSettings().anthropic_api_key is None  # pyright: ignore[reportCallIssue]
+    monkeypatch.setenv("AF_ANTHROPIC_API_KEY", "test-key-hunter2")
+    settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
+    assert settings.anthropic_api_key is not None
+    assert settings.anthropic_api_key.get_secret_value() == "test-key-hunter2"
+    assert "hunter2" not in repr(settings)
 
 
 def test_worker_requires_a_known_space(base_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,3 +81,7 @@ def test_gateway_holds_one_url_per_space(base_env: Path) -> None:
 
 def test_space_maps_to_its_own_database_role() -> None:
     assert [space.db_role for space in Space] == ["af_personal", "af_synaption"]
+    assert [space.gateway_db_role for space in Space] == [
+        "af_gateway_personal",
+        "af_gateway_synaption",
+    ]

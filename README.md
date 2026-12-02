@@ -8,9 +8,12 @@ This repository is public and contains code, docs and synthetic examples only. R
 lives in a separate private repository loaded through `AF_CONFIG_DIR`.
 
 **Status:** the foundation is being built. Done so far: M0 (repository, tooling, local stack), M1
-(database, space isolation, audit chain), M2 (model layer, runtime, tools, policy) and M3 (memory,
-context builder). The parts are tested but not yet wired into running workflows: that is M4. No
-agents yet. See
+(database, space isolation, audit chain), M2 (model layer, runtime, tools, policy), M3 (memory,
+context builder) and M4a (durable runs as Temporal workflows, delegation between agents,
+approvals). A task now runs end to end in a worker, with every step recorded. Still to come in
+M4b: the gateway's API for tasks and approvals, the CLI, the run timeline and pausing agents.
+The only agents so far are the two orchestrators, which have nobody to delegate to until the
+email agent arrives in M5. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
 
@@ -29,9 +32,10 @@ flowchart LR
   ws --> r
 ```
 
-One worker process per space, each with its own Temporal namespace and task queue (ADR 0001) and,
-from M1, its own database role under row-level security (ADR 0002). Every published port binds
-`127.0.0.1` (ADR 0007).
+One worker process per space, each with its own Temporal namespace and task queue (ADR 0001), its
+own database role under row-level security (ADR 0002), its own model key and its own folder of
+the private configuration. The gateway has database roles of its own: only they can record the
+owner's decision on an approval. Every published port binds `127.0.0.1` (ADR 0007).
 
 ## Quick start
 
@@ -53,7 +57,7 @@ Temporal UI: http://127.0.0.1:8080.
 | --- | --- |
 | `make lint` | Ruff lint and format check |
 | `make typecheck` | Pyright, strict on `core/` |
-| `make test` | Unit and database tests with coverage (needs Docker) |
+| `make test` | Unit, database and workflow tests with coverage (needs Docker; downloads Temporal's test servers once) |
 | `make test-integration` | Tests against the running stack |
 | `make migrate` | Create or update database roles, apply migrations |
 | `make eval` | Placeholder until M5b |
@@ -62,7 +66,10 @@ Temporal UI: http://127.0.0.1:8080.
 
 Schema, roles and the audit chain: [docs/DATABASE.md](docs/DATABASE.md). Memory, embeddings and the
 context builder: [docs/MEMORY.md](docs/MEMORY.md). The agent loop, budgets, tools, policy, the
-model layer and the MCP client: [docs/RUNTIME.md](docs/RUNTIME.md).
+model layer and the MCP client: [docs/RUNTIME.md](docs/RUNTIME.md). Workflows, delegation,
+approvals and the agents: [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
+
+Agents live in `agents/`, one folder each with a `spec.yaml`.
 
 `core/` may import only the standard library and pydantic; a unit test enforces it. Vendor code goes
 under `integrations/`, processes under `apps/`.

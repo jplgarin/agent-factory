@@ -7,4 +7,5 @@
 !apps/
 !db/
 !integrations/
+!agents/
 **/__pycache__

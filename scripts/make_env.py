@@ -15,6 +15,8 @@ GENERATED = (
     "AF_OWNER_DB_PASSWORD",
     "AF_PERSONAL_DB_PASSWORD",
     "AF_SYNAPTION_DB_PASSWORD",
+    "AF_GATEWAY_PERSONAL_DB_PASSWORD",
+    "AF_GATEWAY_SYNAPTION_DB_PASSWORD",
 )
 _ASSIGNMENT = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 # Looser, for a hand-edited .env: Compose also accepts `export KEY=...` and spaces around `=`.

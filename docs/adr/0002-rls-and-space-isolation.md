@@ -17,6 +17,20 @@ SPEC 2.2 requires that nothing in one space can read or act on the other, enforc
 4. **Process isolation**: one worker process per space, configured with only that space's DB credentials, Temporal namespace (ADR 0001), encryption key (ADR 0005) and MCP servers (ADR 0003). The gateway holds one connection pool per space and selects the pool from the authenticated token's space.
 5. **Catalog check**: a test queries `pg_class` and `pg_policies` and fails if any table with a `space` column lacks enabled and forced RLS or a policy for each space role. This prevents a new table from silently missing isolation.
 
+## Amendment from M4a: the gateway has its own roles
+
+Decision 4 had the gateway hold the two space roles. Since M4a it holds two roles of its own,
+`af_gateway_personal` and `af_gateway_synaption`, with the same kind of policies keyed on the
+role. The reason is approvals (SPEC 4.6): a decision must be recordable by the owner's path and
+by nothing else. With one role per space shared by the gateway and the worker, whatever the
+gateway could write the worker could write too. Now `approval_decide` is granted to the
+gateway's roles alone, and no role may update `approvals` directly.
+
+The gateway's roles read tasks, runs, steps, approvals and the audit trail of their space,
+insert pending tasks of the owner, and append to the audit log. They have no access to memory,
+message bodies or the tool journal. The workers' roles are unchanged except that they lost the
+table-level `UPDATE` grants ([DATABASE.md](../DATABASE.md)).
+
 ## Alternatives considered
 
 - *Single app role with `SET LOCAL app.space`*: one credential for both spaces; isolation depends on every code path setting the variable. Rejected as the primary control.

@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import DirectoryPath, Field, SecretStr
+from pydantic import DirectoryPath, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.domain.space import Space
@@ -16,7 +16,6 @@ class Settings(BaseSettings):
 
     env: Literal["local", "ci", "production"] = "local"
     log_level: LogLevel = "INFO"
-    config_dir: DirectoryPath
     redis_url: SecretStr
     temporal_address: str = "localhost:7233"
     check_timeout_s: float = Field(default=2.0, gt=0, le=30)
@@ -25,7 +24,8 @@ class Settings(BaseSettings):
 class GatewaySettings(Settings):
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
-    # The gateway serves both spaces, so it holds both space roles and never the owner (ADR 0002).
+    # The gateway serves both spaces, so it holds one gateway role per space (Space.gateway_db_role)
+    # and never the owner or a worker's role (ADR 0002).
     database_url_personal: SecretStr
     database_url_synaption: SecretStr
 
@@ -42,5 +42,18 @@ class WorkerSettings(Settings):
     database_url: SecretStr
     health_host: str = "127.0.0.1"
     health_port: int = Field(default=8081, ge=0, le=65535)
+    # The private configuration. A worker is given only its own space's folder of it, and
+    # the gateway none at all (docs/ORCHESTRATION.md).
+    config_dir: DirectoryPath
+    # This space's own key (ADR 0002). Without one the worker starts and every run fails at
+    # its first model call with `llm_not_configured`.
+    anthropic_api_key: SecretStr | None = None
+
+    @field_validator("anthropic_api_key", mode="before")
+    @classmethod
+    def _empty_is_absent(cls, value: object) -> object:
+        # Compose passes an unset key on as an empty variable.
+        return None if isinstance(value, str) and not value.strip() else value
+
     # Where the image keeps the embedding model (ADR 0004). Nothing is downloaded at run time.
     embedding_models_dir: Path = Path("/opt/af/models")

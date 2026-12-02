@@ -1,0 +1,150 @@
+"""The agents as they ship: specs in `agents/`, output models, per-space permissions."""
+
+from pathlib import Path
+
+import pytest
+from pydantic import BaseModel
+
+from agents.outputs import Report
+from apps.shared.agent_specs import (
+    AGENTS_DIR,
+    AgentSpecError,
+    load_agent_permissions,
+    load_agent_specs,
+    load_output_model,
+    load_output_models,
+)
+from apps.shared.space_config import ConfigFileError, load_system_prompt
+from core.domain.space import Space
+from core.orchestration.registry import AgentRegistry
+from integrations.llm.anthropic.pricing import PRICES
+
+ROOT = Path(__file__).resolve().parents[2]
+EXAMPLE = ROOT / "config.example"
+SPEC = """\
+id: {id}
+description: A synthetic agent.
+spaces: [personal]
+version: 1.0.0
+model: claude-haiku-5-5
+system_prompt_path: prompts/x.md
+output_schema: agents.outputs:Report
+budgets: {{max_steps: 5, max_tokens: 1000, max_cost_usd: "0.10", timeout_s: 60}}
+"""
+
+
+def _agent(root: Path, name: str, text: str) -> None:
+    (root / name).mkdir()
+    (root / name / "spec.yaml").write_text(text)
+
+
+def test_each_space_has_its_orchestrator() -> None:
+    specs = load_agent_specs()
+    assert AGENTS_DIR == ROOT / "agents"
+    assert [spec.id for spec in specs] == ["orchestrator_personal", "orchestrator_synaption"]
+    for space in Space:
+        registry = AgentRegistry(space, specs)
+        (orchestrator,) = registry.instances()
+        assert orchestrator.id == f"orchestrator_{space.value}.{space.value}"
+        assert orchestrator.tools == ()
+        assert orchestrator.max_delegation_depth == 2
+
+
+def test_every_shipped_agent_can_run() -> None:
+    """Its model has a price, its output model exists, and the example configuration has
+    its prompt in every space it runs in."""
+    specs = load_agent_specs()
+    outputs = load_output_models(specs)
+    for spec in specs:
+        PRICES.price(spec.model)
+        assert issubclass(outputs[spec.output_schema], BaseModel)
+        for space in spec.spaces:
+            prompt = load_system_prompt(EXAMPLE, f"spaces/{space.value}/{spec.system_prompt_path}")
+            assert prompt.text.strip()
+        assert all(target in {s.id for s in specs} for target in spec.can_delegate_to)
+
+
+def test_the_orchestrators_answer_is_a_report() -> None:
+    assert load_output_model("agents.outputs:Report") is Report
+    report = Report.model_validate({"summary": "Done.", "details": ["One thing."]})
+    assert report.open_questions == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "problem"),
+    [
+        ("os:system", "not agents.<module>:<Class>"),
+        ("agents.outputs", "not agents.<module>:<Class>"),
+        ("agents.outputs:not an identifier", "not agents.<module>:<Class>"),
+        ("agents.missing:Report", "no such module"),
+        ("agents.outputs:Missing", "not a pydantic model"),
+        ("agents.outputs:Line", "not a pydantic model"),
+    ],
+)
+def test_an_output_model_must_be_a_model_in_the_agents_package(name: str, problem: str) -> None:
+    with pytest.raises(AgentSpecError, match=problem):
+        load_output_model(name)
+
+
+def test_specs_are_read_from_one_folder_per_agent(tmp_path: Path) -> None:
+    _agent(tmp_path, "beta", SPEC.format(id="beta"))
+    _agent(tmp_path, "alpha", SPEC.format(id="alpha"))
+    (tmp_path / "not_an_agent").mkdir()
+    assert [spec.id for spec in load_agent_specs(tmp_path)] == ["alpha", "beta"]
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (SPEC.format(id="other"), "its spec is for other"),
+        ("- a list\n", "must be a YAML mapping"),
+        ("id: [unclosed\n", "not valid YAML"),
+        (SPEC.format(id="broken") + "surprise: 1\n", "surprise: Extra inputs"),
+        (SPEC.format(id="broken").replace("version: 1.0.0", "version: one"), "version: "),
+    ],
+)
+def test_a_bad_spec_names_the_agent_and_the_problem(
+    tmp_path: Path, text: str, problem: str
+) -> None:
+    _agent(tmp_path, "broken", text)
+    with pytest.raises(AgentSpecError, match=f"agent broken: .*{problem}"):
+        load_agent_specs(tmp_path)
+
+
+def _space_folder(root: Path) -> Path:
+    folder = root / "spaces" / "personal"
+    folder.mkdir(parents=True)
+    return folder
+
+
+def test_permissions_come_from_the_spaces_own_file(tmp_path: Path) -> None:
+    assert load_agent_permissions(tmp_path, Space.PERSONAL) == {}
+    folder = _space_folder(tmp_path)
+    assert load_agent_permissions(tmp_path, Space.PERSONAL) == {}
+    (folder / "agents.yaml").write_text(
+        "agents:\n  email:\n    permissions:\n      mailboxes: [box_a, box_b]\n  tracker: {}\n"
+    )
+    assert load_agent_permissions(tmp_path, Space.PERSONAL) == {
+        "email": {"mailboxes": ("box_a", "box_b")},
+        "tracker": {},
+    }
+    assert load_agent_permissions(tmp_path, Space.SYNAPTION) == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("- a list\n", "must be a YAML mapping"),
+        ("agents: [unclosed\n", "not valid YAML"),
+        ("agents:\n  email:\n    secrets: 1\n", "agents.email.secrets"),
+        ("agents:\n  Email Agent: {}\n", "is not an agent ID"),
+        ("surprise: 1\n", "surprise"),
+    ],
+)
+def test_a_bad_permissions_file_names_the_file_and_the_field(
+    tmp_path: Path, text: str, problem: str
+) -> None:
+    (_space_folder(tmp_path) / "agents.yaml").write_text(text)
+    with pytest.raises(ConfigFileError, match=problem) as error:
+        load_agent_permissions(tmp_path, Space.PERSONAL)
+    assert str(error.value).startswith("spaces/personal/agents.yaml: ")

@@ -36,6 +36,40 @@ text above:
    evals and the smoke test. It is not used for real tasks.
 5. **The idempotency key** of decision 4 is `<run id>:<step number>:<tool>`.
 
+## Amendments from M4a
+
+M4a implemented decisions 2 to 7 and 9 ([ORCHESTRATION.md](../ORCHESTRATION.md)). Differences
+from the text above:
+
+1. **Decision 4, the journal.** The key is `<run id>:<step number>:<tool>`, as M2 set it. A
+   repeated call whose first attempt left the intent and no answer is run again only if the
+   tool is declared `idempotent`. For any other tool it is not run, and the model is told
+   that the outcome of the earlier attempt is unknown.
+2. **Decision 5, large outputs.** A tool output is cut to the tool's limit inside the activity,
+   before it enters the history, and the size and hash of the whole go along. Nothing is
+   stored by reference: the part that was cut off is not needed again. Email bodies are stored
+   in `message_content` by the mail server in M5a, as decided.
+3. **Decision 6, budgets of parallel tasks.** Tasks started together each get an equal part of
+   what the delegating run has left, so together they cannot pass it. What a delegated task
+   spends is counted as spent by the run that delegated.
+4. **Decision 7, approvals.** The signal alone runs nothing. The tool activity runs an approved
+   call only against the approval row, which only the gateway's database role can set to
+   approved (ADR 0002, amendment). The workflow never reads the row to find a decision.
+5. **A transition is recorded before its command is carried out, and once.** One activity per
+   transition writes its audit events, guarded by a counter on the run.
+6. **What a workflow reads from its process.** The agent, budget and price of a run are stored
+   in the history when the run begins. Tool definitions and output models are Python types and
+   are read from the worker's catalog.
+
+Read in M4a, as "Unverified" below asked: Temporal's self-hosted defaults are 2 MB per payload
+(warning at 512 KB), 50 MB and 51,200 events per history (warnings at 10 MB and 10,240), from
+docs.temporal.io on 2026-12-02. How a run stays under them is in
+[ORCHESTRATION.md](../ORCHESTRATION.md#limits).
+
+Not done in M4a: schedules (decision 8) arrive with the mail sync in M5a, and the durability
+test that kills a worker mid-call is M7. The journal it will exercise is tested by calling the
+activity again.
+
 ## Alternatives considered
 
 - *Agent loop entirely inside one activity*: simple, but a crash repeats every LLM and tool call in the loop, which breaks SPEC 2.7.
@@ -51,6 +85,5 @@ text above:
 - Unit tests of the state machine (no Temporal). Done: `tests/unit/test_runtime.py`.
 - Durability test (SPEC 6): kill the worker after the provider call returns but before the activity completes; restart; assert the run finishes once and the side effect exists once.
 - Budget tests: each budget type produces a clean `BudgetExceeded` result. Done: `tests/unit/test_runtime_budgets.py`.
-- Replay test of recorded histories against the current workflow code.
-
-Unverified, to read in M4: current Temporal payload and history size limits.
+- Replay test of recorded histories against the current workflow code. Done:
+  `tests/db/workflows/test_run_workflow.py`.

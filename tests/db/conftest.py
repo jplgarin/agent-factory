@@ -21,7 +21,13 @@ from db.migrate import upgrade
 
 ROOT = Path(__file__).resolve().parents[2]
 SUPERUSER = "af_test_super"
-ROLES = ("af_owner", "af_personal", "af_synaption")
+ROLES = (
+    "af_owner",
+    "af_personal",
+    "af_synaption",
+    "af_gateway_personal",
+    "af_gateway_synaption",
+)
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -48,6 +54,9 @@ class Database:
     def space_url(self, space: Space) -> str:
         return self.url(space.db_role)
 
+    def gateway_url(self, space: Space) -> str:
+        return self.url(space.gateway_db_role)
+
     async def connect(self, role: str) -> asyncpg.Connection:
         return await asyncpg.connect(self.url(role))
 
@@ -73,6 +82,10 @@ class Server:
             f"personal_password={self.passwords['af_personal']}",
             "-v",
             f"synaption_password={self.passwords['af_synaption']}",
+            "-v",
+            f"gateway_personal_password={self.passwords['af_gateway_personal']}",
+            "-v",
+            f"gateway_synaption_password={self.passwords['af_gateway_synaption']}",
         ]
         code, out = wrapped.exec_run([*psql, "-d", name, *variables, "-f", "/af/roles.sql"])
         assert code == 0, str(out)
