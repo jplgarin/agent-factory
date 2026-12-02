@@ -43,6 +43,7 @@ from apps.worker.messages import (
     ExpireApproval,
     LLMCall,
     OpenApproval,
+    RecordAck,
     RecordTransition,
     RunPlan,
     ToolCall,
@@ -58,7 +59,6 @@ from core.context.builder import (
 )
 from core.domain.agent import AgentInstance
 from core.domain.approval import APPROVAL_TTL, Approval, ApprovalStatus
-from core.domain.budget import Budget
 from core.domain.policy import Decision, PolicyDecision
 from core.domain.space import Space
 from core.domain.step import Step, StepKind
@@ -77,6 +77,7 @@ from core.runtime.state import CallTool, RunResult, ToolReturned
 from db.approvals import expire_approval, get_approval, open_approval
 from db.audit import append_event
 from db.memory import EpisodicMemoryStore, SemanticMemoryStore
+from db.pauses import is_paused
 from db.runs import (
     TASK_STATUS_OF,
     RunRecordError,
@@ -146,15 +147,6 @@ class _RefusedError(Exception):
 def _fatal(kind: str) -> ApplicationError:
     """An error no retry can fix."""
     return ApplicationError(kind, type=kind, non_retryable=True)
-
-
-def _smaller(asked: Budget, own: Budget) -> Budget:
-    return Budget(
-        max_steps=min(asked.max_steps, own.max_steps),
-        max_tokens=min(asked.max_tokens, own.max_tokens),
-        max_cost_usd=min(asked.max_cost_usd, own.max_cost_usd),
-        timeout_s=min(asked.timeout_s, own.timeout_s),
-    )
 
 
 def _sha256(text: str) -> str:
@@ -277,6 +269,9 @@ class RunActivities:
         agent = catalog.agents.get(request.agent_id)
         if agent is None:
             raise _RefusedError("unknown_agent")
+        async with self._engine.connect() as conn:
+            if await is_paused(conn, request.space, agent.id):
+                raise _RefusedError("agent_paused")
         if agent.output_schema not in catalog.outputs:
             raise _RefusedError("unknown_output_model")
         try:
@@ -313,7 +308,7 @@ class RunActivities:
             raise _RefusedError("context_error") from None
         plan = RunPlan(
             agent=agent,
-            budget=_smaller(request.budget, agent.budgets),
+            budget=request.budget.within(agent.budgets),
             prices=PriceTable(prices={agent.model: price}),
             settings=catalog.settings,
             context=context,
@@ -386,7 +381,9 @@ class RunActivities:
     # Recording transitions
 
     @activity.defn(name=RECORD_TRANSITION)
-    async def record_transition(self, record: RecordTransition) -> None:
+    async def record_transition(self, record: RecordTransition) -> RecordAck:
+        """Write one transition, once. The answer says whether the agent is paused now, so
+        the workflow can stop before it carries out the transition's command."""
         self._own(record.space)
         for draft in record.audit:
             if (draft.space, draft.task_id, draft.run_id) != (
@@ -409,20 +406,27 @@ class RunActivities:
                     tainted=record.tainted,
                     finished=finished,
                 ):
-                    return
+                    return await self._ack(conn, record)
                 for draft in record.audit:
                     await append_event(conn, draft)
                 if result is None:
                     waiting = record.waiting_approval
                     status = TaskStatus.WAITING_APPROVAL if waiting else TaskStatus.RUNNING
                     await set_task_status(conn, record.space, record.task_id, status)
-                    return
+                    return await self._ack(conn, record)
                 final = TASK_STATUS_OF[result.status]
                 await set_task_status(conn, record.space, record.task_id, final)
                 await self._remember(conn, record, result)
+                return RecordAck()
         except RunRecordError:
             # A transition out of order, or for a run that is not there: a retry cannot help.
             raise _fatal("record_out_of_order") from None
+
+    @staticmethod
+    async def _ack(conn: AsyncConnection, record: RecordTransition) -> RecordAck:
+        if record.result is not None:
+            return RecordAck()
+        return RecordAck(paused=await is_paused(conn, record.space, record.agent_id))
 
     async def _remember(
         self, conn: AsyncConnection, record: RecordTransition, result: RunResult
@@ -585,6 +589,12 @@ class RunActivities:
         if agent is None:
             decision = PolicyDecision(
                 decision=Decision.DENY, rule="agent.unknown", reason="no such agent runs here"
+            )
+        elif await is_paused(conn, command.space, agent.id):
+            # The workflow stops a paused run at its next step. A call that was already on
+            # its way, for example waiting for a worker to come back, is stopped here.
+            decision = PolicyDecision(
+                decision=Decision.DENY, rule="agent.paused", reason="the owner paused the agent"
             )
         else:
             decision = decide(

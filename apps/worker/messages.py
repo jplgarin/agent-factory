@@ -78,6 +78,7 @@ class RecordTransition(_Message):
     space: Space
     task_id: UUID
     run_id: UUID
+    agent_id: str
     # 1 for the first transition of a run, then one more each time.
     seq: int = Field(ge=1)
     audit: tuple[AuditEventDraft, ...]
@@ -88,6 +89,13 @@ class RecordTransition(_Message):
     result: RunResult | None = None
     objective: str = ""
     topic: str | None = None
+
+
+class RecordAck(_Message):
+    """What the workflow learns when a transition is recorded: whether the owner has paused
+    the agent or its space in the meantime (SPEC 7)."""
+
+    paused: bool = False
 
 
 class LLMCall(_Message):

@@ -45,6 +45,7 @@ from core.runtime.state import RunResult
 from core.tools.registry import ToolRegistry
 from db.approvals import decide_approval
 from db.engine import create_engine
+from db.pauses import ALL_AGENTS, pause_states, set_pause
 from tests.db.conftest import Database
 from tests.unit.runtime_fakes import (
     MAILBOXES,
@@ -229,6 +230,30 @@ class Bench:
         finally:
             await gateway.dispose()
 
+    async def pause(self, agent_id: str | None = None, *, paused: bool = True) -> None:
+        """Pause or resume an agent, or with no agent the whole space, the only way it can
+        be done: as the gateway."""
+        gateway = create_engine(self.database.gateway_url(self.space))
+        try:
+            async with gateway.begin() as conn:
+                await set_pause(
+                    conn,
+                    space=self.space,
+                    scope=agent_id or ALL_AGENTS,
+                    paused=paused,
+                    changed_by="owner",
+                )
+        finally:
+            await gateway.dispose()
+
+    async def resume_everything(self) -> None:
+        """Lift whatever a test paused: the tests share one database."""
+        async with self.engine.connect() as conn:
+            states = await pause_states(conn, self.space)
+        for scope, on in states.items():
+            if on:
+                await self.pause(scope, paused=False)
+
 
 @dataclass
 class Harness(Bench):
@@ -315,11 +340,11 @@ async def bench(
         embedder=FakeEmbeddingProvider(),
         channel=channel,
     )
+    bench = Bench(database, space, catalog, llm, tools, channel, activities, engine, conn, tmp_path)
     try:
-        yield Bench(
-            database, space, catalog, llm, tools, channel, activities, engine, conn, tmp_path
-        )
+        yield bench
     finally:
+        await bench.resume_everything()
         worker_catalog.uninstall(space)
         await conn.close()
         await engine.dispose()
