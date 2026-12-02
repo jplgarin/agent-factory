@@ -154,6 +154,7 @@ class Harness:
     activities: RunActivities
     engine: AsyncEngine
     conn: asyncpg.Connection
+    config_dir: Path
     task_ids: list[uuid.UUID] = field(default_factory=list[uuid.UUID])
 
     def request(self, agent: AgentSpec = EMAIL, **overrides: Any) -> RunRequest:
@@ -182,6 +183,29 @@ class Harness:
         request = self.request(agent, **overrides)
         handle = await self.start(request)
         return request, await asyncio.wait_for(handle.result(), timeout=60)
+
+    async def told(self, agent: AgentSpec) -> list[dict[str, Any]]:
+        """The tool results in the latest request to `agent`'s model, parsed where they are
+        JSON and wrapped as {"text": ...} where they are not."""
+        results: list[dict[str, Any]] = []
+        for part in self.llm.of(agent)[-1].messages[-1].parts:
+            content = getattr(part, "content", None)
+            if content is None:
+                continue
+            try:
+                parsed = json.loads(content)
+            except ValueError:
+                parsed = {"text": content}
+            results.append(parsed.get("error", parsed) if isinstance(parsed, dict) else parsed)
+        return results
+
+    async def child_tasks(self, parent: uuid.UUID) -> list[asyncpg.Record]:
+        return await self.conn.fetch(
+            "SELECT t.id, t.agent_id, t.origin, t.requested_by, t.status, t.budget, r.tainted,"
+            " r.result FROM tasks t JOIN runs r ON r.task_id = t.id"
+            " WHERE t.parent_task_id = $1 ORDER BY t.agent_id",
+            parent,
+        )
 
     async def events(self, task_id: uuid.UUID) -> list[tuple[str, dict[str, Any]]]:
         """The audit events of a task, oldest first, as (type, payload)."""
@@ -255,12 +279,22 @@ def space() -> Space:
 
 
 @pytest.fixture
+def specs() -> tuple[AgentSpec, ...]:
+    """The agents of the test. A test that needs others parametrizes `specs`."""
+    return SPECS
+
+
+@pytest.fixture
 async def harness(
-    request: pytest.FixtureRequest, database: Database, tmp_path: Path, space: Space
+    request: pytest.FixtureRequest,
+    database: Database,
+    tmp_path: Path,
+    space: Space,
+    specs: tuple[AgentSpec, ...],
 ) -> AsyncIterator[Harness]:
     time_skipping = request.node.get_closest_marker("time_skipping") is not None
     env = await _environment(time_skipping)
-    catalog = build_catalog(space)
+    catalog = build_catalog(space, specs)
     worker_catalog.install(catalog)
     engine = create_engine(database.space_url(space))
     conn = await database.connect(space.db_role)
@@ -270,7 +304,7 @@ async def harness(
         engine=engine,
         llm=llm,
         tools=tools,
-        contexts=ConfigDirContexts(write_config(tmp_path, space)),
+        contexts=ConfigDirContexts(write_config(tmp_path, space, specs)),
         embedder=FakeEmbeddingProvider(),
         channel=channel,
     )
@@ -278,7 +312,7 @@ async def harness(
         async with build_worker(env.client, space, activities):
             yield Harness(
                 env, env.client, database, space, catalog, llm, tools, channel, activities,
-                engine, conn,
+                engine, conn, tmp_path,
             )  # fmt: skip
     finally:
         worker_catalog.uninstall(space)
