@@ -176,3 +176,18 @@ async def test_the_fake_follows_its_script_and_records_requests() -> None:
     assert fake.remaining == 0
     with pytest.raises(AssertionError, match="more often"):
         await fake.complete(request)
+
+
+def test_an_error_detail_holds_identifiers_only() -> None:
+    kept = LLMError("rejected", retryable=False, detail="400 invalid_request_error")
+    assert kept.detail == "400 invalid_request_error"
+    assert LLMError("rejected", retryable=False).detail is None
+    for prose in (
+        "Your credit balance is too low.",
+        "400 Invalid_Request",
+        "see https://example.com",
+        "",
+        "x" * 121,
+        "line one\nline two",
+    ):
+        assert LLMError("rejected", retryable=False, detail=prose).detail is None

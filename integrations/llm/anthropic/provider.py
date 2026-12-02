@@ -6,8 +6,10 @@ It translates the provider-neutral request into a Messages API call and back:
   on every call of a run, so later calls read them from the cache.
 - An output schema becomes a JSON schema output format, so the final answer is valid JSON.
 - Tool names are sent with `__` in place of `.`, because our names contain dots.
-- Errors become `LLMError` with a short kind and whether a retry can help. The error never
-  carries the response body, which may repeat prompt text.
+- Errors become `LLMError` with a short kind and whether a retry can help. A used-up spend
+  limit arrives as a 429 like a rate limit, but waiting does not fix it, so it is its own
+  kind and is not retried. The error keeps the status and the API's error codes and never
+  its message, which may repeat prompt text.
 
 The client is created without its own retries. Retrying is the caller's job, so that a
 workflow sees and counts every attempt (ADR 0001).
@@ -42,6 +44,10 @@ _STOP_REASONS = {
     "model_context_window_exceeded": StopReason.CONTEXT_OVERFLOW,
 }
 _OVERLOADED = 529
+_RATE_LIMITED = 429
+_PAYMENT_REQUIRED = 402
+_NOT_FOUND = 404
+_SPEND_LIMITS = (anthropic.EnforcedSpendLimitReachedError, anthropic.ContractSpendLimitReachedError)
 
 
 def wire_name(name: str) -> str:
@@ -148,14 +154,33 @@ def from_api(message: ApiMessage, names: dict[str, str]) -> LLMResponse:
     )
 
 
-def _status_error(status: int) -> LLMError:
+def _detail(error: anthropic.APIStatusError) -> str:
+    """Status, error type and error code as the API reported them. Never its message."""
+    body = error.body
+    inner = body.get("error") if isinstance(body, dict) else None
+    kind = inner.get("type") if isinstance(inner, dict) else None
+    parts = [str(error.status_code), kind, error.error_code]
+    return " ".join(part for part in parts if isinstance(part, str))
+
+
+def _status_error(error: anthropic.APIStatusError) -> LLMError:
+    status, detail = error.status_code, _detail(error)
+    if isinstance(error, _SPEND_LIMITS):
+        # A 429 that no wait can fix: the month's spend limit is used up.
+        return LLMError("spend_limit_reached", retryable=False, detail=detail)
+    if status == _RATE_LIMITED:
+        return LLMError("rate_limited", retryable=True, detail=detail)
     if status == _OVERLOADED:
-        return LLMError("overloaded", retryable=True)
+        return LLMError("overloaded", retryable=True, detail=detail)
     if status >= 500 or status in (408, 409):
-        return LLMError("server_error", retryable=True)
+        return LLMError("server_error", retryable=True, detail=detail)
     if status in (401, 403):
-        return LLMError("unauthorized", retryable=False)
-    return LLMError("rejected", retryable=False)
+        return LLMError("unauthorized", retryable=False, detail=detail)
+    if status == _PAYMENT_REQUIRED:
+        return LLMError("payment_required", retryable=False, detail=detail)
+    if status == _NOT_FOUND:
+        return LLMError("not_found", retryable=False, detail=detail)
+    return LLMError("rejected", retryable=False, detail=detail)
 
 
 class AnthropicProvider:
@@ -179,8 +204,6 @@ class AnthropicProvider:
             raise LLMError("timeout", retryable=True) from None
         except anthropic.APIConnectionError:
             raise LLMError("connection", retryable=True) from None
-        except anthropic.RateLimitError:
-            raise LLMError("rate_limited", retryable=True) from None
         except anthropic.APIStatusError as error:
-            raise _status_error(error.status_code) from None
+            raise _status_error(error) from None
         return from_api(message, names)

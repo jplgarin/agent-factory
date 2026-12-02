@@ -69,8 +69,11 @@ def _message(
     }
 
 
-def _error(status: int, kind: str) -> tuple[int, dict[str, Any]]:
-    return status, {"type": "error", "error": {"type": kind, "message": "SECRET-BODY-TEXT"}}
+def _error(status: int, kind: str, code: str | None = None) -> tuple[int, dict[str, Any]]:
+    error: dict[str, Any] = {"type": kind, "message": "SECRET-BODY-TEXT"}
+    if code is not None:
+        error["details"] = {"error_code": code}
+    return status, {"type": "error", "error": error}
 
 
 def _text(text: str) -> dict[str, Any]:
@@ -220,35 +223,59 @@ async def test_stop_reasons_are_translated(api_reason: str | None, reason: StopR
 
 
 @pytest.mark.parametrize(
-    ("reply", "kind", "retryable"),
+    ("reply", "kind", "retryable", "detail"),
     [
-        (_error(429, "rate_limit_error"), "rate_limited", True),
-        (_error(529, "overloaded_error"), "overloaded", True),
-        (_error(500, "api_error"), "server_error", True),
-        (_error(503, "api_error"), "server_error", True),
-        (_error(408, "timeout_error"), "server_error", True),
-        (_error(400, "invalid_request_error"), "rejected", False),
-        (_error(404, "not_found_error"), "rejected", False),
-        (_error(413, "request_too_large"), "rejected", False),
-        (_error(401, "authentication_error"), "unauthorized", False),
-        (_error(403, "permission_error"), "unauthorized", False),
-        (httpx2.ConnectError("refused"), "connection", True),
-        (httpx2.ReadTimeout("slow"), "timeout", True),
+        (_error(429, "rate_limit_error"), "rate_limited", True, "429 rate_limit_error"),
+        (_error(529, "overloaded_error"), "overloaded", True, "529 overloaded_error"),
+        (_error(500, "api_error"), "server_error", True, "500 api_error"),
+        (_error(503, "api_error"), "server_error", True, "503 api_error"),
+        (_error(408, "timeout_error"), "server_error", True, "408 timeout_error"),
+        (_error(400, "invalid_request_error"), "rejected", False, "400 invalid_request_error"),
+        (_error(413, "request_too_large"), "rejected", False, "413 request_too_large"),
+        (_error(404, "not_found_error"), "not_found", False, "404 not_found_error"),
+        (_error(402, "billing_error"), "payment_required", False, "402 billing_error"),
+        (_error(401, "authentication_error"), "unauthorized", False, "401 authentication_error"),
+        (_error(403, "permission_error"), "unauthorized", False, "403 permission_error"),
+        (httpx2.ConnectError("refused"), "connection", True, None),
+        (httpx2.ReadTimeout("slow"), "timeout", True, None),
     ],
 )
 async def test_errors_become_a_kind_and_whether_a_retry_can_help(
-    reply: Any, kind: str, retryable: bool
+    reply: Any, kind: str, retryable: bool, detail: str | None
 ) -> None:
     api = Api(reply)
     with pytest.raises(LLMError) as caught:
         await api.provider().complete(_request())
-    assert (caught.value.kind, caught.value.retryable) == (kind, retryable)
+    error = caught.value
+    assert (error.kind, error.retryable, error.detail) == (kind, retryable, detail)
     # The API's message may repeat prompt text: it is not kept, not even as the cause.
-    assert "SECRET-BODY-TEXT" not in str(caught.value)
-    assert caught.value.__cause__ is None
-    assert caught.value.__suppress_context__
+    assert "SECRET-BODY-TEXT" not in f"{error} {error.detail}"
+    assert error.__cause__ is None
+    assert error.__suppress_context__
     # The adapter does not retry by itself.
     assert len(api.bodies) == 1
+
+
+@pytest.mark.parametrize("code", ["enforced_spend_limit_reached", "contract_spend_limit_reached"])
+async def test_a_used_up_spend_limit_is_not_a_rate_limit_to_wait_out(code: str) -> None:
+    """Both arrive as HTTP 429. Retrying a spend limit would loop until the month ends."""
+    api = Api(_error(429, "rate_limit_error", code))
+    with pytest.raises(LLMError) as caught:
+        await api.provider().complete(_request())
+    error = caught.value
+    assert (error.kind, error.retryable) == ("spend_limit_reached", False)
+    assert error.detail == f"429 rate_limit_error {code}"
+
+
+async def test_an_error_whose_body_is_not_the_usual_shape_still_has_a_kind() -> None:
+    api = Api((400, {"unexpected": ["SECRET-BODY-TEXT"]}), (502, {"error": "SECRET-BODY-TEXT"}))
+    provider = api.provider()
+    with pytest.raises(LLMError) as first:
+        await provider.complete(_request())
+    with pytest.raises(LLMError) as second:
+        await provider.complete(_request())
+    assert (first.value.kind, first.value.detail) == ("rejected", "400")
+    assert (second.value.kind, second.value.detail) == ("server_error", "502")
 
 
 async def test_two_tools_with_the_same_wire_name_are_refused_before_any_call() -> None:
