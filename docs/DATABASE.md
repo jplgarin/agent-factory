@@ -2,41 +2,50 @@
 
 PostgreSQL 16 with pgvector. Schema changes are Alembic migrations in `db/migrations/`, applied by
 the one-shot `db-migrate` container (`make migrate` or `make up`). This page describes the schema
-after M2 and M3; the design decisions are in ADR 0002 (roles, RLS), ADR 0004 (embeddings) and ADR 0005
-(secrets, retention). How memory is written and searched is in [MEMORY.md](MEMORY.md).
+after M4a; the design decisions are in ADR 0002 (roles, RLS), ADR 0004 (embeddings) and ADR 0005
+(secrets, retention). How memory is written and searched is in [MEMORY.md](MEMORY.md), and how
+runs, approvals and the tool journal are used is in [ORCHESTRATION.md](ORCHESTRATION.md).
 
 ## Roles
 
 | Role | Login | Used by | Can do |
 | --- | --- | --- | --- |
 | `af_owner` | yes | `db-migrate` only | Owns every table and function. Migrations refuse any other role. |
-| `af_personal` | yes | gateway, `worker-personal` | Reads and writes `personal` rows only. |
-| `af_synaption` | yes | gateway, `worker-synaption` | Reads and writes `synaption` rows only. |
+| `af_personal` | yes | `worker-personal` | Reads and writes `personal` rows only. |
+| `af_synaption` | yes | `worker-synaption` | Reads and writes `synaption` rows only. |
+| `af_gateway_personal` | yes | gateway | Reads what the owner may see of `personal`, takes in tasks, records the owner's decision on an approval. |
+| `af_gateway_synaption` | yes | gateway | The same for `synaption`. |
 | `af_retention` | no (until M7) | retention job | Reads body metadata and deletes bodies older than 30 days. |
 
 `infra/postgres/roles.sql` creates the roles and resets their passwords from `.env` on every run.
-All four are `NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB` and members of no other role. `PUBLIC`
+All six are `NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB` and members of no other role. `PUBLIC`
 loses `CONNECT` on every database and `CREATE` on schema `public`.
+
+The gateway and the workers of a space use different roles on purpose. A worker's role cannot
+record a decision on an approval, and the gateway's role cannot write runs, steps or memory.
 
 The same script creates the `vector` extension (pgvector), because creating an extension needs a
 superuser and migrations run as `af_owner`. It runs before every migration, in the stack and in
 each test database.
 
-`af_personal` and `af_synaption` get session defaults, so a stuck or hostile session cannot hold
-or wait on locks indefinitely:
+The space roles and the gateway roles get session defaults, so a stuck session cannot hold or
+wait on locks indefinitely:
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| `lock_timeout` | 5 s | A query waiting on a lock fails instead of stalling the worker. Any table lock held by the other space's role (RLS does not cover table locks) stalls this space for at most 5 s per query. |
-| `statement_timeout` | 30 s | M1 queries are single-row reads and writes; anything slower is a bug. |
+| `lock_timeout` | 5 s | A query waiting on a lock fails instead of stalling the worker. |
+| `statement_timeout` | 30 s | Queries are single-row reads and writes or short scans; anything slower is a bug. |
 | `idle_in_transaction_session_timeout` | 60 s | Ends a session left inside an open transaction, releasing its locks. |
 
-These are defaults, not limits: a session can change them with `SET`, so a compromised worker can
-still hold a table lock for longer. Removing the table-level `UPDATE` grants that allow it (writes
-through `SECURITY DEFINER` functions instead) is decided in M4.
+These are defaults, not limits: a session can change them with `SET`. What stops one space from
+stalling the other is the grants. Row-level security does not cover table locks, and a lock
+that makes other sessions wait needs a table-level `UPDATE`, `DELETE` or `TRUNCATE` grant. No
+app role holds one on any table: where a role may update, the grant names the columns. A test
+tries every blocking lock mode on every table as each role.
 
 Only `postgres`, `db-roles` and the Temporal containers receive the superuser password. Each worker
-receives only its own space's password; the gateway receives both, as two separate connection URLs.
+receives only its own space's password; the gateway receives the two gateway roles' passwords, as
+two separate connection URLs, and no worker's.
 Readiness fails if a process is connected as any role other than the one it expects, or as a role
 that can bypass RLS.
 
@@ -46,17 +55,18 @@ Every table has a `space` column, RLS enabled and forced, and one policy per spa
 to that role's own space. References between tables include `space` in the foreign key, so a row
 cannot point to a row in another space even when the writer could see both.
 
-| Table | Space roles may | Notes |
-| --- | --- | --- |
-| `tasks` | select, insert, update | `agent_id` must belong to the row's space. |
-| `runs` | select, insert, update | `tainted` can be set and never cleared. See below. |
-| `steps` | select, insert | |
-| `approvals` | select, insert, update | |
-| `message_content` | select, insert | Email bodies. `content_hash` must equal `sha256(content)`. |
-| `memory_items` | select, insert | Facts and notes with a 384-dimension embedding. See below. |
-| `memory_episodes` | select, insert | One summary per run. The run must be in the same space. |
-| `audit_events` | select, insert | Append-only for every role, including `af_owner`. |
-| `audit_chain_heads` | select | Moved only by the audit trigger. |
+| Table | A worker's role may | The gateway's role may | Notes |
+| --- | --- | --- | --- |
+| `tasks` | select, insert, update `status` | select, insert a pending task of the owner | `agent_id` must belong to the row's space. |
+| `runs` | select, insert, update its progress | select | See "Runs" below. |
+| `steps` | select, insert | select | One row per model call or tool call. No content. |
+| `approvals` | select, insert as pending | select | Nobody may update. See "Approvals" below. |
+| `tool_effects` | select, insert, update the answer once | nothing | The journal of tool calls. See below. |
+| `message_content` | select, insert | nothing | Email bodies. `content_hash` must equal `sha256(content)`. |
+| `memory_items` | select, insert | nothing | Facts and notes with a 384-dimension embedding. See below. |
+| `memory_episodes` | select, insert | nothing | One summary per run. The run must be in the same space. |
+| `audit_events` | select, insert | select, insert | Append-only for every role, including `af_owner`. |
+| `audit_chain_heads` | select | select | Moved only by the audit trigger. |
 
 `created_at` is set only by the database: on tables that have it, space roles get `INSERT` and
 `UPDATE` on every other column. This matters most on `message_content`, where `created_at` decides
@@ -66,15 +76,29 @@ when retention deletes the body. Every `SECURITY DEFINER` function sets
 `tests/db` discovers tables with a `space` column from the system catalog and fails if one lacks
 forced RLS, a policy for either space role, or an isolation seed.
 
-## Runs and taint
+## Runs
 
-`runs.tainted` records that a run has read text written by other people (PLAN G7,
-[RUNTIME.md](RUNTIME.md#taint-plan-g7)). It starts false.
+A worker may update five columns of a run: `status`, `finished_at`, `tainted`, `result` and
+`transition_seq`. Everything else about a run is fixed when it is inserted.
 
 | Rule | Enforced by |
 | --- | --- |
-| A tainted run cannot become untainted. | Trigger `taint_is_permanent` on `runs`. |
+| A run's transitions are recorded in order, one at a time. | Trigger `progress_is_ordered`: `transition_seq` stays or grows by one. |
+| A finished run keeps its status, time and result. | The same trigger. |
+| A run has a result if and only if it has finished. | Check constraint. |
+| A tainted run cannot become untainted. | Trigger `taint_is_permanent`. |
 | The episode of a tainted run must be untrusted. | Trigger `follow_taint` on `memory_episodes`. |
+
+`transition_seq` is what makes recording safe to repeat. The activity that records transition
+`n` moves the counter from `n - 1` to `n` and writes the transition's audit events in the same
+transaction. Repeated, it finds the counter moved and writes nothing
+([ORCHESTRATION.md](ORCHESTRATION.md#a-task-is-a-workflow)).
+
+### Taint
+
+`runs.tainted` records that a run has read text written by other people (PLAN G7,
+[RUNTIME.md](RUNTIME.md#taint-plan-g7)). It starts false, or true for a run whose brief was
+written by a tainted run.
 
 The episode trigger reads the run under a row lock (`FOR SHARE`). If another transaction is
 setting the flag at that moment, the insert waits for it and then sees the result, so a trusted
@@ -82,9 +106,38 @@ episode cannot slip in while the taint is being written. A trusted episode writt
 run was tainted stays as it is, and recording the taint is never refused.
 
 Both functions run as the inserting role, which sees only its own space's runs. The row lock
-needs `UPDATE` on `runs`, which the space roles have. If M4 replaces that grant
-([PLAN.md](PLAN.md), follow-ups), it must keep a column-level `UPDATE` or move the check into a
-function that may lock the row.
+needs `UPDATE` on at least one column of `runs`, which the space roles have.
+
+## Approvals
+
+An approval is opened as pending by a worker and decided by the owner through the gateway
+(SPEC 4.6). The database makes the second part true:
+
+| Rule | Enforced by |
+| --- | --- |
+| No role updates or deletes an approval directly. | No `UPDATE` or `DELETE` grant to any app role. |
+| A worker can open an approval only as pending. | The insert policy of the space roles. |
+| Only the gateway's roles record a decision. | `approval_decide` is granted to them alone. |
+| A decision needs a pending approval that is not past its time, and names who decided. | `approval_decide`. Deciding the same way twice is harmless. |
+| A worker can only turn pending into expired. | `approval_expire`. A decided approval stays as it is. |
+| A role acts only on approvals of its own space. | Both functions take the space from the role that logged in, never from an argument. |
+
+Both functions are `SECURITY DEFINER` and run as `af_owner`, which is why they ask
+`af_session_space()` for the caller's space. `af_owner` belongs to no space, so even the
+migration role cannot decide an approval through them.
+
+The worst a worker's role can do with `approval_expire` is make an action not happen.
+
+## Tool journal
+
+`tool_effects` has one row per tool call, under the call's idempotency key (ADR 0001, decision
+4). The intent is inserted before the tool runs, with the hash of the arguments. The answer is
+written once, after it. A trigger refuses any change to a finished row, and the key belongs to
+one call: using it for other arguments is an error.
+
+The stored answer is the tool's output cut to the tool's limit, which can hold text from
+email. Clearing answers older than 30 days belongs to the retention job in M7, with the
+results of runs.
 
 ## Memory tables
 

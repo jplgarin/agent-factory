@@ -5,7 +5,8 @@ Every name, address and preference here is invented. Addresses use reserved exam
 (RFC 2606), and a test fails if any other domain appears.
 
 Your real configuration lives in a separate private repository. Point `AF_CONFIG_DIR_HOST` in `.env`
-at it; Docker Compose mounts it read-only at `/config` in the gateway and workers.
+at it. Docker Compose gives each worker its own space's folder, read-only, and nothing else: the
+personal worker cannot read the synaption folder, and the gateway reads none of it.
 
 ```text
 config.example/
@@ -13,10 +14,15 @@ config.example/
 └── spaces/
     ├── personal/
     │   ├── profile.yaml        # who the agents work for, in this space
-    │   └── preferences.yaml    # how they should do their work
+    │   ├── preferences.yaml    # how they should do their work
+    │   ├── prompts/
+    │   │   └── orchestrator.md # the system prompt of each agent that runs in this space
+    │   └── agents.yaml         # optional: what each agent may touch in this space
     └── synaption/
         ├── profile.yaml
-        └── preferences.yaml
+        ├── preferences.yaml
+        └── prompts/
+            └── orchestrator.md
 ```
 
 ## Profile and preferences
@@ -43,7 +49,30 @@ Unknown keys are rejected. `apps/shared/space_config.py` loads them; the schemas
 | `style` | no | Up to 30 named settings, for example `reply_tone: formal`. |
 | `rules` | no | Up to 50 one-line standing rules. |
 
-An agent's system prompt is also a file in this directory, named by `system_prompt_path` in the
-agent's spec. The first prompts arrive with the first agents.
+## Prompts
+
+An agent's system prompt is a file in the folder of each space the agent runs in. The agent's
+spec in `agents/<agent>/spec.yaml` names it with `system_prompt_path`, relative to the space's
+folder: `prompts/orchestrator.md` is read from `spaces/personal/prompts/orchestrator.md` for the
+personal orchestrator. A run cannot begin without its prompt. The audit log records the SHA-256
+of the prompt each run used.
+
+Every agent in `agents/` needs its prompt in every space it lists. Today that is one file per
+space: `prompts/orchestrator.md`.
+
+## Agent permissions
+
+`agents.yaml` is optional. It holds what an agent may touch in this space, which is private
+and so is not in the public spec: for example the mailbox IDs of the email agent (M5).
+
+```yaml
+agents:
+  email:
+    permissions:
+      mailboxes: [personal_gmail, personal_icloud]
+```
+
+Unknown keys are rejected, and so are permissions for an agent that does not run in the space.
+No agent needs this file yet, so the example has none.
 
 The `mailboxes.yaml` format is provisional; its loader and validation arrive in M5a.

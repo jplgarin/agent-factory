@@ -14,8 +14,8 @@ client, live under `integrations/`.
 | Anthropic adapter and price table | `integrations/llm/anthropic/` |
 | MCP client | `integrations/mcp_client/` |
 
-M2 delivers these parts and their tests. Running them as Temporal workflows and activities, with
-the agent registry, delegation and the approvals API, is M4.
+These parts are pure and are tested without Temporal. How a workflow carries the commands out,
+with the agent registry, delegation and approvals, is in [ORCHESTRATION.md](ORCHESTRATION.md).
 
 ## The loop
 
@@ -41,6 +41,7 @@ stateDiagram-v2
 | `CallLLM` | send the request to the model, within `timeout_s` | `LLMReplied`, or `LLMFailed` after its own retries |
 | `CallTool` | run the tool with the given arguments and idempotency key | `ToolReturned` (also for a tool that failed) |
 | `RequestApproval` | show the payload to the owner and wait | `ApprovalResolved`: approved, rejected or expired |
+| `Delegate` | run the delegated tasks side by side, as other agents of the space | `DelegationsReturned`, with how each ended |
 | `Finish` | store the result; the run is over | none |
 
 Each step also returns the audit events to write. The state is plain data and survives being
@@ -48,16 +49,22 @@ stored as JSON between steps, which is what a workflow does. The same observatio
 the same state, commands and audit events.
 
 `core/runtime/local.py` carries out the commands in one process. It is used by tests, by the
-smoke test and later by evals. It is not durable, so real tasks do not use it.
+smoke test and later by evals. It is not durable, so real tasks do not use it: they run as
+Temporal workflows ([ORCHESTRATION.md](ORCHESTRATION.md)).
 
 What the machine guarantees:
 
 - A `CallTool` command exists only for a call the policy engine allowed, or that the owner
   approved after the engine asked. No other code path creates one.
+- A `Delegate` command exists only for delegations the policy engine allowed. The tasks it
+  starts never get more budget than the run has left, and what they spend counts as spent by
+  the run ([ORCHESTRATION.md](ORCHESTRATION.md#delegation)).
 - A tool that fails, a call that is denied and arguments that do not validate are answers the
   model receives. None of them ends the run.
 - Tool output is cut to the tool's `max_output_chars`. Output written by other people is fenced
-  with `core/untrusted.py`, the same fence the context builder uses.
+  with `core/untrusted.py`, the same fence the context builder uses. A caller may cut a large
+  output itself and report the size and hash of the whole; the model is told the same either
+  way.
 - The final answer must fit the agent's output model. One correction is allowed, then the run
   fails with `invalid_output`.
 - The model can stop and hand the task to the owner with the built-in tool `runtime.escalate`.
@@ -83,13 +90,17 @@ A task has four hard limits (SPEC 2.8). They are checked before every command.
 
 | Budget | Counts | Stops the run when |
 | --- | --- | --- |
-| `max_steps` | Model calls and executed tool calls. A denied call is not a step. | steps used reach the limit |
+| `max_steps` | Model calls and executed tool calls, including those of delegated tasks. A denied call is not a step. | steps used reach the limit |
 | `max_tokens` | Every token of every model call: prompt, cached and output | tokens used reach the limit, or the next prompt cannot fit |
 | `max_cost_usd` | Cost of every model call, computed here from the token counts | cost reaches the limit, or the next call might pass it |
 | `timeout_s` | Time since the run started, as reported by the caller | the time is used up |
 
 A run over budget ends with status `budget_exceeded` and a `BudgetExceeded` value naming the
-budget, the limit and what was used. It is a result, not an exception.
+budget, the limit and what was used. It is a result, not an exception. A model call that fails
+after the run's time has run out is reported as the time budget, not as a failed call.
+
+Tokens and cost include what delegated tasks spent: the budget of a task bounds everything
+done on its behalf.
 
 Two details keep the limits hard:
 
@@ -159,9 +170,9 @@ A run becomes tainted when it reads text written by other people. That happens w
 
 - its context includes untrusted memory,
 - its brief was written by a run that was tainted,
-- a tool with `returns_untrusted` answers, or
-- the caller marks a result as untrusted, which is how the result of a tainted delegated run
-  will arrive in M4.
+- a tool with `returns_untrusted` answers,
+- the caller marks a tool result as untrusted, or
+- a task it delegated returns from a run that was tainted.
 
 Taint never goes away. A tainted run cannot call a tool that is irreversible or has an
 external effect, whatever the agent declares, and no approval is requested for such a call:
@@ -169,7 +180,7 @@ the rule sits before the approval rule. So an email cannot talk an agent into se
 something, even with the owner one click away from approving it.
 
 The database records the same fact: `runs.tainted` can be set and never cleared, and the
-episode of a tainted run must be untrusted ([DATABASE.md](DATABASE.md#runs-and-taint)).
+episode of a tainted run must be untrusted ([DATABASE.md](DATABASE.md#taint)).
 
 ## Model layer
 
@@ -253,14 +264,6 @@ over stdin and stdout (ADR 0003). `integrations/mcp_client/client.py` does three
    passed on. `McpToolExecutor` belongs to one space and refuses servers and commands of the
    other.
 
-The executor checks the arguments against the input model again before the call. Checking the
-policy again at that point is added with the Temporal activity in M4.
-
-## What M4 adds on top
-
-- A Temporal workflow that carries out the commands as activities, with retries and the
-  idempotency key each `CallTool` already carries.
-- Writing the audit events and the `steps` rows of each transition, and setting `runs.tainted`
-  as soon as the state is tainted.
-- The agent registry, delegation as a child workflow, and approvals through the gateway.
-- One Anthropic key per space in the worker settings.
+The executor checks the arguments against the input model again before the call. The tool
+activity decides the policy again at that point
+([ORCHESTRATION.md](ORCHESTRATION.md#tool-calls)).

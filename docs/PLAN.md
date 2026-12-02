@@ -174,6 +174,12 @@ One branch and PR per milestone; I stop after each for your review (SPEC 9.2). E
 | **M6** Documents and Job Tracker | Documents service and MCP server (xlsx with formula-injection guard G8 and formula evaluation G17; pdf with WeasyPrint), encrypted file storage and signed downloads (G16), tracker tables, pipeline workflow and `tracker` MCP server (G6), backfill with cost estimate and batch API, report. | Synthetic set of at least 60 emails; generated workbook validated (opens, row counts, totals recompute). |
 | **M7** Hardening | OTel, Langfuse, Sentry with redaction (G11), audit chain heads anchored outside the database (G3), restic backup and restore drill, RUNBOOK, SECURITY threat model, retention job, durability tests, final review. | Restore performed from a backup in a test environment and documented; durability test passes on GitHub runners; tampering with a chain end-to-end (rewritten as owner) is detected against the external anchor. |
 
+M4 is delivered in two PRs, like M5: **M4a** is the durable run (workflows and activities, the
+agent registry, the orchestrators, delegation, approvals with their expiry and the rule that a
+worker cannot decide one). **M4b** is the owner's way in: gateway authentication, task intake,
+the approvals API and CLI, the run timeline and the pause endpoints. M4a is described in
+[ORCHESTRATION.md](ORCHESTRATION.md).
+
 ### Follow-ups recorded while implementing
 
 Work that belongs to a later milestone and was found while building an earlier one. Each is done
@@ -183,17 +189,25 @@ in the milestone named.
 | --- | --- | --- |
 | M2 (done) | Fence tool outputs with `core/untrusted.py`, the same fence the context builder uses. If M2 already has its own wrapper, keep one. | M3 |
 | M2 (done) | Once `runs` records the tainted flag (G7), add a constraint that an episode of a tainted run is untrusted ([MEMORY.md](MEMORY.md#provenance-and-trust), known limit). | M3 |
-| M4 | Drive `core.runtime` from the workflow: each transition's audit events and `steps` rows are written by an activity, and `runs.tainted` is set as soon as the state is tainted ([RUNTIME.md](RUNTIME.md)). | M2 |
-| M4 | Check the policy again inside the tool activity, just before the MCP call, because the command has crossed the workflow boundary by then. | M2 |
-| M4 | Delegation: add the `Delegate` command of ADR 0001 as a child workflow. A tainted child returns its result with `untrusted` set, and its brief starts the child with `tainted_brief` when the parent is tainted (G7). | M2 |
-| M4 | Pass the state machine's `tainted` flag to `MemoryWriter` for memory items, which the database cannot tie to a run. | M2 |
-| M4 | Worker settings: one Anthropic API key per space, and the MCP servers of each space with only that space's credentials in their environment. | M2 |
-| M4 | Store tool outputs that are too large for workflow history by reference (ADR 0001, decision 5). The state machine already cuts each output to the tool's limit. | M2 |
+| M4a (done) | Drive `core.runtime` from the workflow: each transition's audit events and `steps` rows are written by an activity, and `runs.tainted` is set as soon as the state is tainted ([ORCHESTRATION.md](ORCHESTRATION.md)). | M2 |
+| M4a (done) | Check the policy again inside the tool activity, just before the call, because the command has crossed the workflow boundary by then. | M2 |
+| M4a (done) | Delegation: add the `Delegate` command of ADR 0001 as a child workflow. The result of a tainted child taints the run that reads it, and a brief written by a tainted run starts the child tainted (G7). | M2 |
+| M5b | Pass the run's `tainted` flag to `MemoryWriter` for memory items, which the database cannot tie to a run. Moved from M4: nothing writes items until the email agent does. Episodes are written since M4a, with the flag. | M2 |
+| M4a (done) | Worker settings: one Anthropic API key per space. | M2 |
+| M5a | Start each space's MCP servers from its worker, with only that space's credentials in their environment, and build the worker's tool registry from them (`apps/worker/assembly.py` has none yet). | M2 |
+| M4a (done) | Keep tool outputs that are too large out of the workflow history (ADR 0001, decision 5). Done by cutting each output to the tool's limit inside the activity; nothing is stored by reference (ADR 0001, amendments from M4a). | M2 |
 | M4 (done 2026-12-02) | Run the live smoke test (`make llm-smoke`, or the "LLM smoke test" workflow) once an Anthropic key exists and record the result. It passed on the three models; the result is in [RUNTIME.md](RUNTIME.md#checked-against-the-real-api). | M2 |
 | M5a | Every MCP server must list each tool with exactly `input_model.model_json_schema()`, or the client refuses it at start-up. Tools that return mail content set `returns_untrusted`. | M2 |
-| M4 | Call memory and context from the activities: build `FastembedProvider` from `AF_EMBEDDING_MODELS_DIR`, build the context, append its `context_assembled` event, and taint the run when `contains_untrusted` is true. | M3 |
-| M4 | Mount only a space's own `spaces/<space>/` folder into its worker. Today the whole configuration directory is mounted into both, so the personal worker can read the synaption profile file. | M3 |
-| M4 | Remove the table-level `UPDATE` grants on `runs` and `approvals` that let a space role `LOCK TABLE` them ([DATABASE.md](DATABASE.md), roles). | M1 review |
+| M4a (done) | Call memory and context from the activities: build `FastembedProvider` from `AF_EMBEDDING_MODELS_DIR`, build the context, append its `context_assembled` event, and taint the run when `contains_untrusted` is true. | M3 |
+| M4a (done) | Mount only a space's own `spaces/<space>/` folder into its worker. The gateway mounts none. | M3 |
+| M4a (done) | Remove the table-level `UPDATE` grants on `runs` and `approvals` that let a space role `LOCK TABLE` them. No app role can take a blocking lock on any table now, and a test checks it ([DATABASE.md](DATABASE.md), roles). | M1 review |
+| M4b | The gateway's side of an approval: record the decision with `approval_decide`, append who decided to the audit log in the same transaction, then send the signal. Repeating a decision must send the signal again. | M4a |
+| M4b | Pause: a run must stop at its next step when its agent or its space is paused, and no new run may begin. The state machine needs a way to end a run from outside for this. | M4a |
+| M5a | A tool that is not `idempotent` and can carry a key to its provider should do so, so that an interrupted call can be resolved instead of ending as `outcome_unknown` (G12). | M4a |
+| M7 | Durability test with a killed worker (SPEC 6): kill between the tool's answer and the activity's end, restart, and check the effect happened once. The journal it exercises is tested in M4a by calling the activity again. | M4a |
+| M7 | Retention: clear `tool_effects.output` and `runs.result` after 30 days, like message bodies. Both can hold text that came from email. | M4a |
+| M7 | Close runs whose workflow was ended from outside Temporal's normal path (terminated), which today stay as `running`. | M4a |
+| M7 | Pin the Temporal test servers the tests download, or build them into a test image. | M4a |
 | M7 | Let the retention job delete expired `memory_items`. They are already ignored by every search. | M3 |
 | M7 | Measure worker memory with the embedding model loaded, on the VPS. | M3 |
 

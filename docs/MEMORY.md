@@ -13,8 +13,18 @@ M3 in the plan). Memory lives in Postgres under the same isolation as every othe
 | Fencing of untrusted text | `core/untrusted.py` |
 | Loader for profile, preferences and prompts | `apps/shared/space_config.py` |
 
-M3 delivers these parts and their tests. Calling them from a running agent (loading the model in
-the worker, building the context in an activity, appending the audit event) is part of M4.
+M3 delivers these parts and their tests. Since M4a a running agent uses them
+([ORCHESTRATION.md](ORCHESTRATION.md)):
+
+- **When a run begins**, an activity loads the space's profile, preferences and the agent's
+  prompt, searches memory with the task's objective, reads the latest episodes filed under the
+  task's `topic` if it has one, builds the context and appends `context_assembled`.
+- **A clean run is not shown untrusted memory.** Reading it would taint the run. A run that
+  starts tainted, because its brief was written by a tainted run, is shown both kinds.
+- **When a run ends**, the activity that records its result writes its episode: the task, how
+  it ended and the start of its answer, filed under the task's `topic`. The episode of a
+  tainted run is untrusted.
+- The worker loads the embedding model the first time a context is built, not when it starts.
 
 ## Two kinds of memory
 
@@ -49,9 +59,9 @@ and raises if a store returns anything else.
 
 Since M2 the database checks episodes itself: `runs.tainted` records the taint, and a trigger
 refuses a trusted episode of a tainted run whatever the writer passed
-([DATABASE.md](DATABASE.md#runs-and-taint)). Known limit: `memory_items` are not tied to a run,
-so for items the rule still rests on the `tainted` value the caller gives to `MemoryWriter`. M4
-passes the state machine's own flag there.
+([DATABASE.md](DATABASE.md#taint)). Known limit: `memory_items` are not tied to a run, so for
+items the rule still rests on the `tainted` value the caller gives to `MemoryWriter`. Nothing
+writes items yet. The first agent that does, in M5b, passes the run's own flag there.
 
 ## Search
 
