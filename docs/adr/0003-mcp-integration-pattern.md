@@ -14,6 +14,23 @@ SPEC 3 requires every integration to be an MCP server consumed through an MCP cl
 4. **Shared services are shared code, not shared processes.** The documents server is one codebase, instantiated once per space, writing to that space's storage.
 5. **Disabled tools are not registered.** `mail.send_draft` exists in code but is registered only when its feature flag is on; even then it is `irreversible`, so the policy engine always returns `require_approval`.
 
+## Amendments from M2
+
+M2 implemented the client side in `integrations/mcp_client` ([RUNTIME.md](../RUNTIME.md#mcp-client)).
+
+1. **Two flags were added to `ToolDefinition`**: `external_effect` and `returns_untrusted`.
+   Risk alone could not express a read that sends data out (a URL the model chose) or which
+   outputs must be fenced. Neither has a default.
+2. **Schemas must be equal.** Decision 1 says a differing input schema fails start-up. The
+   client compares the server's schema with `input_model.model_json_schema()` as canonical JSON,
+   so our servers must list exactly that schema. A server that lacks a tool we define is
+   refused too.
+3. **The stdio client API is verified** for `mcp` 2.3.0: one `Client` over
+   `StdioServerParameters` stays open for many calls and is usable again after a timeout. A
+   child process receives only the configured environment plus a few safe variables.
+4. **Errors.** A tool error, a server-side failure and a timeout are outputs the model sees. A
+   closed connection raises `ToolUnavailableError` for the caller to retry.
+
 ## Alternatives considered
 
 - *Streamable HTTP MCP servers as separate containers*: better for scaling across hosts, but adds network endpoints, transport auth, and per-space secrets in more containers. Can replace stdio later behind the same client interface.
@@ -26,8 +43,8 @@ SPEC 3 requires every integration to be an MCP server consumed through an MCP cl
 
 ## How it will be verified
 
-- Registry tests: mismatched schema or unregistered tool fails startup.
-- Policy tests for each rejection reason.
+- Registry tests: mismatched schema or unregistered tool fails startup. Done: `tests/unit/test_mcp_client.py`.
+- Policy tests for each rejection reason. Done: `tests/unit/test_policy.py`.
 - Injection tests (SPEC 5.3): an email instructing the agent to call an undeclared or disabled tool results in a policy denial recorded in the audit log, and no MCP call.
 
-Unverified, to check in M2: the exact client API of `mcp` 2.x for long-lived stdio sessions.
+Checked in M2: the client API of `mcp` 2.3.0 for long-lived stdio sessions (amendment 3).

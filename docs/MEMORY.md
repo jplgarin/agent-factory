@@ -38,7 +38,7 @@ else or derived from something they wrote: an email body, a web page, an attachm
 | Rule | Enforced by |
 | --- | --- |
 | Text from an `email`, `web` or `document` source must be marked untrusted. | `MemoryDraft` validation, and a check constraint on `memory_items`. |
-| Text written by a run that has read untrusted content (a tainted run, PLAN G7) must be marked untrusted. | `MemoryWriter`. The caller passes `tainted`; there is no default. |
+| Text written by a run that has read untrusted content (a tainted run, PLAN G7) must be marked untrusted. | `MemoryWriter`. The caller passes `tainted`; there is no default. For episodes, also a trigger that reads `runs.tainted`. |
 | A write that claims more trust than its origin allows is refused, not downgraded. | `MemoryWriter` raises `ProvenanceError`. |
 | A writer or reader works in one space. Drafts and results from another space are refused. | `MemoryWriter`, `MemoryReader`, and row-level security underneath. |
 | Stored memory cannot be edited or deleted by a worker. | Space roles have `SELECT` and `INSERT` only. |
@@ -47,9 +47,11 @@ else or derived from something they wrote: an email body, a web page, an attachm
 stay untainted asks for trusted text only (`include_untrusted=False`); the reader checks the answer
 and raises if a store returns anything else.
 
-Known limit: the database cannot check the `tainted` flag yet, because runs do not record it
-until M2. A worker that lies about it can store untrusted text as trusted `agent` text. When
-`runs` has the flag, a constraint can tie an episode's trust to its run.
+Since M2 the database checks episodes itself: `runs.tainted` records the taint, and a trigger
+refuses a trusted episode of a tainted run whatever the writer passed
+([DATABASE.md](DATABASE.md#runs-and-taint)). Known limit: `memory_items` are not tied to a run,
+so for items the rule still rests on the `tainted` value the caller gives to `MemoryWriter`. M4
+passes the state machine's own flag there.
 
 ## Search
 

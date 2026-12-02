@@ -181,8 +181,16 @@ in the milestone named.
 
 | Milestone | Follow-up | Found in |
 | --- | --- | --- |
-| M2 | Fence tool outputs with `core/untrusted.py`, the same fence the context builder uses. If M2 already has its own wrapper, keep one. | M3 |
-| M2 | Once `runs` records the tainted flag (G7), add a constraint that an episode of a tainted run is untrusted ([MEMORY.md](MEMORY.md#provenance-and-trust), known limit). | M3 |
+| M2 (done) | Fence tool outputs with `core/untrusted.py`, the same fence the context builder uses. If M2 already has its own wrapper, keep one. | M3 |
+| M2 (done) | Once `runs` records the tainted flag (G7), add a constraint that an episode of a tainted run is untrusted ([MEMORY.md](MEMORY.md#provenance-and-trust), known limit). | M3 |
+| M4 | Drive `core.runtime` from the workflow: each transition's audit events and `steps` rows are written by an activity, and `runs.tainted` is set as soon as the state is tainted ([RUNTIME.md](RUNTIME.md)). | M2 |
+| M4 | Check the policy again inside the tool activity, just before the MCP call, because the command has crossed the workflow boundary by then. | M2 |
+| M4 | Delegation: add the `Delegate` command of ADR 0001 as a child workflow. A tainted child returns its result with `untrusted` set, and its brief starts the child with `tainted_brief` when the parent is tainted (G7). | M2 |
+| M4 | Pass the state machine's `tainted` flag to `MemoryWriter` for memory items, which the database cannot tie to a run. | M2 |
+| M4 | Worker settings: one Anthropic API key per space, and the MCP servers of each space with only that space's credentials in their environment. | M2 |
+| M4 | Store tool outputs that are too large for workflow history by reference (ADR 0001, decision 5). The state machine already cuts each output to the tool's limit. | M2 |
+| M4 | Run `make llm-smoke` once an Anthropic key exists and record the result. The adapter is tested against a stub only until then. | M2 |
+| M5a | Every MCP server must list each tool with exactly `input_model.model_json_schema()`, or the client refuses it at start-up. Tools that return mail content set `returns_untrusted`. | M2 |
 | M4 | Call memory and context from the activities: build `FastembedProvider` from `AF_EMBEDDING_MODELS_DIR`, build the context, append its `context_assembled` event, and taint the run when `contains_untrusted` is true. | M3 |
 | M4 | Mount only a space's own `spaces/<space>/` folder into its worker. Today the whole configuration directory is mounted into both, so the personal worker can read the synaption profile file. | M3 |
 | M4 | Remove the table-level `UPDATE` grants on `runs` and `approvals` that let a space role `LOCK TABLE` them ([DATABASE.md](DATABASE.md), roles). | M1 review |
