@@ -64,10 +64,11 @@ async def test_af_owner_owns_every_table_and_function(superuser: asyncpg.Connect
     )
     functions = await superuser.fetch(
         "SELECT proname, pg_get_userbyid(proowner) AS owner FROM pg_proc"
-        " WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'audit%'"
+        " WHERE pronamespace = 'public'::regnamespace AND (proname LIKE 'audit%'"
+        " OR proname IN ('runs_taint_is_permanent', 'memory_episodes_follow_taint'))"
     )
     assert tables
-    assert len(functions) == 4
+    assert len(functions) == 6
     assert {r["owner"] for r in [*tables, *functions]} == {"af_owner"}
 
 
