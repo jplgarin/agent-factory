@@ -1,11 +1,15 @@
 """Runs against the stack started by `make up`."""
 
+import asyncio
 import json
 import os
 import subprocess
+import sys
 import uuid
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -91,6 +95,122 @@ async def test_a_task_runs_through_the_stack_up_to_the_model_call(space: Space) 
     )
     assert (result.status, result.reason) == (RunStatus.FAILED, "llm_not_configured")
     assert result.usage.llm_calls == 0
+
+
+def _token(space: Space) -> str:
+    return _env_value(f"AF_GATEWAY_TOKEN_{space.value.upper()}")
+
+
+def _owner(space: Space) -> httpx.AsyncClient:
+    """The owner's client for one space: every request carries that space's token."""
+    headers = {"Authorization": f"Bearer {_token(space)}"}
+    return httpx.AsyncClient(base_url=GATEWAY, headers=headers, timeout=10)
+
+
+async def _ended(owner: httpx.AsyncClient, task_id: str) -> dict[str, Any]:
+    """Ask the gateway about a task until it is no longer on its way."""
+    async with asyncio.timeout(120):
+        while True:
+            task = (await owner.get(f"/tasks/{task_id}")).json()
+            if task["status"] not in ("pending", "running", "waiting_approval"):
+                return task
+            await asyncio.sleep(0.5)
+
+
+@pytest.mark.parametrize(
+    "path", ["/tasks/00000000-0000-0000-0000-000000000000", "/approvals", "/pauses"]
+)
+async def test_the_gateway_answers_nobody_without_a_token(path: str) -> None:
+    """ADR 0007: being able to reach the gateway is not authorization."""
+    async with httpx.AsyncClient(base_url=GATEWAY, timeout=10) as client:
+        assert (await client.get(path)).status_code == 401
+        wrong = {"Authorization": "Bearer " + "x" * 40}
+        assert (await client.get(path, headers=wrong)).status_code == 401
+
+
+@pytest.mark.parametrize("space", list(Space))
+async def test_a_task_goes_in_through_the_gateway_and_is_read_back(space: Space) -> None:
+    """The owner's path through the real stack: the gateway stores the task with its own
+    database role and starts it in the space's Temporal namespace, the space's worker runs
+    it, and the gateway reads back what happened. With no model key it ends at the model."""
+    if _env_value(f"AF_ANTHROPIC_API_KEY_{space.value.upper()}"):
+        pytest.skip("a model key is configured; this test checks the stack without one")
+    other = next(s for s in Space if s is not space)
+    agent_id = f"orchestrator_{space.value}.{space.value}"
+    async with _owner(space) as owner, _owner(other) as stranger:
+        accepted = await owner.post(
+            "/tasks", json={"agent_id": agent_id, "brief": {"objective": "Say hello."}}
+        )
+        assert accepted.status_code == 202, accepted.text
+        task_id = accepted.json()["task_id"]
+        task = await _ended(owner, task_id)
+        assert task["status"] == "failed"
+        run = task["run"]
+        assert (run["status"], run["result"]["reason"]) == ("failed", "llm_not_configured")
+
+        timeline = (await owner.get(f"/runs/{run['run_id']}/timeline")).json()
+        kinds = [event["event_type"] for event in timeline["events"]]
+        assert (kinds[0], kinds[1], kinds[-1]) == ("task_created", "context_assembled", "result")
+        assert timeline["events"][0]["actor"] == "owner"
+
+        # The other space's token sees none of it, and cannot use this space's agent.
+        assert (await stranger.get(f"/tasks/{task_id}")).status_code == 404
+        assert (await stranger.get(f"/runs/{run['run_id']}/timeline")).status_code == 404
+        refused = await stranger.post(
+            "/tasks", json={"agent_id": agent_id, "brief": {"objective": "Say hello."}}
+        )
+        assert refused.status_code == 404
+
+        # The kill switch, and back.
+        try:
+            assert (await owner.post(f"/agents/{agent_id}/pause")).json()["agents"] == [agent_id]
+            paused = await owner.post(
+                "/tasks", json={"agent_id": agent_id, "brief": {"objective": "Say hello."}}
+            )
+            assert paused.status_code == 409
+            assert (await stranger.get("/pauses")).json()["agents"] == []
+        finally:
+            resumed = await owner.post(f"/agents/{agent_id}/resume")
+        assert resumed.json()["agents"] == []
+
+
+def test_the_af_command_talks_to_the_gateway() -> None:
+    """The installed command, with the token from the environment, against the stack."""
+    af = Path(sys.executable).parent / "af"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "AF_GATEWAY_URL": GATEWAY,
+        "AF_GATEWAY_TOKEN_PERSONAL": _token(Space.PERSONAL),
+    }
+    answer = subprocess.run(  # noqa: S603
+        [str(af), "--space", "personal", "pauses"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (answer.returncode, answer.stdout.strip()) == (0, "paused in personal: nothing")
+    listed = subprocess.run(  # noqa: S603
+        [str(af), "--space", "personal", "approvals", "list"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (listed.returncode, listed.stdout.strip()) == (0, "nothing is waiting for you")
+    # Without the token of the space asked for, it does not even try.
+    refused = subprocess.run(  # noqa: S603
+        [str(af), "--space", "synaption", "pauses"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert refused.returncode == 2
+    assert "AF_GATEWAY_TOKEN_SYNAPTION" in refused.stderr
 
 
 def test_rendered_compose_config_binds_loopback() -> None:

@@ -31,6 +31,13 @@ insert pending tasks of the owner, and append to the audit log. They have no acc
 message bodies or the tool journal. The workers' roles are unchanged except that they lost the
 table-level `UPDATE` grants ([DATABASE.md](../DATABASE.md)).
 
+## Amendment from M4b: pauses belong to the gateway's roles
+
+Pausing an agent (SPEC 7) is the second thing only the owner's path may do. `agent_pauses` is a
+log that the gateway's roles append to and the workers' roles only read, each in its own space.
+So an agent that misbehaves cannot resume itself, the same way it cannot approve its own
+action ([DATABASE.md](../DATABASE.md#pauses)).
+
 ## Alternatives considered
 
 - *Single app role with `SET LOCAL app.space`*: one credential for both spaces; isolation depends on every code path setting the variable. Rejected as the primary control.

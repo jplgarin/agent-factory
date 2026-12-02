@@ -178,7 +178,7 @@ M4 is delivered in two PRs, like M5: **M4a** is the durable run (workflows and a
 agent registry, the orchestrators, delegation, approvals with their expiry and the rule that a
 worker cannot decide one). **M4b** is the owner's way in: gateway authentication, task intake,
 the approvals API and CLI, the run timeline and the pause endpoints. M4a is described in
-[ORCHESTRATION.md](ORCHESTRATION.md).
+[ORCHESTRATION.md](ORCHESTRATION.md), M4b in [GATEWAY.md](GATEWAY.md).
 
 ### Follow-ups recorded while implementing
 
@@ -201,13 +201,16 @@ in the milestone named.
 | M4a (done) | Call memory and context from the activities: build `FastembedProvider` from `AF_EMBEDDING_MODELS_DIR`, build the context, append its `context_assembled` event, and taint the run when `contains_untrusted` is true. | M3 |
 | M4a (done) | Mount only a space's own `spaces/<space>/` folder into its worker. The gateway mounts none. | M3 |
 | M4a (done) | Remove the table-level `UPDATE` grants on `runs` and `approvals` that let a space role `LOCK TABLE` them. No app role can take a blocking lock on any table now, and a test checks it ([DATABASE.md](DATABASE.md), roles). | M1 review |
-| M4b | The gateway's side of an approval: record the decision with `approval_decide`, append who decided to the audit log in the same transaction, then send the signal. Repeating a decision must send the signal again. | M4a |
-| M4b | Pause: a run must stop at its next step when its agent or its space is paused, and no new run may begin. The state machine needs a way to end a run from outside for this. | M4a |
+| M4b (done) | The gateway's side of an approval: record the decision with `approval_decide`, append who decided to the audit log in the same transaction, then send the signal. Repeating a decision must send the signal again. | M4a |
+| M4b (done) | Pause: a run must stop at its next step when its agent or its space is paused, and no new run may begin. The state machine needs a way to end a run from outside for this (`AgentRuntime.interrupt`). | M4a |
 | M5a | A tool that is not `idempotent` and can carry a key to its provider should do so, so that an interrupted call can be resolved instead of ending as `outcome_unknown` (G12). | M4a |
 | M7 | Durability test with a killed worker (SPEC 6): kill between the tool's answer and the activity's end, restart, and check the effect happened once. The journal it exercises is tested in M4a by calling the activity again. | M4a |
 | M7 | Retention: clear `tool_effects.output` and `runs.result` after 30 days, like message bodies. Both can hold text that came from email. | M4a |
 | M7 | Close runs whose workflow was ended from outside Temporal's normal path (terminated), which today stay as `running`. | M4a |
 | M7 | Pin the Temporal test servers the tests download, or build them into a test image. | M4a |
+| M7 | Cap the size of a request body at Caddy, in front of the gateway. The gateway reads a body before it knows who is calling ([GATEWAY.md](GATEWAY.md#limits)). | M4b |
+| M7 | RUNBOOK: how to pause, what a pause does not stop, and stopping a worker container to cut a call in flight ([GATEWAY.md](GATEWAY.md#pausing-the-kill-switch)). | M4b |
+| M7 | From the first deploy on, a change to the workflow's code needs a version marker (`workflow.patched`) so that runs under way replay. Until then no run exists anywhere and the workflow is changed freely, as M4b did. | M4b |
 | M7 | Let the retention job delete expired `memory_items`. They are already ignored by every search. | M3 |
 | M7 | Measure worker memory with the embedding model loaded, on the VPS. First measurement, on a GitHub runner in M4a: about 730 MiB per worker once it has built a context, against 67 MiB before. Two workers load the model twice; one shared embedding process or a smaller model would avoid that. | M3 |
 
