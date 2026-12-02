@@ -26,6 +26,7 @@ from core.domain.agent import AgentSpec
 from core.domain.approval import ApprovalStatus
 from core.domain.space import Space
 from core.domain.task import RunStatus
+from core.domain.tool import ToolRisk
 from core.llm.models import LLMRequest, Message
 from core.llm.pricing import PriceTable
 from core.llm.provider import LLMError
@@ -556,8 +557,17 @@ async def test_an_approval_covers_only_the_call_it_was_given_for(bench: Bench, h
     elif how == "other_call":
         target = command(run_id, PURGE.name, approved=True, call_id="c2")
     elif how == "other_tool":
-        target = command(run_id, "mail.send_draft", arguments=SEND, approved=True)
-        bench.tools.answer("mail.send_draft", output("sent"))
+        # Another irreversible tool, called with the same (empty) arguments and under the
+        # same call ID. Only the tool's name tells the two apart.
+        other = [
+            tool.model_copy(update={"risk": ToolRisk.IRREVERSIBLE})
+            if tool.name == "tracker.get_status"
+            else tool
+            for tool in bench.catalog.tools.select(bench.catalog.tools.names())
+        ]
+        _swap(bench, tools=ToolRegistry(bench.space, other))
+        target = command(run_id, "tracker.get_status", approved=True)
+        bench.tools.answer("tracker.get_status", output("ran"))
     call = ToolCall(command=target, agent_id="email.personal", approval_id=approval_id)
     await _refused(bench, call, "approval.missing")
 

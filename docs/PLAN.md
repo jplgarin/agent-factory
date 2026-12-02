@@ -209,7 +209,7 @@ in the milestone named.
 | M7 | Close runs whose workflow was ended from outside Temporal's normal path (terminated), which today stay as `running`. | M4a |
 | M7 | Pin the Temporal test servers the tests download, or build them into a test image. | M4a |
 | M7 | Let the retention job delete expired `memory_items`. They are already ignored by every search. | M3 |
-| M7 | Measure worker memory with the embedding model loaded, on the VPS. | M3 |
+| M7 | Measure worker memory with the embedding model loaded, on the VPS. First measurement, on a GitHub runner in M4a: about 730 MiB per worker once it has built a context, against 67 MiB before. Two workers load the model twice; one shared embedding process or a smaller model would avoid that. | M3 |
 
 Credentials I will need, by milestone (placeholders only until then): Anthropic API key (M2 live smoke test, M5b live evals); Google OAuth client per space (M5a); iCloud app-specific password (M5a, ideally used only on your machine); Doppler project and a Tailscale auth key for the VPS node (first deploy, after M7). I will name the exact secret when each is needed.
 

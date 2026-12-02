@@ -874,9 +874,8 @@ class AgentRuntime:
             batch.append((judged, judged.request, judged.target))
         for judged, _, _ in batch:
             self._record_delegation_decision(work, judged)
-        over = self._over_budget(work)
-        if over is not None:
-            return self._stop(work, over)
+        # A budget that is used up leaves an empty part for every task, so nothing starts
+        # and the run stops at its next model call.
         budgets = [self._child_budget(work, target, len(batch)) for _, _, target in batch]
         delegations: list[Delegation] = []
         for (judged, request, target), budget in zip(batch, budgets, strict=True):
