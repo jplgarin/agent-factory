@@ -4,9 +4,13 @@ Runs one synthetic task through the real runtime with the Anthropic adapter: the
 call a tool, read its result and answer in the required JSON form. It shows that the request
 format, tool calls, structured output and token accounting work against the real API.
 
-It uses no personal data and costs a fraction of a cent. It is run by hand, never in CI:
+It uses no personal data and costs a fraction of a cent. It is never part of CI. Run it from
+a machine with the key in the environment:
 
     AF_ANTHROPIC_API_KEY=... make llm-smoke
+
+or start the "LLM smoke test" workflow by hand on GitHub, which reads the key from the
+repository secret AF_ANTHROPIC_API_KEY.
 """
 
 import asyncio
@@ -27,8 +31,9 @@ from core.domain.budget import Budget
 from core.domain.space import Space
 from core.domain.task import RunStatus
 from core.domain.tool import ToolDefinition, ToolRisk
+from core.llm.models import LLMRequest, LLMResponse
 from core.llm.pricing import PriceTable
-from core.llm.provider import LLMProvider
+from core.llm.provider import LLMError, LLMProvider
 from core.runtime.local import LocalRunner
 from core.runtime.machine import AgentRuntime, RunConfig
 from core.runtime.ports import ToolOutput
@@ -73,6 +78,32 @@ LOOKUP = ToolDefinition(
     max_output_chars=200,
     idempotent=True,
 )
+
+
+# What to do about the errors a first call is most likely to hit.
+HINTS = {
+    "unauthorized": "The API rejected the key. Check that the secret holds the whole key.",
+    "payment_required": "The organization has no usable credit. Buy credits in the Console.",
+    "spend_limit_reached": "A spend limit is used up. Raise it in the Console or wait.",
+    "not_found": "The API does not know this model for this key.",
+    "rejected": "The API refused the request. If the detail names billing, buy credits.",
+}
+
+
+class Recording:
+    """Passes calls through to a provider and remembers the last error it raised, so the
+    report can say why a call failed. The runtime itself keeps only the kind."""
+
+    def __init__(self, provider: LLMProvider) -> None:
+        self._provider = provider
+        self.last_error: LLMError | None = None
+
+    async def complete(self, request: LLMRequest) -> LLMResponse:
+        try:
+            return await self._provider.complete(request)
+        except LLMError as error:
+            self.last_error = error
+            raise
 
 
 class _Lookup:
@@ -145,37 +176,49 @@ def passed(result: RunResult, tool_calls: int) -> bool:
     )
 
 
-def report(result: RunResult, tool_calls: int, model: str) -> str:
+def report(result: RunResult, tool_calls: int, model: str, error: LLMError | None = None) -> str:
     usage = result.usage
-    return json.dumps(
-        {
-            "passed": passed(result, tool_calls),
-            "model": model,
-            "status": result.status.value,
-            "reason": result.reason,
-            "output": result.output,
-            "tool_calls": tool_calls,
-            "llm_calls": usage.llm_calls,
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
-            "cache_write_tokens": usage.cache_write_tokens,
-            "cache_read_tokens": usage.cache_read_tokens,
-            "cost_usd": str(usage.cost_usd),
-            "at": datetime.now(UTC).isoformat(timespec="seconds"),
-        },
-        indent=2,
-    )
+    shown: dict[str, object] = {
+        "passed": passed(result, tool_calls),
+        "model": model,
+        "status": result.status.value,
+        "reason": result.reason,
+        "output": result.output,
+        "tool_calls": tool_calls,
+        "llm_calls": usage.llm_calls,
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cache_write_tokens": usage.cache_write_tokens,
+        "cache_read_tokens": usage.cache_read_tokens,
+        "cost_usd": str(usage.cost_usd),
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    if error is not None:
+        shown |= {
+            "error": error.kind,
+            "error_detail": error.detail,
+            "retryable": error.retryable,
+            "hint": HINTS.get(error.kind),
+        }
+    return json.dumps(shown, indent=2)
 
 
 def main() -> int:
     key = os.environ.get("AF_ANTHROPIC_API_KEY")
     if not key:
-        print("Set AF_ANTHROPIC_API_KEY to run the live smoke test.", file=sys.stderr)
+        print(
+            "Set AF_ANTHROPIC_API_KEY to run the live smoke test. On GitHub it is read from"
+            " the repository secret of the same name.",
+            file=sys.stderr,
+        )
         return 2
     model = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_MODEL
-    provider = AnthropicProvider.from_api_key(SecretStr(key))
+    if model not in PRICES.prices:
+        print(f"No price is configured for {model}: {sorted(PRICES.prices)}", file=sys.stderr)
+        return 2
+    provider = Recording(AnthropicProvider.from_api_key(SecretStr(key)))
     result, tool_calls = asyncio.run(smoke(provider, model, PRICES))
-    print(report(result, tool_calls, model))
+    print(report(result, tool_calls, model, provider.last_error))
     return 0 if passed(result, tool_calls) else 1
 
 
