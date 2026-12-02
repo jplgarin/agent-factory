@@ -12,7 +12,7 @@ from apps.shared.settings import GatewaySettings
 async def serve(settings: GatewaySettings) -> None:
     client = await Client.connect(settings.temporal_address, lazy=True)
     checks = {
-        f"database_{space.value}": database_check(url.get_secret_value(), space.db_role)
+        f"database_{space.value}": database_check(url.get_secret_value(), space.gateway_db_role)
         for space, url in settings.database_urls().items()
     }
     checks["temporal"] = temporal_check(client)

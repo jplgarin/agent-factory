@@ -11,11 +11,19 @@ COMPOSE = ROOT / "infra" / "docker-compose.yml"
 APP_IMAGE = "agent-factory:dev"
 SUPERUSER_VARS = {"POSTGRES_USER", "POSTGRES_PASSWORD"}
 SUPERUSER_SERVICES = {"postgres", "db-roles", "temporal-schema", "temporal"}
-DB_PASSWORDS = {"AF_OWNER_DB_PASSWORD", "AF_PERSONAL_DB_PASSWORD", "AF_SYNAPTION_DB_PASSWORD"}
+DB_PASSWORDS = {
+    "AF_OWNER_DB_PASSWORD",
+    "AF_PERSONAL_DB_PASSWORD",
+    "AF_SYNAPTION_DB_PASSWORD",
+    "AF_GATEWAY_PERSONAL_DB_PASSWORD",
+    "AF_GATEWAY_SYNAPTION_DB_PASSWORD",
+}
 # Which role passwords each app container may receive.
 ALLOWED_DB_PASSWORDS = {
     "db-migrate": {"AF_OWNER_DB_PASSWORD"},
-    "gateway": {"AF_PERSONAL_DB_PASSWORD", "AF_SYNAPTION_DB_PASSWORD"},
+    # The gateway never holds a worker's password: it cannot write as a worker, and a
+    # worker cannot record the owner's decision on an approval (docs/DATABASE.md).
+    "gateway": {"AF_GATEWAY_PERSONAL_DB_PASSWORD", "AF_GATEWAY_SYNAPTION_DB_PASSWORD"},
     "worker-personal": {"AF_PERSONAL_DB_PASSWORD"},
     "worker-synaption": {"AF_SYNAPTION_DB_PASSWORD"},
 }
@@ -63,7 +71,7 @@ def test_each_app_container_gets_only_its_own_role() -> None:
 def test_database_urls_log_in_as_the_matching_role() -> None:
     expected = {
         "db-migrate": {"af_owner"},
-        "gateway": {"af_personal", "af_synaption"},
+        "gateway": {"af_gateway_personal", "af_gateway_synaption"},
         "worker-personal": {"af_personal"},
         "worker-synaption": {"af_synaption"},
     }

@@ -48,12 +48,13 @@ async def test_a_run_starts_untainted_and_taint_cannot_be_cleared(conn: asyncpg.
         await conn.execute("UPDATE runs SET tainted = false WHERE id = $1", run_id)
     with pytest.raises(asyncpg.CheckViolationError, match="cannot become untainted"):
         await conn.execute(
-            "UPDATE runs SET tainted = false, status = 'done', finished_at = now() WHERE id = $1",
+            "UPDATE runs SET tainted = false, status = 'done', finished_at = now(),"
+            " result = '{}' WHERE id = $1",
             run_id,
         )
     # Everything else about a tainted run can still change, and tainting twice is harmless.
     await conn.execute(TAINT, run_id)
-    await conn.execute("UPDATE runs SET status = 'done', finished_at = now() WHERE id = $1", run_id)
+    await seeds.finish_run(conn, run_id)
     assert await _tainted(conn, run_id) is True
 
 

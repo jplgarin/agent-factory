@@ -25,7 +25,8 @@ class Settings(BaseSettings):
 class GatewaySettings(Settings):
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
-    # The gateway serves both spaces, so it holds both space roles and never the owner (ADR 0002).
+    # The gateway serves both spaces, so it holds one gateway role per space (Space.gateway_db_role)
+    # and never the owner or a worker's role (ADR 0002).
     database_url_personal: SecretStr
     database_url_synaption: SecretStr
 

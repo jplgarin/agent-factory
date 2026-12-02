@@ -283,7 +283,8 @@ async def _run(database: Database, space: Space, *, finished: bool = True) -> uu
         run_id = await seeds.run(conn, space)
         if finished:
             await conn.execute(
-                "UPDATE runs SET status = 'done', finished_at = now() WHERE id = $1", run_id
+                "UPDATE runs SET status = 'done', finished_at = now(), result = '{}' WHERE id = $1",
+                run_id,
             )
         return run_id
     finally:

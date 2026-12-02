@@ -69,12 +69,38 @@ async def approval(
     task_id = task_id or await task(conn, space)
     run_id = run_id or await run(conn, space, task_id)
     await conn.execute(
-        "INSERT INTO approvals (id, space, task_id, run_id, payload, status, requested_at,"
-        " expires_at) VALUES ($1, $2, $3, $4, '{}', 'pending', now(), now() + interval '1 day')",
+        "INSERT INTO approvals (id, space, task_id, run_id, call_id, tool, payload, status,"
+        " requested_at, expires_at) VALUES ($1, $2, $3, $4, 'c1', 'mail.send_draft', '{}',"
+        " 'pending', now(), now() + interval '1 day')",
         uuid.uuid4(),
         space.value,
         task_id,
         run_id,
+    )
+
+
+async def tool_effect(
+    conn: asyncpg.Connection, space: Space, run_id: uuid.UUID | None = None
+) -> str:
+    run_id = run_id or await run(conn, space)
+    key = f"{run_id}:0:mail.search"
+    await conn.execute(
+        "INSERT INTO tool_effects (space, idempotency_key, run_id, step_no, tool,"
+        " arguments_sha256, status) VALUES ($1, $2, $3, 0, 'mail.search', $4, 'started')",
+        space.value,
+        key,
+        run_id,
+        hashlib.sha256(b"{}").digest(),
+    )
+    return key
+
+
+async def finish_run(conn: asyncpg.Connection, run_id: uuid.UUID, status: str = "done") -> None:
+    """End a run the way a worker does: status, time and result together."""
+    await conn.execute(
+        "UPDATE runs SET status = $2, finished_at = now(), result = '{}' WHERE id = $1",
+        run_id,
+        status,
     )
 
 
@@ -137,6 +163,10 @@ async def _approval(conn: asyncpg.Connection, space: Space) -> None:
     await approval(conn, space)
 
 
+async def _tool_effect(conn: asyncpg.Connection, space: Space) -> None:
+    await tool_effect(conn, space)
+
+
 async def _chain_head(conn: asyncpg.Connection, space: Space) -> None:
     # Heads are created by the migration; nobody inserts them. Appending moves the head.
     await audit_event(conn, space)
@@ -147,6 +177,7 @@ SEEDS: dict[str, Seed] = {
     "runs": _run,
     "steps": step,
     "approvals": _approval,
+    "tool_effects": _tool_effect,
     "message_content": message_content,
     "memory_items": memory_item,
     "memory_episodes": memory_episode,

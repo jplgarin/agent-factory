@@ -1,7 +1,8 @@
 # Every published port binds 127.0.0.1 (ADR 0007). tests/unit/test_compose_ports.py enforces it.
 # Paths are relative to the repository root (see compose.yaml).
 # Only postgres, db-roles and the Temporal containers receive the Postgres superuser credentials.
-# App containers log in as af_owner (db-migrate) or a space role (ADR 0002);
+# App containers log in as af_owner (db-migrate), a space role (workers) or a gateway role
+# (gateway), each with its own password (ADR 0002);
 # tests/unit/test_compose_credentials.py enforces it.
 name: agent-factory
 
@@ -140,6 +141,8 @@ services:
       AF_OWNER_DB_PASSWORD: ${AF_OWNER_DB_PASSWORD:?run make env}
       AF_PERSONAL_DB_PASSWORD: ${AF_PERSONAL_DB_PASSWORD:?run make env}
       AF_SYNAPTION_DB_PASSWORD: ${AF_SYNAPTION_DB_PASSWORD:?run make env}
+      AF_GATEWAY_PERSONAL_DB_PASSWORD: ${AF_GATEWAY_PERSONAL_DB_PASSWORD:?run make env}
+      AF_GATEWAY_SYNAPTION_DB_PASSWORD: ${AF_GATEWAY_SYNAPTION_DB_PASSWORD:?run make env}
     volumes:
       - ./infra/postgres:/af:ro
     entrypoint: ["/bin/sh", "/af/roles.sh"]
@@ -166,8 +169,8 @@ services:
       <<: *app-env
       AF_HOST: 0.0.0.0
       AF_PORT: "8000"
-      AF_DATABASE_URL_PERSONAL: postgresql://af_personal:${AF_PERSONAL_DB_PASSWORD}@postgres:5432/agent_factory
-      AF_DATABASE_URL_SYNAPTION: postgresql://af_synaption:${AF_SYNAPTION_DB_PASSWORD}@postgres:5432/agent_factory
+      AF_DATABASE_URL_PERSONAL: postgresql://af_gateway_personal:${AF_GATEWAY_PERSONAL_DB_PASSWORD}@postgres:5432/agent_factory
+      AF_DATABASE_URL_SYNAPTION: postgresql://af_gateway_synaption:${AF_GATEWAY_SYNAPTION_DB_PASSWORD}@postgres:5432/agent_factory
     ports:
       - "127.0.0.1:${AF_GATEWAY_PORT:-8000}:8000"
     healthcheck:
