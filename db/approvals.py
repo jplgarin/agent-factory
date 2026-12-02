@@ -6,6 +6,7 @@ update the table directly (docs/DATABASE.md).
 """
 
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -109,6 +110,12 @@ async def decide_approval(
     return ApprovalStatus(status)
 
 
+def _record(row: Any) -> ApprovalRecord:
+    data = row._asdict()
+    call_id, tool = data.pop("call_id"), data.pop("tool")
+    return ApprovalRecord(Approval.model_validate(data), call_id, tool)
+
+
 async def get_approval(
     conn: AsyncConnection, space: Space, approval_id: UUID
 ) -> ApprovalRecord | None:
@@ -119,8 +126,19 @@ async def get_approval(
             )
         )
     ).one_or_none()
-    if row is None:
-        return None
-    data = row._asdict()
-    call_id, tool = data.pop("call_id"), data.pop("tool")
-    return ApprovalRecord(Approval.model_validate(data), call_id, tool)
+    return None if row is None else _record(row)
+
+
+async def list_approvals(
+    conn: AsyncConnection, space: Space, *, pending_only: bool, limit: int
+) -> list[ApprovalRecord]:
+    """Approvals of the space, newest first."""
+    statement = (
+        select(*_COLUMNS, ApprovalRow.call_id, ApprovalRow.tool)
+        .where(ApprovalRow.space == space)
+        .order_by(ApprovalRow.requested_at.desc(), ApprovalRow.id)
+        .limit(limit)
+    )
+    if pending_only:
+        statement = statement.where(ApprovalRow.status == ApprovalStatus.PENDING)
+    return [_record(row) for row in await conn.execute(statement)]

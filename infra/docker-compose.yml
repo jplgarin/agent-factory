@@ -168,6 +168,8 @@ services:
       AF_PORT: "8000"
       AF_DATABASE_URL_PERSONAL: postgresql://af_gateway_personal:${AF_GATEWAY_PERSONAL_DB_PASSWORD}@postgres:5432/agent_factory
       AF_DATABASE_URL_SYNAPTION: postgresql://af_gateway_synaption:${AF_GATEWAY_SYNAPTION_DB_PASSWORD}@postgres:5432/agent_factory
+      AF_GATEWAY_TOKEN_PERSONAL: ${AF_GATEWAY_TOKEN_PERSONAL:?run make env}
+      AF_GATEWAY_TOKEN_SYNAPTION: ${AF_GATEWAY_TOKEN_SYNAPTION:?run make env}
     ports:
       - "127.0.0.1:${AF_GATEWAY_PORT:-8000}:8000"
     healthcheck:

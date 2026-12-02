@@ -28,6 +28,15 @@ class GatewaySettings(Settings):
     # and never the owner or a worker's role (ADR 0002).
     database_url_personal: SecretStr
     database_url_synaption: SecretStr
+    # One bearer token per space (PLAN G10). A request acts in the space of its token.
+    gateway_token_personal: SecretStr = Field(min_length=32)
+    gateway_token_synaption: SecretStr = Field(min_length=32)
+
+    def tokens(self) -> dict[Space, SecretStr]:
+        return {
+            Space.PERSONAL: self.gateway_token_personal,
+            Space.SYNAPTION: self.gateway_token_synaption,
+        }
 
     def database_urls(self) -> dict[Space, SecretStr]:
         return {

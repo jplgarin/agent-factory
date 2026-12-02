@@ -34,6 +34,9 @@ ALLOWED_MODEL_KEYS = {
     "worker-personal": {"AF_ANTHROPIC_API_KEY_PERSONAL"},
     "worker-synaption": {"AF_ANTHROPIC_API_KEY_SYNAPTION"},
 }
+# The owner's tokens are checked by the gateway and reach no other container. A worker that
+# held one could act as the owner.
+GATEWAY_TOKENS = {"AF_GATEWAY_TOKEN_PERSONAL", "AF_GATEWAY_TOKEN_SYNAPTION"}
 # The only part of the private configuration each container may see.
 CONFIG_MOUNTS = {
     "worker-personal": [
@@ -111,3 +114,9 @@ def test_each_worker_sees_only_its_own_folder_of_the_private_configuration() -> 
         assert mounts == CONFIG_MOUNTS.get(name, []), name
         expected = "/config" if name in CONFIG_MOUNTS else None
         assert (service.get("environment") or {}).get("AF_CONFIG_DIR") == expected, name
+
+
+def test_only_the_gateway_receives_the_owners_tokens() -> None:
+    for name, service in _services().items():
+        expected = GATEWAY_TOKENS if name == "gateway" else set()
+        assert _variables(service) & GATEWAY_TOKENS == expected, name

@@ -1,0 +1,628 @@
+"""The gateway's API against the real database (PLAN M4b, ADR 0007): a request acts in the
+space of its token and nowhere else, a task is taken in once, a decision is recorded by the
+only role that can record it, and pausing stops new tasks."""
+
+import json
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import asyncpg
+import httpx
+import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute
+from pydantic import SecretStr
+
+from apps.gateway.api import SpaceGateway
+from apps.gateway.app import create_app
+from apps.gateway.auth import TokenAuth
+from apps.worker.messages import ApprovalDecision, RunRequest
+from core.domain.space import Space
+from db.engine import create_engine
+from db.pauses import is_paused
+from tests.db import seeds
+from tests.db.conftest import Database
+from tests.unit.runtime_fakes import SPEC, agents
+
+TOKENS = {Space.PERSONAL: "personal-" + "p" * 32, Space.SYNAPTION: "synaption-" + "s" * 32}
+OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
+BRIEF = {"objective": "Triage the newest message."}
+
+
+class FakeRuns:
+    """Stands in for Temporal: records what the gateway asked it to start and to signal."""
+
+    def __init__(self) -> None:
+        self.started: list[RunRequest] = []
+        self.decided: list[tuple[uuid.UUID, ApprovalDecision]] = []
+        self.fail = False
+        self.listening = True
+
+    async def start(self, request: RunRequest) -> None:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.started.append(request)
+
+    async def decide(self, task_id: uuid.UUID, decision: ApprovalDecision) -> bool:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.decided.append((task_id, decision))
+        return self.listening
+
+
+@dataclass
+class Api:
+    app: FastAPI
+    http: httpx.AsyncClient
+    runs: dict[Space, FakeRuns]
+    workers: dict[Space, asyncpg.Connection]
+    database: Database
+    engines: dict[Space, Any] = field(default_factory=dict[Space, Any])
+
+    def headers(self, space: Space = OWN) -> dict[str, str]:
+        return {"Authorization": f"Bearer {TOKENS[space]}"}
+
+    async def get(self, path: str, space: Space = OWN) -> httpx.Response:
+        return await self.http.get(path, headers=self.headers(space))
+
+    async def post(self, path: str, body: Any = None, space: Space = OWN) -> httpx.Response:
+        return await self.http.post(path, json=body, headers=self.headers(space))
+
+    async def events(
+        self, task_id: uuid.UUID, space: Space = OWN
+    ) -> list[tuple[str, dict[str, Any]]]:
+        rows = await self.workers[space].fetch(
+            "SELECT event_type, actor, payload FROM audit_events WHERE task_id = $1 ORDER BY seq",
+            task_id,
+        )
+        return [
+            (row["event_type"], json.loads(row["payload"]) | {"actor": row["actor"]})
+            for row in rows
+        ]
+
+    async def pending(self, space: Space = OWN) -> tuple[uuid.UUID, uuid.UUID]:
+        """A pending approval of `space`, written by its worker. Returns (approval, task)."""
+        worker = self.workers[space]
+        task_id = await seeds.task(worker, space)
+        run_id = await seeds.run(worker, space, task_id)
+        approval_id = uuid.uuid4()
+        await worker.execute(
+            "INSERT INTO approvals (id, space, task_id, run_id, call_id, tool, payload, status,"
+            " requested_at, expires_at) VALUES ($1, $2, $3, $4, 'c1', 'mail.send_draft',"
+            ' \'{"tool": "mail.send_draft", "arguments": {}}\', \'pending\', now(),'
+            " now() + interval '1 day')",
+            approval_id,
+            space.value,
+            task_id,
+            run_id,
+        )
+        return approval_id, task_id
+
+
+@pytest.fixture
+async def api(database: Database) -> AsyncIterator[Api]:
+    runs = {space: FakeRuns() for space in Space}
+    engines = {space: create_engine(database.gateway_url(space)) for space in Space}
+    gateways = {
+        space: SpaceGateway(space, engines[space], agents(space), runs[space]) for space in Space
+    }
+    auth = TokenAuth({space: SecretStr(token) for space, token in TOKENS.items()})
+    app = create_app({}, 1.0, gateways, auth)
+    workers = {space: await database.connect(space.db_role) for space in Space}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway.test") as http:
+        yield Api(app, http, runs, workers, database, engines)
+    for space in Space:
+        # A test may have paused things. Leave the shared database as it was found.
+        gateway = await database.connect(space.gateway_db_role)
+        await gateway.execute(
+            "INSERT INTO agent_pauses (space, scope, paused, changed_by)"
+            " SELECT space, scope, false, 'test' FROM agent_pauses WHERE space = $1"
+            " GROUP BY space, scope",
+            space.value,
+        )
+        await gateway.close()
+        await workers[space].close()
+        await engines[space].dispose()
+
+
+# Who is calling
+
+ROUTES = [
+    ("POST", "/tasks"),
+    ("GET", "/tasks/{task_id}"),
+    ("GET", "/runs/{run_id}/timeline"),
+    ("GET", "/approvals"),
+    ("POST", "/approvals/{approval_id}"),
+    ("POST", "/agents/{agent_id}/pause"),
+    ("POST", "/agents/{agent_id}/resume"),
+    ("POST", "/pause"),
+    ("POST", "/resume"),
+    ("GET", "/pauses"),
+]
+OPEN_ROUTES = {("GET", "/healthz"), ("GET", "/readyz")}
+PATH_VALUES = {
+    "task_id": str(uuid.uuid4()),
+    "run_id": str(uuid.uuid4()),
+    "approval_id": str(uuid.uuid4()),
+    "agent_id": "email.personal",
+}
+
+
+def _served(routes: Sequence[Any]) -> set[tuple[str, str]]:
+    """Every method and path the app answers. A kind of route this does not know is an
+    error, so that nothing is served without being looked at here."""
+    found: set[tuple[str, str]] = set()
+    for route in routes:
+        if isinstance(route, APIRoute):
+            found |= {(method, route.path) for method in route.methods or ()}
+        elif isinstance(getattr(route, "original_router", None), APIRouter):
+            found |= _served(route.original_router.routes)
+        else:
+            raise AssertionError(f"a route of an unknown kind: {route!r}")
+    return found
+
+
+def test_every_route_of_the_gateway_is_either_listed_here_or_open(api: Api) -> None:
+    """The test below goes through `ROUTES`. A route added to the gateway must be added
+    there too, or be one of the two health routes."""
+    assert _served(api.app.routes) == set(ROUTES) | OPEN_ROUTES
+
+
+@pytest.mark.parametrize(("method", "path"), ROUTES)
+@pytest.mark.parametrize(
+    "authorization",
+    [None, "", "Bearer", "Bearer wrong-" + "x" * 32, f"Basic {TOKENS[OWN]}", TOKENS[OWN]],
+)
+async def test_every_route_needs_the_token_of_a_space(
+    api: Api, method: str, path: str, authorization: str | None
+) -> None:
+    headers = {} if authorization is None else {"Authorization": authorization}
+    for body in ({}, {"agent_id": "email.personal", "brief": BRIEF}, {"approved": True}):
+        response = await api.http.request(
+            method, path.format(**PATH_VALUES), headers=headers, json=body
+        )
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+        assert response.json() == {"detail": "a bearer token of a space is required"}
+    assert all(not runs.started and not runs.decided for runs in api.runs.values())
+    for space in Space:
+        assert (await api.get("/pauses", space)).json()["agents"] == []
+        assert (await api.get("/pauses", space)).json()["space_paused"] is False
+
+
+async def test_the_health_routes_stay_open_and_the_docs_stay_off(api: Api) -> None:
+    assert (await api.http.get("/healthz")).status_code == 200
+    assert (await api.http.get("/readyz")).status_code == 200
+    for path in ("/docs", "/openapi.json", "/redoc"):
+        assert (await api.http.get(path)).status_code == 404
+
+
+# Tasks
+
+
+async def test_a_task_is_stored_logged_and_started_in_the_tokens_space(api: Api) -> None:
+    response = await api.post("/tasks", {"agent_id": "email.personal", "brief": BRIEF})
+    assert response.status_code == 202
+    task_id = uuid.UUID(response.json()["task_id"])
+    assert response.json()["status"] == "pending"
+    row = await api.workers[OWN].fetchrow(
+        "SELECT space, origin, requested_by, agent_id, status, budget FROM tasks WHERE id = $1",
+        task_id,
+    )
+    assert row is not None
+    assert tuple(row)[:5] == ("personal", "api", "owner", "email.personal", "pending")
+    (event,) = await api.events(task_id)
+    assert event[0] == "task_created"
+    assert (event[1]["actor"], event[1]["agent_id"], event[1]["depth"]) == (
+        "owner",
+        "email.personal",
+        0,
+    )
+    (started,) = api.runs[OWN].started
+    assert (started.space, started.task_id, started.agent_id) == (OWN, task_id, "email.personal")
+    assert started.budget == SPEC.budgets
+    assert (started.requested_by, started.depth, started.tainted_brief) == ("owner", 0, False)
+    assert api.runs[OTHER].started == []
+    # The other space's token cannot see it.
+    assert (await api.get(f"/tasks/{task_id}", OTHER)).status_code == 404
+    shown = (await api.get(f"/tasks/{task_id}")).json()
+    assert (shown["status"], shown["run"], shown["brief"]["objective"]) == (
+        "pending",
+        None,
+        BRIEF["objective"],
+    )
+
+
+async def test_a_task_may_ask_for_less_than_the_agents_budget_and_never_gets_more(
+    api: Api,
+) -> None:
+    asked = {"max_steps": 5, "max_tokens": 10**9, "max_cost_usd": "0.10", "timeout_s": 10**6}
+    body = {"agent_id": "email.personal", "brief": BRIEF, "budget": asked}
+    assert (await api.post("/tasks", body)).status_code == 202
+    budget = api.runs[OWN].started[0].budget
+    assert (budget.max_steps, str(budget.max_cost_usd)) == (5, "0.10")
+    assert budget.max_tokens == SPEC.budgets.max_tokens
+    assert budget.timeout_s == SPEC.budgets.timeout_s
+
+
+@pytest.mark.parametrize("agent_id", ["tracker.personal", "email.synaption", "email", "x"])
+async def test_a_task_for_an_agent_that_is_not_in_the_space_is_not_taken(
+    api: Api, agent_id: str
+) -> None:
+    response = await api.post("/tasks", {"agent_id": agent_id, "brief": BRIEF})
+    assert (response.status_code, response.json()) == (404, {"detail": "no such agent"})
+    assert api.runs[OWN].started == []
+    assert api.runs[OTHER].started == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"agent_id": "email.personal"},
+        {"agent_id": "email.personal", "brief": {"objective": ""}},
+        {"agent_id": "email.personal", "brief": BRIEF, "space": "synaption"},
+        {"agent_id": "email.personal", "brief": BRIEF | {"permissions": {"mailboxes": ["x"]}}},
+        {"agent_id": "email.personal", "brief": BRIEF, "budget": {"max_steps": 0}},
+        {"agent_id": "email.personal", "brief": BRIEF, "task_id": "not-a-uuid"},
+    ],
+)
+async def test_a_malformed_task_is_refused(api: Api, body: dict[str, Any]) -> None:
+    assert (await api.post("/tasks", body)).status_code == 422
+    assert api.runs[OWN].started == []
+
+
+async def test_sending_the_same_task_again_takes_it_in_once_and_starts_it_again(api: Api) -> None:
+    task_id = str(uuid.uuid4())
+    body = {"agent_id": "email.personal", "brief": BRIEF, "task_id": task_id}
+    assert (await api.post("/tasks", body)).status_code == 202
+    assert (await api.post("/tasks", body)).status_code == 202
+    assert (
+        await api.workers[OWN].fetchval(
+            "SELECT count(*) FROM tasks WHERE id = $1", uuid.UUID(task_id)
+        )
+        == 1
+    )
+    assert len(await api.events(uuid.UUID(task_id))) == 1
+    # Starting is asked for both times: Temporal starts a task ID once.
+    assert [str(r.task_id) for r in api.runs[OWN].started] == [task_id, task_id]
+    other = body | {"agent_id": "researcher.personal"}
+    response = await api.post("/tasks", other)
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "this task ID belongs to another task",
+    )
+
+
+async def test_a_task_that_could_not_be_started_is_kept_and_can_be_sent_again(api: Api) -> None:
+    task_id = str(uuid.uuid4())
+    body = {"agent_id": "email.personal", "brief": BRIEF, "task_id": task_id}
+    api.runs[OWN].fail = True
+    response = await api.post("/tasks", body)
+    assert response.status_code == 503
+    assert response.json()["detail"] == {
+        "message": "stored but not started; send it again",
+        "task_id": task_id,
+    }
+    assert (await api.get(f"/tasks/{task_id}")).json()["status"] == "pending"
+    api.runs[OWN].fail = False
+    assert (await api.post("/tasks", body)).status_code == 202
+    assert len(api.runs[OWN].started) == 1
+
+
+async def test_a_task_is_shown_with_its_run(api: Api) -> None:
+    worker = api.workers[OWN]
+    task_id = await seeds.task(worker, OWN)
+    run_id = await seeds.run(worker, OWN, task_id)
+    await worker.execute(
+        "UPDATE runs SET status = 'done', finished_at = now(), tainted = true,"
+        ' result = \'{"status": "done", "output": {"answer": 42}}\' WHERE id = $1',
+        run_id,
+    )
+    shown = (await api.get(f"/tasks/{task_id}")).json()
+    assert shown["run"]["run_id"] == str(run_id)
+    assert (shown["run"]["status"], shown["run"]["tainted"]) == ("done", True)
+    assert shown["run"]["result"]["output"] == {"answer": 42}
+    assert (await api.get(f"/tasks/{uuid.uuid4()}")).status_code == 404
+    assert (await api.get("/tasks/not-a-uuid")).status_code == 422
+
+
+# Approvals
+
+
+async def test_pending_approvals_are_listed_for_their_own_space_only(api: Api) -> None:
+    mine, _ = await api.pending(OWN)
+    theirs, _ = await api.pending(OTHER)
+    listed = [a["approval_id"] for a in (await api.get("/approvals")).json()]
+    assert str(mine) in listed
+    assert str(theirs) not in listed
+    listed = [a["approval_id"] for a in (await api.get("/approvals", OTHER)).json()]
+    assert str(theirs) in listed
+    assert str(mine) not in listed
+    (shown,) = [a for a in (await api.get("/approvals")).json() if a["approval_id"] == str(mine)]
+    assert (shown["tool"], shown["status"], shown["payload"]["arguments"]) == (
+        "mail.send_draft",
+        "pending",
+        {},
+    )
+
+
+@pytest.mark.parametrize(("approved", "status"), [(True, "approved"), (False, "rejected")])
+async def test_a_decision_is_recorded_logged_and_told_to_the_run(
+    api: Api, approved: bool, status: str
+) -> None:
+    approval_id, task_id = await api.pending()
+    response = await api.post(f"/approvals/{approval_id}", {"approved": approved})
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["approval"]["status"], body["approval"]["decided_by"], body["delivered"]) == (
+        status,
+        "owner",
+        True,
+    )
+    assert (
+        await api.workers[OWN].fetchval("SELECT status FROM approvals WHERE id = $1", approval_id)
+        == status
+    )
+    (told,) = api.runs[OWN].decided
+    assert told == (task_id, ApprovalDecision(approval_id=approval_id, approved=approved))
+    decisions = [p for kind, p in await api.events(task_id) if kind == "approval"]
+    assert decisions == [
+        {
+            "approval_id": str(approval_id),
+            "call_id": "c1",
+            "tool": "mail.send_draft",
+            "status": status,
+            "decided_by": "owner",
+            "stage": "gateway",
+            "actor": "owner",
+        }
+    ]
+    # No longer waiting: it has left the default list and is in the full one.
+    assert str(approval_id) not in [a["approval_id"] for a in (await api.get("/approvals")).json()]
+    everything = (await api.get("/approvals?all=true")).json()
+    assert str(approval_id) in [a["approval_id"] for a in everything]
+
+
+async def test_the_same_decision_again_is_harmless_and_the_opposite_is_refused(api: Api) -> None:
+    approval_id, task_id = await api.pending()
+    assert (await api.post(f"/approvals/{approval_id}", {"approved": True})).status_code == 200
+    again = await api.post(f"/approvals/{approval_id}", {"approved": True})
+    assert (again.status_code, again.json()["approval"]["status"]) == (200, "approved")
+    # Logged once, told twice: the second telling is how a lost signal is repaired.
+    assert len([1 for kind, _ in await api.events(task_id) if kind == "approval"]) == 1
+    assert len(api.runs[OWN].decided) == 2
+    opposite = await api.post(f"/approvals/{approval_id}", {"approved": False})
+    assert (opposite.status_code, opposite.json()["detail"]) == (409, "approval already approved")
+    assert len(api.runs[OWN].decided) == 2
+
+
+async def test_a_decision_for_the_other_space_is_like_one_for_nothing(api: Api) -> None:
+    theirs, _ = await api.pending(OTHER)
+    for approval_id in (theirs, uuid.uuid4()):
+        response = await api.post(f"/approvals/{approval_id}", {"approved": True})
+        assert (response.status_code, response.json()) == (404, {"detail": "no such approval"})
+    assert (
+        await api.workers[OTHER].fetchval("SELECT status FROM approvals WHERE id = $1", theirs)
+        == "pending"
+    )
+    assert api.runs[OWN].decided == []
+    assert api.runs[OTHER].decided == []
+
+
+async def test_an_approval_past_its_time_cannot_be_decided(api: Api) -> None:
+    approval_id, _ = await api.pending()
+    owner = await api.database.connect("af_owner")
+    try:
+        # Only a test can move time: the owner role bypasses nothing but owns the table.
+        await owner.execute("ALTER TABLE approvals DISABLE ROW LEVEL SECURITY")
+        await owner.execute(
+            "UPDATE approvals SET requested_at = now() - interval '25 hours',"
+            " expires_at = now() - interval '1 hour' WHERE id = $1",
+            approval_id,
+        )
+    finally:
+        await owner.execute("ALTER TABLE approvals ENABLE ROW LEVEL SECURITY")
+        await owner.close()
+    response = await api.post(f"/approvals/{approval_id}", {"approved": True})
+    assert (response.status_code, response.json()["detail"]) == (409, "approval expired")
+    assert api.runs[OWN].decided == []
+
+
+async def test_a_decision_with_no_run_left_to_hear_it_says_so(api: Api) -> None:
+    approval_id, _ = await api.pending()
+    api.runs[OWN].listening = False
+    body = (await api.post(f"/approvals/{approval_id}", {"approved": True})).json()
+    assert (body["approval"]["status"], body["delivered"]) == ("approved", False)
+
+
+async def test_a_decision_that_could_not_be_delivered_is_kept_and_can_be_sent_again(
+    api: Api,
+) -> None:
+    approval_id, _ = await api.pending()
+    api.runs[OWN].fail = True
+    response = await api.post(f"/approvals/{approval_id}", {"approved": True})
+    assert (response.status_code, response.json()["detail"]) == (
+        503,
+        "recorded but not delivered; send it again",
+    )
+    assert (
+        await api.workers[OWN].fetchval("SELECT status FROM approvals WHERE id = $1", approval_id)
+        == "approved"
+    )
+    api.runs[OWN].fail = False
+    again = await api.post(f"/approvals/{approval_id}", {"approved": True})
+    assert (again.status_code, again.json()["delivered"]) == (200, True)
+
+
+@pytest.mark.parametrize("body", [{}, {"approved": "yes please"}, {"approved": True, "by": "me"}])
+async def test_a_malformed_decision_is_refused(api: Api, body: dict[str, Any]) -> None:
+    approval_id, _ = await api.pending()
+    assert (await api.post(f"/approvals/{approval_id}", body)).status_code == 422
+    assert api.runs[OWN].decided == []
+
+
+# Timeline
+
+
+async def test_a_timeline_is_everything_on_record_about_a_run_in_order(api: Api) -> None:
+    created = await api.post("/tasks", {"agent_id": "email.personal", "brief": BRIEF})
+    task_id = uuid.UUID(created.json()["task_id"])
+    worker = api.workers[OWN]
+    run_id = await seeds.run(worker, OWN, task_id)
+    await seeds.step(worker, OWN, run_id)
+    for kind in ("context_assembled", "llm_call", "result"):
+        await worker.execute(
+            "INSERT INTO audit_events (space, event_type, actor, task_id, run_id, payload)"
+            " VALUES ('personal', $1, 'email.personal', $2, $3, '{\"n\": 1}')",
+            kind,
+            task_id,
+            run_id,
+        )
+    # Another run's events do not belong in it.
+    await seeds.audit_event(worker, OWN)
+    response = await api.get(f"/runs/{run_id}/timeline")
+    assert response.status_code == 200
+    timeline = response.json()
+    assert (timeline["task_id"], timeline["agent_id"]) == (str(task_id), "email.personal")
+    assert timeline["run"]["status"] == "running"
+    assert [e["event_type"] for e in timeline["events"]] == [
+        "task_created",
+        "context_assembled",
+        "llm_call",
+        "result",
+    ]
+    seqs = [e["seq"] for e in timeline["events"]]
+    assert seqs == sorted(seqs)
+    assert timeline["events"][0]["actor"] == "owner"
+    assert timeline["events"][1]["payload"] == {"n": 1}
+    assert [(s["step_no"], s["kind"], s["name"]) for s in timeline["steps"]] == [
+        (0, "tool", "mail.search")
+    ]
+    assert (await api.get(f"/runs/{run_id}/timeline", OTHER)).status_code == 404
+    assert (await api.get(f"/runs/{uuid.uuid4()}/timeline")).status_code == 404
+
+
+# Pausing
+
+
+async def _paused(api: Api, agent_id: str, space: Space = OWN) -> bool:
+    async with api.engines[space].connect() as conn:
+        return await is_paused(conn, space, agent_id)
+
+
+async def test_pausing_an_agent_stops_new_tasks_for_it_and_only_for_it(api: Api) -> None:
+    response = await api.post("/agents/email.personal/pause")
+    assert response.status_code == 200
+    assert response.json() == {
+        "space": "personal",
+        "space_paused": False,
+        "agents": ["email.personal"],
+    }
+    assert (await api.get("/pauses")).json()["agents"] == ["email.personal"]
+    refused = await api.post("/tasks", {"agent_id": "email.personal", "brief": BRIEF})
+    assert (refused.status_code, refused.json()) == (409, {"detail": "the agent is paused"})
+    assert api.runs[OWN].started == []
+    assert (
+        await api.post("/tasks", {"agent_id": "researcher.personal", "brief": BRIEF})
+    ).status_code == 202
+    # The same agent in the other space goes on.
+    assert await _paused(api, "email.synaption", OTHER) is False
+    assert (await api.get("/pauses", OTHER)).json()["agents"] == []
+    assert (await api.post("/agents/email.personal/resume")).json()["agents"] == []
+    assert (
+        await api.post("/tasks", {"agent_id": "email.personal", "brief": BRIEF})
+    ).status_code == 202
+
+
+async def test_pausing_a_space_stops_every_agent_of_it_and_no_other_space(api: Api) -> None:
+    assert (await api.post("/pause")).json()["space_paused"] is True
+    for agent_id in ("email.personal", "researcher.personal", "orchestrator.personal"):
+        assert await _paused(api, agent_id) is True
+        response = await api.post("/tasks", {"agent_id": agent_id, "brief": BRIEF})
+        assert response.status_code == 409
+    assert await _paused(api, "email.synaption", OTHER) is False
+    assert (
+        await api.post("/tasks", {"agent_id": "email.synaption", "brief": BRIEF}, OTHER)
+    ).status_code == 202
+    assert (await api.post("/resume")).json() == {
+        "space": "personal",
+        "space_paused": False,
+        "agents": [],
+    }
+    assert await _paused(api, "email.personal") is False
+
+
+async def test_a_pause_of_the_space_and_of_an_agent_are_lifted_separately(api: Api) -> None:
+    await api.post("/agents/email.personal/pause")
+    await api.post("/pause")
+    await api.post("/resume")
+    assert await _paused(api, "email.personal") is True
+    assert await _paused(api, "researcher.personal") is False
+    await api.post("/agents/email.personal/resume")
+    assert await _paused(api, "email.personal") is False
+
+
+@pytest.mark.parametrize("agent_id", ["tracker.personal", "email.synaption", "*"])
+async def test_only_an_agent_of_the_space_can_be_paused_by_name(api: Api, agent_id: str) -> None:
+    for action in ("pause", "resume"):
+        response = await api.post(f"/agents/{agent_id}/{action}")
+        assert (response.status_code, response.json()) == (404, {"detail": "no such agent"})
+    assert (await api.get("/pauses")).json() == {
+        "space": "personal",
+        "space_paused": False,
+        "agents": [],
+    }
+
+
+async def test_pauses_are_in_the_audit_log(api: Api) -> None:
+    worker = api.workers[OWN]
+    before = await worker.fetchval("SELECT coalesce(max(seq), 0) FROM audit_events")
+    await api.post("/agents/email.personal/pause")
+    await api.post("/resume")
+    rows = await worker.fetch(
+        "SELECT actor, payload FROM audit_events WHERE event_type = 'pause' AND seq > $1"
+        " ORDER BY seq",
+        before,
+    )
+    assert [(r["actor"], json.loads(r["payload"])) for r in rows] == [
+        ("owner", {"scope": "email.personal", "paused": True}),
+        ("owner", {"scope": "*", "paused": False}),
+    ]
+
+
+async def test_a_worker_reads_pauses_and_cannot_write_them(api: Api) -> None:
+    """A paused agent cannot resume itself: only the gateway's role adds to the log."""
+    await api.post("/agents/email.personal/pause")
+    worker = api.workers[OWN]
+    assert (
+        await worker.fetchval(
+            "SELECT paused FROM agent_pauses WHERE scope = 'email.personal'"
+            " ORDER BY id DESC LIMIT 1"
+        )
+        is True
+    )
+    for sql in (
+        "INSERT INTO agent_pauses (space, scope, paused, changed_by)"
+        " VALUES ('personal', 'email.personal', false, 'worker')",
+        "UPDATE agent_pauses SET paused = false",
+        "DELETE FROM agent_pauses",
+    ):
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await worker.execute(sql)
+    gateway = await api.database.connect(OWN.gateway_db_role)
+    try:
+        for sql in (
+            "UPDATE agent_pauses SET paused = false",
+            "DELETE FROM agent_pauses",
+            "INSERT INTO agent_pauses (space, scope, paused, changed_by)"
+            " VALUES ('synaption', '*', true, 'owner')",
+            "INSERT INTO agent_pauses (space, scope, paused, changed_by)"
+            " VALUES ('personal', 'email.synaption', true, 'owner')",
+        ):
+            with pytest.raises((asyncpg.InsufficientPrivilegeError, asyncpg.CheckViolationError)):
+                await gateway.execute(sql)
+    finally:
+        await gateway.close()
