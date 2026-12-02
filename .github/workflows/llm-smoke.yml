@@ -1,0 +1,53 @@
+name: LLM smoke test
+
+# One live call to the Anthropic API through the runtime (docs/RUNTIME.md). It costs a fraction
+# of a cent. It runs only when someone with write access starts it by hand: there is no push or
+# pull request trigger, so the key never reaches code from a fork or an unreviewed branch run.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Model to call
+        type: choice
+        default: claude-haiku-5-5
+        options:
+          - claude-haiku-5-5
+          - claude-sonnet-5-5
+          - claude-opus-5-5
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llm-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: One live model call
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+      - run: uv sync --frozen
+      # The key and the chosen model reach the script as environment variables only.
+      - name: Run the smoke test
+        env:
+          AF_ANTHROPIC_API_KEY: ${{ secrets.AF_ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          set -o pipefail
+          uv run python -m scripts.llm_smoke "$MODEL" | tee smoke.json
+      - name: Show the result on the run page
+        if: always()
+        run: |
+          {
+            echo '### LLM smoke test'
+            echo '```json'
+            if [ -s smoke.json ]; then cat smoke.json; else echo '{"passed": false, "note": "no report was produced, see the log"}'; fi
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

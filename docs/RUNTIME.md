@@ -184,8 +184,10 @@ The Anthropic adapter (`integrations/llm/anthropic/`, PLAN G1):
   on every call of a run,
 - sends the output schema as a JSON schema output format,
 - sends tool names with `__` in place of `.`,
-- turns API errors into a short kind and whether a retry can help. The API's own message is
-  dropped, because it can repeat prompt text,
+- turns API errors into a short kind and whether a retry can help. A used-up spend limit
+  arrives as HTTP 429 like a rate limit, but waiting does not fix it, so it has its own kind
+  (`spend_limit_reached`) and is not retried. The error keeps the status and the API's error
+  codes. The API's own message is dropped, because it can repeat prompt text,
 - does not retry by itself. Retrying belongs to the caller, so a workflow sees every attempt.
 
 Prices are in `integrations/llm/anthropic/pricing.py`, read from the documentation on
@@ -206,7 +208,13 @@ AF_ANTHROPIC_API_KEY=... make llm-smoke
 ```
 
 It runs one synthetic task through the real runtime (a tool call, then a JSON answer), prints
-the token counts and the cost, and costs a fraction of a cent. It is run by hand, never in CI.
+the token counts and the cost, and costs a fraction of a cent. It is never part of CI.
+
+The same test can be started on GitHub, for example from a phone: Actions, "LLM smoke test",
+"Run workflow". It reads the key from the repository secret `AF_ANTHROPIC_API_KEY` and shows the
+result on the run page. The workflow has no push or pull request trigger, so only someone with
+write access can start it and the key never reaches code from a fork. If the call fails, the
+result names the kind of error, the status and error code the API gave, and what to do.
 
 ## MCP client
 
