@@ -738,3 +738,22 @@ def test_a_short_conversation_is_never_summarised() -> None:
     for n in range(1, 6):
         assert _exchange(run, n).purpose is LLMPurpose.ACT
     assert LLMUsage().total_tokens == 0
+
+
+def test_a_run_can_be_ended_from_outside_whatever_it_waits_for() -> None:
+    """The owner pauses the agent. The run ends as escalated with the reason, its tool call
+    is never carried out, and what it spent is reported."""
+    run = Run()
+    command = run.llm(reply(search()))
+    assert isinstance(command, CallTool)
+    transition = run.machine.interrupt(run.state, reason="paused", now=run.state.started_at)
+    result = transition.command.result  # type: ignore[union-attr]
+    assert (result.status, result.reason) == (RunStatus.ESCALATED, "paused")
+    assert result.usage.llm_calls == 1
+    assert (transition.state.awaiting, transition.state.queue) == (None, ())
+    kinds = [event.event_type.value for event in transition.audit]
+    assert kinds == ["budget_usage", "result"]
+    with pytest.raises(ProtocolError, match="already finished"):
+        run.machine.interrupt(transition.state, reason="paused", now=run.state.started_at)
+    with pytest.raises(ProtocolError, match="another run"):
+        runtime(run_id=TASK_ID).interrupt(run.state, reason="paused", now=run.state.started_at)

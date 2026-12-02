@@ -172,6 +172,22 @@ async def _chain_head(conn: asyncpg.Connection, space: Space) -> None:
     await audit_event(conn, space)
 
 
+async def agent_pause(conn: asyncpg.Connection, space: Space, paused: bool = False) -> None:
+    await conn.execute(
+        "INSERT INTO agent_pauses (space, scope, paused, changed_by) VALUES ($1, $2, $3, 'owner')",
+        space.value,
+        f"seed.{space.value}",
+        paused,
+    )
+
+
+async def _agent_pause(conn: asyncpg.Connection, space: Space) -> None:
+    await agent_pause(conn, space)
+
+
+# Tables only the gateway's role may insert into. They are seeded as that role.
+GATEWAY_SEEDS: dict[str, Seed] = {"agent_pauses": _agent_pause}
+
 SEEDS: dict[str, Seed] = {
     "tasks": _task,
     "runs": _run,

@@ -24,6 +24,12 @@ async def conns(database: Database) -> AsyncIterator[dict[Space, asyncpg.Connect
         assert await conn.fetchval("SELECT current_user") == space.db_role
         for seed in seeds.SEEDS.values():
             await seed(conn, space)
+        gateway = await database.connect(space.gateway_db_role)
+        try:
+            for seed in seeds.GATEWAY_SEEDS.values():
+                await seed(gateway, space)
+        finally:
+            await gateway.close()
     yield opened
     for conn in opened.values():
         await conn.close()
@@ -41,7 +47,8 @@ async def _denied(conn: asyncpg.Connection, sql: str, *args: object) -> str:
 
 
 async def test_every_space_table_has_a_seed(superuser: asyncpg.Connection) -> None:
-    assert set(await space_tables(superuser)) == set(seeds.SEEDS)
+    assert set(await space_tables(superuser)) == set(seeds.SEEDS) | set(seeds.GATEWAY_SEEDS)
+    assert not set(seeds.SEEDS) & set(seeds.GATEWAY_SEEDS)
 
 
 @pytest.mark.parametrize(("own", "other"), PAIRS)
@@ -91,14 +98,15 @@ async def test_rows_cannot_be_moved_into_the_other_space(
 
 
 @pytest.mark.parametrize(("own", "other"), PAIRS)
-@pytest.mark.parametrize("table", sorted(seeds.SEEDS))
+@pytest.mark.parametrize("table", sorted({**seeds.SEEDS, **seeds.GATEWAY_SEEDS}))
 async def test_inserts_into_the_other_space_are_denied(
     own: Space, other: Space, table: str, conns: dict[Space, asyncpg.Connection]
 ) -> None:
     conn = conns[own]
+    seed = {**seeds.SEEDS, **seeds.GATEWAY_SEEDS}[table]
     with pytest.raises(asyncpg.PostgresError) as error:
         async with conn.transaction():
-            await seeds.SEEDS[table](conn, other)
+            await seed(conn, other)
     assert sqlstate(error.value) == DENIED
 
 

@@ -34,6 +34,7 @@ class AuditEventType(StrEnum):
     RESULT = "result"
     BUDGET_USAGE = "budget_usage"
     DELEGATION = "delegation"
+    PAUSE = "pause"
 
 
 def canonical_json(value: dict[str, JsonValue]) -> str:
