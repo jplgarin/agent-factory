@@ -33,6 +33,7 @@ class AuditEventType(StrEnum):
     APPROVAL = "approval"
     RESULT = "result"
     BUDGET_USAGE = "budget_usage"
+    DELEGATION = "delegation"
 
 
 def canonical_json(value: dict[str, JsonValue]) -> str:

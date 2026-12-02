@@ -51,6 +51,9 @@ class RunUsage(BaseModel):
     # Time spent waiting for the owner's approval. It is not charged to the time budget:
     # an approval has its own 24 hour limit (SPEC 4.6).
     approval_wait_s: float = Field(default=0.0, ge=0)
+    # Tasks handed to other agents. What they spent is already included in the counts above,
+    # so a task's usage is the usage of everything done on its behalf (SPEC 4.5).
+    delegations: int = Field(default=0, ge=0)
 
     @property
     def steps(self) -> int:
@@ -79,6 +82,22 @@ class RunUsage(BaseModel):
 
     def with_tool_call(self) -> "RunUsage":
         return self.model_copy(update={"tool_calls": self.tool_calls + 1})
+
+    def with_delegated(self, spent: "RunUsage") -> "RunUsage":
+        """Add what a delegated run spent. Its wait for approvals is credited separately,
+        because runs that waited side by side waited once."""
+        return self.model_copy(
+            update={
+                "llm_calls": self.llm_calls + spent.llm_calls,
+                "tool_calls": self.tool_calls + spent.tool_calls,
+                "input_tokens": self.input_tokens + spent.input_tokens,
+                "output_tokens": self.output_tokens + spent.output_tokens,
+                "cache_read_tokens": self.cache_read_tokens + spent.cache_read_tokens,
+                "cache_write_tokens": self.cache_write_tokens + spent.cache_write_tokens,
+                "cost_usd": self.cost_usd + spent.cost_usd,
+                "delegations": self.delegations + spent.delegations + 1,
+            }
+        )
 
     def with_approval_wait(self, seconds: float) -> "RunUsage":
         return self.model_copy(update={"approval_wait_s": self.approval_wait_s + max(seconds, 0.0)})

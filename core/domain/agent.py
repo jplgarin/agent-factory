@@ -30,6 +30,8 @@ class AgentSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str = Field(pattern=AGENT_ID_PATTERN)
+    # What the agent does, in one or two sentences. Agents that may delegate to it read this.
+    description: str = Field(min_length=1, max_length=500)
     spaces: tuple[Space, ...] = Field(min_length=1)
     version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     model: str = Field(min_length=1)
@@ -78,9 +80,12 @@ class AgentSpec(BaseModel):
         return AgentInstance(
             id=self.instance_id(space),
             space=space,
+            description=self.description,
             version=self.version,
             model=self.model,
+            system_prompt_path=self.system_prompt_path,
             tools=self.tools,
+            output_schema=self.output_schema,
             permissions={**self.permissions, **(permissions or {})},
             budgets=self.budgets,
             can_delegate_to=tuple(instance_id(agent, space) for agent in self.can_delegate_to),
@@ -95,9 +100,12 @@ class AgentInstance(BaseModel):
 
     id: str
     space: Space
+    description: str = Field(min_length=1, max_length=500)
     version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     model: str = Field(min_length=1)
+    system_prompt_path: str = Field(min_length=1)
     tools: tuple[str, ...] = ()
+    output_schema: str = Field(min_length=1)
     permissions: dict[str, tuple[str, ...]] = Field(default_factory=dict[str, tuple[str, ...]])
     budgets: Budget
     can_delegate_to: tuple[str, ...] = ()

@@ -22,6 +22,7 @@ from core.domain.agent import AgentInstance, AgentSpec
 from core.domain.approval import ApprovalStatus
 from core.domain.budget import Budget
 from core.domain.space import Space
+from core.domain.task import RunStatus
 from core.domain.tool import ArgumentLimit, LimitMatch, ToolDefinition, ToolRisk
 from core.llm.models import LLMResponse, LLMUsage, StopReason, TextPart, ToolUsePart
 from core.llm.pricing import ModelPrice, PriceTable, Rates
@@ -33,14 +34,19 @@ from core.memory.models import (
     SourceKind,
     Trust,
 )
-from core.runtime.machine import AgentRuntime, RunConfig, RuntimeSettings
+from core.orchestration.registry import AgentRegistry
+from core.runtime.budget import RunUsage
+from core.runtime.machine import DELEGATE_TOOL, AgentRuntime, RunConfig, RuntimeSettings
 from core.runtime.ports import ToolOutput, ToolUnavailableError
 from core.runtime.state import (
     ApprovalResolved,
     CallTool,
+    DelegationOutcome,
+    DelegationsReturned,
     LLMReplied,
     Observation,
     RequestApproval,
+    RunResult,
     RunState,
     ToolReturned,
 )
@@ -166,6 +172,7 @@ ONLY_IN = {Space.PERSONAL: STATUS.name, Space.SYNAPTION: EVENTS.name}
 
 SPEC = AgentSpec(
     id="email",
+    description="Triages the mail of one space.",
     spaces=(Space.PERSONAL, Space.SYNAPTION),
     version="1.0.0",
     model=MODEL,
@@ -184,14 +191,51 @@ MAILBOXES = {
     Space.PERSONAL: ("personal_gmail", "personal_icloud"),
     Space.SYNAPTION: ("synaption_workspace",),
 }
+# An orchestrator that may hand work to the email agent and to a researcher, and a researcher
+# that may hand work back to the email agent, so chains of three runs can be built.
+RESEARCHER = AgentSpec(
+    id="researcher",
+    description="Looks things up.",
+    spaces=(Space.PERSONAL, Space.SYNAPTION),
+    version="1.0.0",
+    model=MODEL,
+    system_prompt_path="prompts/researcher.md",
+    output_schema="triage",
+    budgets=Budget(max_steps=10, max_tokens=20_000, max_cost_usd=Decimal("0.5"), timeout_s=120),
+    can_delegate_to=("email",),
+)
+ORCHESTRATOR = AgentSpec(
+    id="orchestrator",
+    description="Splits a task and delegates the parts.",
+    spaces=(Space.PERSONAL, Space.SYNAPTION),
+    version="1.0.0",
+    model=MODEL,
+    system_prompt_path="prompts/orchestrator.md",
+    output_schema="triage",
+    budgets=Budget(max_steps=40, max_tokens=100_000, max_cost_usd=Decimal("2"), timeout_s=600),
+    can_delegate_to=("email", "researcher"),
+)
 
 
 def registry(space: Space = Space.PERSONAL) -> ToolRegistry:
     return ToolRegistry(space, PERSONAL_TOOLS if space is Space.PERSONAL else SYNAPTION_TOOLS)
 
 
+def agents(space: Space = Space.PERSONAL, *specs: AgentSpec) -> AgentRegistry:
+    """The agent registry of one space: the three synthetic agents unless others are given."""
+    permissions = {"email": {"mailboxes": MAILBOXES[space], "label_prefixes": ("AF/",)}}
+    return AgentRegistry(space, specs or (SPEC, RESEARCHER, ORCHESTRATOR), permissions)
+
+
 def agent(space: Space = Space.PERSONAL, **overrides: Any) -> AgentInstance:
-    instance = SPEC.instantiate(space, {"mailboxes": MAILBOXES[space], "label_prefixes": ("AF/",)})
+    instance = agents(space).get(f"email.{space.value}")
+    assert instance is not None
+    return AgentInstance.model_validate(instance.model_dump() | overrides)
+
+
+def orchestrator(space: Space = Space.PERSONAL, **overrides: Any) -> AgentInstance:
+    instance = agents(space).get(f"orchestrator.{space.value}")
+    assert instance is not None
     return AgentInstance.model_validate(instance.model_dump() | overrides)
 
 
@@ -232,8 +276,9 @@ def context(
     tools: tuple[ToolDefinition, ...] | None = None,
     memories: tuple[MemoryMatch, ...] = (),
     objective: str = "Triage the newest message.",
+    instance: AgentInstance | None = None,
 ) -> BuiltContext:
-    instance = agent(space)
+    instance = instance or agent(space)
     offered = registry(space).select(instance.tools) if tools is None else tools
     return build_context(
         ContextRequest(
@@ -308,6 +353,40 @@ def search(call_id: str = "c1", mailbox: str = "personal_gmail") -> ToolUsePart:
     return call(call_id, "mail.search", mailbox_id=mailbox, query="invoice")
 
 
+def delegate(
+    call_id: str = "d1",
+    agent_id: str = "email.personal",
+    objective: str = "Find the newest invoice.",
+    schema: str = "triage",
+    **brief: Any,
+) -> ToolUsePart:
+    return call(
+        call_id,
+        DELEGATE_TOOL,
+        agent_id=agent_id,
+        brief={"objective": objective, "expected_output_schema": schema, **brief},
+    )
+
+
+def child_result(
+    status: RunStatus = RunStatus.DONE, *, tainted: bool = False, **more: Any
+) -> RunResult:
+    """How a delegated run ended. A done run answers with a synthetic triage."""
+    data: dict[str, Any] = {"status": status, "usage": RunUsage(), "tainted": tainted}
+    if status is RunStatus.DONE:
+        data["output"] = {"category": "finance", "priority": 2}
+    elif status in (RunStatus.ESCALATED, RunStatus.FAILED):
+        data["reason"] = "model_escalated" if status is RunStatus.ESCALATED else "invalid_output"
+    return RunResult.model_validate(data | more)
+
+
+def orchestrator_runtime(space: Space = Space.PERSONAL, **overrides: Any) -> AgentRuntime:
+    """A runtime for the orchestrator, which holds no tools and may delegate."""
+    instance = overrides.pop("agent", None) or orchestrator(space)
+    data: dict[str, Any] = {"agent": instance, "agents": agents(space), "budget": budget()}
+    return runtime(space, **(data | overrides))
+
+
 class FakeTools:
     """Answers tool calls from a table and records every command it was given."""
 
@@ -359,8 +438,11 @@ class Run:
         tainted_brief: bool = False,
     ) -> None:
         self.machine = machine or runtime()
+        config = self.machine.config
         self.transition = self.machine.start(
-            built or context(self.machine.config.space), now=T0, tainted_brief=tainted_brief
+            built or context(config.space, instance=config.agent),
+            now=T0,
+            tainted_brief=tainted_brief,
         )
         self.audit: list[AuditEventDraft] = list(self.transition.audit)
 
@@ -387,6 +469,17 @@ class Run:
     def approval(self, status: ApprovalStatus, seconds: float = 0.0) -> Any:
         resolved = ApprovalResolved(call_id=self.command.call_id, status=status)
         return self.feed(resolved, seconds)
+
+    def delegated(self, *results: RunResult | str, seconds: float = 0.0) -> Any:
+        """Report how the delegations of the current command ended, in order. A string
+        stands for a delegation that could not be run at all."""
+        outcomes = tuple(
+            DelegationOutcome(call_id=delegation.call_id, error=result)
+            if isinstance(result, str)
+            else DelegationOutcome(call_id=delegation.call_id, result=result)
+            for delegation, result in zip(self.command.delegations, results, strict=True)
+        )
+        return self.feed(DelegationsReturned(outcomes=outcomes), seconds)
 
     def events(self, event_type: str) -> list[dict[str, Any]]:
         return [dict(e.payload) for e in self.audit if e.event_type.value == event_type]

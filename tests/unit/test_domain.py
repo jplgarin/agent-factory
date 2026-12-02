@@ -22,6 +22,7 @@ BUDGET = Budget(max_steps=8, max_tokens=50_000, max_cost_usd=Decimal("0.5"), tim
 def _spec(**overrides: Any) -> AgentSpec:
     data: dict[str, Any] = {
         "id": "email",
+        "description": "Triages mail.",
         "spaces": [Space.PERSONAL, Space.SYNAPTION],
         "version": "1.0.0",
         "model": "claude-sonnet-5-5",
@@ -220,6 +221,11 @@ def test_an_agent_instance_is_the_spec_bound_to_one_space() -> None:
         spec.version,
         spec.model,
         spec.tools,
+    )
+    assert (instance.description, instance.output_schema, instance.system_prompt_path) == (
+        spec.description,
+        spec.output_schema,
+        spec.system_prompt_path,
     )
     # The space's own values replace the spec's for the same key; other keys are kept.
     assert instance.permissions == {

@@ -25,6 +25,7 @@ from core.runtime.state import (
     ApprovalResolved,
     CallLLM,
     CallTool,
+    DelegationOutcome,
     Finish,
     LLMFailed,
     LLMPurpose,
@@ -47,6 +48,7 @@ from tests.unit.runtime_fakes import (
     Triage,
     agent,
     call,
+    child_result,
     context,
     final,
     reply,
@@ -181,6 +183,49 @@ def test_tool_output_is_cut_to_the_tools_limit() -> None:
     assert "[truncated: 2000 of 5000 characters shown]" in result.content
     (event,) = run.events("tool_call")
     assert (event["output_chars"], event["truncated"]) == (5000, True)
+
+
+def test_an_output_the_caller_already_cut_is_reported_with_its_full_size() -> None:
+    """A workflow cuts a large output before it travels. The model is still told how long
+    the whole was, and the audit log holds the hash of the whole."""
+    run = Run()
+    run.llm(reply(search()))
+    whole_hash = "ab" * 32
+    (result,) = _result_parts(run.tool("x" * 2000, full_chars=5000, full_sha256=whole_hash))
+    assert "x" * 2000 in result.content
+    assert "[truncated: 2000 of 5000 characters shown]" in result.content
+    (event,) = run.events("tool_call")
+    assert (event["output_chars"], event["truncated"]) == (5000, True)
+    assert event["output_sha256"] == whole_hash
+
+
+def test_an_output_that_was_not_cut_may_still_state_its_size() -> None:
+    run = Run()
+    run.llm(reply(search()))
+    (result,) = _result_parts(run.tool("short", full_chars=5, full_sha256="cd" * 32))
+    assert "truncated" not in result.content
+    assert run.events("tool_call")[0]["truncated"] is False
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"full_chars": 10},
+        {"full_sha256": "ab" * 32},
+        {"full_chars": 2, "full_sha256": "ab" * 32},
+        {"full_chars": 10, "full_sha256": "not a hash"},
+    ],
+)
+def test_a_cut_output_must_be_described_in_full(more: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ToolReturned(call_id="c1", output="12345", **more)
+
+
+def test_a_delegation_outcome_is_a_result_or_an_error() -> None:
+    with pytest.raises(ValidationError, match="a result or with an error"):
+        DelegationOutcome(call_id="d1")
+    with pytest.raises(ValidationError, match="a result or with an error"):
+        DelegationOutcome(call_id="d1", result=child_result(), error="both")
 
 
 def test_a_failed_tool_is_reported_to_the_model_and_the_run_goes_on() -> None:

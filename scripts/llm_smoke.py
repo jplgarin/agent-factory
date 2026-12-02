@@ -123,9 +123,12 @@ async def smoke(provider: LLMProvider, model: str, prices: PriceTable) -> tuple[
     agent = AgentInstance(
         id="smoke.personal",
         space=space,
+        description="Looks up one value for the smoke test.",
         version="1.0.0",
         model=model,
+        system_prompt_path="prompts/smoke.md",
         tools=(LOOKUP.name,),
+        output_schema="smoke.answer",
         budgets=BUDGET,
     )
     registry = ToolRegistry(space, (LOOKUP,))

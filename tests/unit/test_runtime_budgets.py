@@ -242,6 +242,7 @@ def test_a_run_inside_every_budget_reports_what_it_used() -> None:
         "tool_calls": 1,
         "tokens": 2350,
         "cost_usd": "0.003700",
+        "delegations": 0,
         "elapsed_s": 3.25,
         "approval_wait_s": 0.0,
         "limits": {

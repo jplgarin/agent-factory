@@ -1,5 +1,6 @@
 """What the runtime needs from the outside: something to run tools, something to ask the
-owner, and somewhere to write audit events. Implementations live outside `core/`."""
+owner, something to run delegated tasks, and somewhere to write audit events.
+Implementations live outside `core/`."""
 
 from typing import Protocol
 
@@ -7,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.audit.chain import AuditEventDraft
 from core.domain.approval import ApprovalStatus
-from core.runtime.state import CallTool, RequestApproval
+from core.runtime.state import CallTool, Delegation, DelegationOutcome, RequestApproval
 
 
 class ToolOutput(BaseModel):
@@ -47,3 +48,16 @@ class RejectApprovals:
 
     async def resolve(self, request: RequestApproval) -> ApprovalStatus:
         return ApprovalStatus.REJECTED
+
+
+class Delegator(Protocol):
+    async def run(self, delegation: Delegation) -> DelegationOutcome:
+        """Run one delegated task to its end and report how it ended."""
+        ...
+
+
+class NoDelegation:
+    """The default when nothing can run a delegated task: every delegation fails."""
+
+    async def run(self, delegation: Delegation) -> DelegationOutcome:
+        return DelegationOutcome(call_id=delegation.call_id, error="delegation_unavailable")
