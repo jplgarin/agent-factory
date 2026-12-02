@@ -78,6 +78,8 @@ def _tool(name: str, description: str, model: type[BaseModel]) -> ToolDefinition
         description=description,
         input_model=model,
         risk=ToolRisk.READ,
+        external_effect=False,
+        returns_untrusted=True,
         timeout_s=10,
         max_output_chars=4000,
         idempotent=True,
