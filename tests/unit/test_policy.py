@@ -9,7 +9,15 @@ from core.domain.space import Space
 from core.domain.tool import ArgumentLimit, ToolRisk
 from core.policy.engine import PolicyRequest, decide
 from core.tools.registry import ToolRegistry
-from tests.unit.runtime_fakes import FETCH, SEARCH, SearchInput, agent, registry, tool
+from tests.unit.runtime_fakes import (
+    FETCH,
+    PURGE,
+    SEARCH,
+    SearchInput,
+    agent,
+    registry,
+    tool,
+)
 
 SEARCH_ARGS = {"mailbox_id": "personal_gmail", "query": "invoice", "limit": 10}
 LABEL_ARGS = {"mailbox_id": "personal_gmail", "message_id": "m1", "labels": ["AF/finance"]}
@@ -107,6 +115,19 @@ def test_an_irreversible_tool_always_needs_approval() -> None:
 def test_a_tainted_run_cannot_call_an_irreversible_tool_even_with_approval() -> None:
     """PLAN G7: the call is denied outright, so no approval is ever requested for it."""
     _denied(_decide("mail.send_draft", SEND_ARGS, tainted=True), "taint.external_effect")
+
+
+def test_a_tainted_run_cannot_call_an_irreversible_tool_that_stays_inside() -> None:
+    """Irreversible is enough: the tool need not send anything out to be denied."""
+    assert not PURGE.external_effect
+    purging = agent(tools=("mail.purge",))
+    only = ToolRegistry(Space.PERSONAL, (PURGE,))
+    clean = _decide("mail.purge", {}, agent=purging, registry=only)
+    assert clean.decision is Decision.REQUIRE_APPROVAL
+    _denied(
+        _decide("mail.purge", {}, agent=purging, registry=only, tainted=True),
+        "taint.external_effect",
+    )
 
 
 def test_a_tainted_run_cannot_call_a_tool_with_external_effect() -> None:

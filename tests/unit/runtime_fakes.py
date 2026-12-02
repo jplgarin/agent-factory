@@ -155,6 +155,8 @@ SEND = tool(
     argument_limits=(MAILBOX,),
 )
 FETCH = tool("web.fetch", FetchInput, external_effect=True, returns_untrusted=True)
+# Irreversible, but nothing leaves the system: a permanent delete inside a mailbox.
+PURGE = tool("mail.purge", StatusInput, risk=ToolRisk.IRREVERSIBLE, idempotent=False)
 STATUS = tool("tracker.get_status", StatusInput)
 EVENTS = tool("calendar.list_events", StatusInput)
 # Each space has one tool the other lacks, as the job tracker exists only in personal (PLAN G6).
