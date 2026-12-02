@@ -11,6 +11,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
     "fastembed>=0.9.1",
+    "httpx>=0.28.1",
     "mcp>=2.3.0",
     "pgvector>=0.5.1",
     "pydantic>=2.14.4",
@@ -24,13 +25,13 @@ dependencies = [
 ]
 
 [project.scripts]
+af = "apps.cli.__main__:run"
 af-gateway = "apps.gateway.__main__:main"
 af-migrate = "apps.migrate.__main__:main"
 af-worker = "apps.worker.__main__:main"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
     "pre-commit>=4.7.0",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
@@ -80,6 +81,9 @@ markers = [
 [tool.coverage.run]
 source = ["core", "apps", "db", "integrations", "agents", "scripts"]
 branch = true
+# SQLAlchemy's asyncio layer runs the driver in greenlets. Without this, lines after a
+# database call are sometimes counted as not run.
+concurrency = ["greenlet", "thread"]
 # Process wiring; exercised by the stack tests (make test-integration), not unit tests.
 omit = ["*/__main__.py"]
 

@@ -36,6 +36,7 @@ with workflow.unsafe.imports_passed_through():
         ExpireApproval,
         LLMCall,
         OpenApproval,
+        RecordAck,
         RecordTransition,
         RunPlan,
         RunRequest,
@@ -172,22 +173,30 @@ class AgentRunWorkflow:
         seq = 0
         while True:
             seq += 1
-            await self._record(request, transition, seq)
+            ack = await self._record(request, transition, seq)
             command = transition.command
             if isinstance(command, Finish):
                 return command.result
+            if ack.paused:
+                # The owner paused the agent or its space. The command is not carried out
+                # and the run ends here, as escalated (SPEC 7).
+                transition = runtime.interrupt(
+                    transition.state, reason="paused", now=workflow.now()
+                )
+                continue
             observation = await self._carry_out(request, command, transition.state)
             transition = runtime.step(transition.state, observation, now=workflow.now())
 
-    async def _record(self, request: RunRequest, transition: Transition, seq: int) -> None:
+    async def _record(self, request: RunRequest, transition: Transition, seq: int) -> RecordAck:
         command, state = transition.command, transition.state
         finished = command.result if isinstance(command, Finish) else None
-        await workflow.execute_activity(
+        return await workflow.execute_activity(
             RECORD_TRANSITION,
             RecordTransition(
                 space=state.space,
                 task_id=state.task_id,
                 run_id=state.run_id,
+                agent_id=state.agent_id,
                 seq=seq,
                 audit=transition.audit,
                 tainted=state.tainted,
@@ -197,6 +206,7 @@ class AgentRunWorkflow:
                 objective=request.brief.objective if finished is not None else "",
                 topic=request.brief.topic if finished is not None else None,
             ),
+            result_type=RecordAck,
             start_to_close_timeout=RECORD_TIMEOUT,
             retry_policy=RECORD_RETRY,
         )

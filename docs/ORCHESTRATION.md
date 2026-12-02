@@ -14,9 +14,8 @@ page describes what carries those decisions out and keeps them across restarts.
 | Runs, approvals and the tool journal in Postgres | `db/runs.py`, `db/approvals.py`, `db/tool_effects.py` |
 | The agents | `agents/`, loaded by `apps/shared/agent_specs.py` |
 
-This page covers M4a. The gateway's API for tasks and approvals, the CLI, the run timeline and
-pausing agents are M4b and are not built yet. Until then a task is started through Temporal
-directly, which the tests do.
+How a task gets in, how an approval is decided, the run timeline, the command line and
+pausing agents are in [GATEWAY.md](GATEWAY.md).
 
 ## A task is a workflow
 
@@ -40,6 +39,7 @@ sequenceDiagram
     M-->>W: command + audit events
     W->>A: record_transition
     A->>DB: audit events, taint, status (once)
+    A-->>W: is the agent paused?
     W->>A: carry out the command
     A-->>W: observation
   end
@@ -61,6 +61,11 @@ Two rules keep the record honest:
 - **A transition is recorded once.** `runs.transition_seq` moves from `n - 1` to `n` in the
   same transaction as the transition's audit events. An activity that is repeated finds the
   counter already moved and writes nothing.
+
+Recording a transition also answers whether the owner has paused the agent or its space. If
+so, the workflow does not carry out the command: it asks the state machine to end the run
+(`interrupt`), records that, and returns. The run ends as `escalated` with the reason `paused`
+([GATEWAY.md](GATEWAY.md#pausing-the-kill-switch)).
 
 Workflow code must be deterministic, because Temporal replays it from its history after a
 restart. Time comes from `workflow.now()`, IDs from `workflow.uuid4()`, and the state machine
@@ -180,7 +185,8 @@ does not happen. Sending the same decision again is harmless, so the gateway can
 
 An `ApprovalChannel` only announces. Adding a channel later, such as a messaging app, cannot
 add a way to approve: every decision still goes through the gateway. The channel of this
-phase writes a log line, and the owner looks at pending approvals through the gateway (M4b).
+phase writes a log line, and the owner looks at pending approvals through the gateway
+([GATEWAY.md](GATEWAY.md#approvals)).
 
 A run that has read untrusted text is never offered this path: the policy engine denies an
 irreversible tool to a tainted run before any approval is asked for
@@ -277,7 +283,8 @@ A request for the other space that reaches a worker is refused by every activity
 worker's database role could not write it anyway. Without a model key a worker still starts;
 every task then fails at its first model call with `llm_not_configured`.
 
-The gateway reads no private configuration and holds no model key.
+The gateway reads no private configuration and holds no model key. What it does hold is in
+[GATEWAY.md](GATEWAY.md#who-is-calling).
 
 ## Limits
 
@@ -313,6 +320,7 @@ Known limits of this milestone:
 | Whole runs on a Temporal server | `tests/db/workflows/test_run_workflow.py` |
 | Approvals, including the 24 hour expiry | `tests/db/workflows/test_approval_workflow.py` |
 | Delegation as child workflows | `tests/db/workflows/test_delegation_workflow.py` |
+| Pausing in running workflows | `tests/db/workflows/test_pause_workflow.py` |
 | The stack: a task through the real workers | `tests/integration/test_stack.py` |
 
 The workflow tests use the Temporal development server. The expiry test uses the test server

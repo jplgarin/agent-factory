@@ -54,6 +54,6 @@ One Google Cloud project per space (G9), each with an OAuth client of type **Des
 ## How it will be verified
 
 - M0: a test reads `docker compose config` and fails if any published port binds an address other than `127.0.0.1`.
-- M4: gateway tests for missing, wrong-space and wrong-token requests.
+- M4: gateway tests for missing, wrong-space and wrong-token requests. Done in M4b: `tests/db/test_gateway_api.py` sends each of them to every route, and fails if the gateway serves a route that is not on its list ([GATEWAY.md](../GATEWAY.md#who-is-calling)).
 - M5a: tests against a fake Google token endpoint for state mismatch, expired flow, wrong account, extra or missing scopes; each stores nothing and revokes the grant.
 - First deploy: a port scan of the VPS public address from outside the tailnet finds no open TCP ports, and the result goes in the deploy PR.

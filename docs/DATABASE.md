@@ -2,7 +2,7 @@
 
 PostgreSQL 16 with pgvector. Schema changes are Alembic migrations in `db/migrations/`, applied by
 the one-shot `db-migrate` container (`make migrate` or `make up`). This page describes the schema
-after M4a; the design decisions are in ADR 0002 (roles, RLS), ADR 0004 (embeddings) and ADR 0005
+after M4b; the design decisions are in ADR 0002 (roles, RLS), ADR 0004 (embeddings) and ADR 0005
 (secrets, retention). How memory is written and searched is in [MEMORY.md](MEMORY.md), and how
 runs, approvals and the tool journal are used is in [ORCHESTRATION.md](ORCHESTRATION.md).
 
@@ -22,7 +22,8 @@ All six are `NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB` and members of no 
 loses `CONNECT` on every database and `CREATE` on schema `public`.
 
 The gateway and the workers of a space use different roles on purpose. A worker's role cannot
-record a decision on an approval, and the gateway's role cannot write runs, steps or memory.
+record a decision on an approval or lift a pause, and the gateway's role cannot write runs,
+steps or memory.
 
 The same script creates the `vector` extension (pgvector), because creating an extension needs a
 superuser and migrations run as `af_owner`. It runs before every migration, in the stack and in
@@ -62,6 +63,7 @@ cannot point to a row in another space even when the writer could see both.
 | `steps` | select, insert | select | One row per model call or tool call. No content. |
 | `approvals` | select, insert as pending | select | Nobody may update. See "Approvals" below. |
 | `tool_effects` | select, insert, update the answer once | nothing | The journal of tool calls. See below. |
+| `agent_pauses` | select | select, insert | Nobody may update or delete. See "Pauses" below. |
 | `message_content` | select, insert | nothing | Email bodies. `content_hash` must equal `sha256(content)`. |
 | `memory_items` | select, insert | nothing | Facts and notes with a 384-dimension embedding. See below. |
 | `memory_episodes` | select, insert | nothing | One summary per run. The run must be in the same space. |
@@ -127,6 +129,22 @@ Both functions are `SECURITY DEFINER` and run as `af_owner`, which is why they a
 migration role cannot decide an approval through them.
 
 The worst a worker's role can do with `approval_expire` is make an action not happen.
+
+## Pauses
+
+`agent_pauses` is a log (SPEC 7). Each row pauses or resumes one agent of a space, or every
+agent of the space with the scope `*`. What holds now for a scope is its latest row. An agent
+is paused while its own scope or its space's scope says so.
+
+| Rule | Enforced by |
+| --- | --- |
+| Only the gateway's roles pause and resume. | Only they have `INSERT`. A worker's role has `SELECT`. |
+| A pause is never rewritten or removed. | No `UPDATE` or `DELETE` grant to any app role. |
+| A row names an agent of its own space, or `*`. | Check constraint. |
+| A role pauses and reads only in its own space. | RLS policies per role. |
+
+So an agent cannot resume itself, and a pause of one space cannot be written or seen by the
+other. How a pause takes effect is in [GATEWAY.md](GATEWAY.md#pausing-the-kill-switch).
 
 ## Tool journal
 

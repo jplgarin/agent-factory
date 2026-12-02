@@ -352,13 +352,18 @@ class AgentRuntime:
         work = _Work(config, state, now)
         return self._transition(work, self._plan(work))
 
-    def step(self, state: RunState, observation: Observation, *, now: datetime) -> Transition:
+    def _take_up(self, state: RunState, now: datetime) -> _Work:
+        """The state of this runtime's own run, still under way, ready to be moved on."""
         config = self._config
         if state.space is not config.space or state.run_id != config.run_id:
             raise ProtocolError("this state belongs to another run")
         if state.result is not None:
             raise ProtocolError("the run has already finished")
-        work = _Work(config, state, now)
+        return _Work(config, state, now)
+
+    def step(self, state: RunState, observation: Observation, *, now: datetime) -> Transition:
+        config = self._config
+        work = self._take_up(state, now)
         awaiting = state.awaiting
         if isinstance(awaiting, AwaitingLLM) and isinstance(observation, LLMReplied):
             command = self._on_reply(work, awaiting, observation.response)
@@ -394,6 +399,13 @@ class AgentRuntime:
         else:
             raise ProtocolError(f"unexpected {observation.kind} while waiting for {awaiting}")
         return self._transition(work, command)
+
+    def interrupt(self, state: RunState, *, reason: str, now: datetime) -> Transition:
+        """End a run from outside, whatever it is waiting for. Used when the owner pauses
+        the agent (SPEC 7): the run ends as escalated, with `reason`, and what it had spent
+        is reported as usual. Nothing it was waiting for is taken into the result."""
+        work = self._take_up(state, now)
+        return self._transition(work, self._finish(work, RunStatus.ESCALATED, reason=reason))
 
     @staticmethod
     def _transition(work: _Work, command: Command) -> Transition:

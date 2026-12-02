@@ -14,6 +14,8 @@ def base_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("AF_DATABASE_URL_PERSONAL", "postgresql://p:hunter2@db:5432/x")
     monkeypatch.setenv("AF_DATABASE_URL_SYNAPTION", "postgresql://s:hunter2@db:5432/x")
     monkeypatch.setenv("AF_REDIS_URL", "redis://:hunter2@redis:6379/0")
+    monkeypatch.setenv("AF_GATEWAY_TOKEN_PERSONAL", "hunter2" + "p" * 30)
+    monkeypatch.setenv("AF_GATEWAY_TOKEN_SYNAPTION", "hunter2" + "s" * 30)
     return tmp_path
 
 
@@ -65,6 +67,21 @@ def test_worker_requires_a_known_space(base_env: Path, monkeypatch: pytest.Monke
     assert settings.embedding_models_dir == Path("/opt/af/models")
     monkeypatch.setenv("AF_EMBEDDING_MODELS_DIR", "/srv/models")
     assert WorkerSettings().embedding_models_dir == Path("/srv/models")  # pyright: ignore[reportCallIssue]
+
+
+def test_the_gateway_holds_one_token_per_space(
+    base_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tokens = GatewaySettings().tokens()  # pyright: ignore[reportCallIssue]
+    assert set(tokens) == set(Space)
+    assert tokens[Space.PERSONAL].get_secret_value() == "hunter2" + "p" * 30
+    assert tokens[Space.SYNAPTION].get_secret_value() == "hunter2" + "s" * 30
+    monkeypatch.setenv("AF_GATEWAY_TOKEN_PERSONAL", "too-short")
+    with pytest.raises(ValidationError):
+        GatewaySettings()  # pyright: ignore[reportCallIssue]
+    monkeypatch.delenv("AF_GATEWAY_TOKEN_PERSONAL")
+    with pytest.raises(ValidationError):
+        GatewaySettings()  # pyright: ignore[reportCallIssue]
 
 
 def test_space_maps_to_its_own_namespace_and_queue() -> None:

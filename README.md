@@ -9,11 +9,11 @@ lives in a separate private repository loaded through `AF_CONFIG_DIR`.
 
 **Status:** the foundation is being built. Done so far: M0 (repository, tooling, local stack), M1
 (database, space isolation, audit chain), M2 (model layer, runtime, tools, policy), M3 (memory,
-context builder) and M4a (durable runs as Temporal workflows, delegation between agents,
-approvals). A task now runs end to end in a worker, with every step recorded. Still to come in
-M4b: the gateway's API for tasks and approvals, the CLI, the run timeline and pausing agents.
-The only agents so far are the two orchestrators, which have nobody to delegate to until the
-email agent arrives in M5. See
+context builder) and M4 (durable runs as Temporal workflows, delegation between agents,
+approvals, and the gateway: tasks, approvals, run timeline and pausing over an API and the `af`
+command). A task now goes in through the gateway, runs in its space's worker with every step
+recorded, and can be read back. The only agents so far are the two orchestrators, which have
+nobody to delegate to until the email agent arrives in M5. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
 
@@ -35,7 +35,8 @@ flowchart LR
 One worker process per space, each with its own Temporal namespace and task queue (ADR 0001), its
 own database role under row-level security (ADR 0002), its own model key and its own folder of
 the private configuration. The gateway has database roles of its own: only they can record the
-owner's decision on an approval. Every published port binds `127.0.0.1` (ADR 0007).
+owner's decision on an approval or pause an agent. Every request to it carries the token of one
+space and acts in that space only. Every published port binds `127.0.0.1` (ADR 0007).
 
 ## Quick start
 
@@ -50,6 +51,18 @@ make down
 ```
 
 Temporal UI: http://127.0.0.1:8080.
+
+With the stack up, `af` talks to the gateway. `make env` wrote a token per space into `.env`:
+
+```sh
+export AF_GATEWAY_TOKEN_PERSONAL=$(grep '^AF_GATEWAY_TOKEN_PERSONAL=' .env | cut -d= -f2)
+uv run af --space personal tasks submit orchestrator_personal "Say hello."
+uv run af --space personal tasks show <task id>
+uv run af --space personal approvals list
+uv run af --space personal pause      # the kill switch for the space
+```
+
+Without a model key in `.env` the task ends at its first model call with `llm_not_configured`.
 
 ## Development
 
@@ -67,7 +80,8 @@ Temporal UI: http://127.0.0.1:8080.
 Schema, roles and the audit chain: [docs/DATABASE.md](docs/DATABASE.md). Memory, embeddings and the
 context builder: [docs/MEMORY.md](docs/MEMORY.md). The agent loop, budgets, tools, policy, the
 model layer and the MCP client: [docs/RUNTIME.md](docs/RUNTIME.md). Workflows, delegation,
-approvals and the agents: [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
+approvals and the agents: [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md). The gateway's API,
+its tokens, the `af` command and pausing: [docs/GATEWAY.md](docs/GATEWAY.md).
 
 Agents live in `agents/`, one folder each with a `spec.yaml`.
 

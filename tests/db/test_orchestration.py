@@ -741,6 +741,7 @@ async def test_every_policy_of_a_gateway_role_names_its_own_space(
             "approvals",
             "audit_events",
             "audit_chain_heads",
+            "agent_pauses",
         }
         assert {p["cmd"] for p in policies} == {"SELECT", "INSERT"}
         own = f"'{space.value}'::space"

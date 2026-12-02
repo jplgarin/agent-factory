@@ -16,6 +16,7 @@ from sqlalchemy import (
     FetchedValue,
     Float,
     ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -215,6 +216,25 @@ class ToolEffectRow(Base):
     full_sha256: Mapped[bytes | None] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class AgentPauseRow(Base):
+    """The log of pauses (SPEC 7). The latest row of a scope is what holds now. A scope is
+    an agent instance ID, or `*` for every agent of the space."""
+
+    __tablename__ = "agent_pauses"
+    __table_args__ = (
+        CheckConstraint("scope = '*' OR scope LIKE ('%.' || space::text)", name="scope_in_space"),
+        CheckConstraint("char_length(changed_by) BETWEEN 1 AND 200", name="changed_by_length"),
+        Index(None, "space", "scope", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    space: Mapped[Space] = mapped_column(SPACE)
+    scope: Mapped[str] = mapped_column(Text)
+    paused: Mapped[bool] = mapped_column(Boolean)
+    changed_by: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
 
 
 class MessageContentRow(Base):

@@ -255,3 +255,14 @@ def test_a_run_becomes_tainted_and_stays_tainted() -> None:
     assert tainted.tainted
     assert tainted.taint().tainted
     assert tainted.finish(RunStatus.DONE, NOW).tainted
+
+
+@pytest.mark.parametrize("part", ["max_steps", "max_tokens", "max_cost_usd", "timeout_s"])
+def test_a_budget_within_a_limit_is_no_larger_than_it_in_any_part(part: str) -> None:
+    """Whoever asks for a budget, a task never gets more than its agent's own (SPEC 4.2)."""
+    limit = BUDGET
+    larger = limit.model_copy(update={part: getattr(limit, part) * 2})
+    assert larger.within(limit) == limit
+    smaller = limit.model_copy(update={part: getattr(limit, part) / 2})
+    assert smaller.within(limit) == smaller
+    assert limit.within(limit) == limit

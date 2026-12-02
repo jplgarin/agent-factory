@@ -1,0 +1,282 @@
+"""`af`, the owner's command line: one request per command, with the token of a space."""
+
+import json
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+
+from apps.cli.__main__ import main
+
+TOKEN = "personal-" + "p" * 32
+TASK, RUN, APPROVAL = (uuid.UUID(int=n) for n in (1, 2, 3))
+APPROVAL_VIEW = {
+    "approval_id": str(APPROVAL),
+    "task_id": str(TASK),
+    "run_id": str(RUN),
+    "tool": "mail.send_draft",
+    "payload": {
+        "agent_id": "email.personal",
+        "tool": "mail.send_draft",
+        "arguments": {"to": ["a@example.com"]},
+    },
+    "status": "pending",
+    "requested_at": "2026-12-02T10:00:00Z",
+    "expires_at": "2026-12-03T10:00:00Z",
+    "decided_by": None,
+    "decided_at": None,
+}
+RUN_VIEW = {
+    "run_id": str(RUN),
+    "status": "done",
+    "tainted": False,
+    "started_at": "2026-12-02T10:00:00Z",
+    "finished_at": "2026-12-02T10:00:09Z",
+    "result": {"status": "done", "output": {"summary": "Done."}, "reason": None},
+}
+
+
+class Gateway:
+    """Records the requests it gets and answers each path from a table."""
+
+    def __init__(self, answers: dict[str, tuple[int, Any]]) -> None:
+        self.answers = answers
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        status, body = self.answers.get(
+            f"{request.method} {request.url.raw_path.decode()}", (404, {"detail": "no such thing"})
+        )
+        return httpx.Response(status, json=body)
+
+
+def run(
+    gateway: Gateway, *argv: str, space: str | None = "personal"
+) -> tuple[int, list[str], list[str]]:
+    out: list[str] = []
+    err: list[str] = []
+    client = httpx.Client(transport=httpx.MockTransport(gateway), base_url="http://gateway.test")
+    args = ([] if space is None else ["--space", space]) + list(argv)
+    return main(args, client=client, out=out.append, err=err.append), out, err
+
+
+@pytest.fixture(autouse=True)
+def _tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AF_GATEWAY_TOKEN_PERSONAL", TOKEN)
+    monkeypatch.delenv("AF_GATEWAY_TOKEN_SYNAPTION", raising=False)
+    monkeypatch.delenv("AF_SPACE", raising=False)
+
+
+def test_a_task_is_handed_to_the_agent_of_the_chosen_space() -> None:
+    gateway = Gateway({"POST /tasks": (202, {"task_id": str(TASK), "status": "pending"})})
+    code, out, _ = run(
+        gateway, "tasks", "submit", "orchestrator_personal", "Summarise the week.",
+        "--topic", "weekly", "--task-id", str(TASK),
+    )  # fmt: skip
+    assert (code, out) == (0, [f"task {TASK} accepted"])
+    (request,) = gateway.requests
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert json.loads(request.content) == {
+        "agent_id": "orchestrator_personal.personal",
+        "brief": {"objective": "Summarise the week.", "context": "", "topic": "weekly"},
+        "task_id": str(TASK),
+    }
+
+
+def test_a_full_agent_id_is_sent_as_given() -> None:
+    gateway = Gateway({"POST /tasks": (202, {"task_id": str(TASK), "status": "pending"})})
+    run(gateway, "tasks", "submit", "email.personal", "Triage.")
+    assert json.loads(gateway.requests[0].content)["agent_id"] == "email.personal"
+
+
+def test_a_task_is_shown_with_its_run_and_answer() -> None:
+    view = {
+        "task_id": str(TASK),
+        "status": "succeeded",
+        "agent_id": "email.personal",
+        "run": RUN_VIEW,
+    }
+    code, out, _ = run(Gateway({f"GET /tasks/{TASK}": (200, view)}), "tasks", "show", str(TASK))
+    assert code == 0
+    assert out == [
+        f"task {TASK}  succeeded  email.personal",
+        f"run  {RUN}  done",
+        'output: {"summary": "Done."}',
+    ]
+    waiting = view | {"status": "pending", "run": None}
+    _, out, _ = run(Gateway({f"GET /tasks/{TASK}": (200, waiting)}), "tasks", "show", str(TASK))
+    assert out == [f"task {TASK}  pending  email.personal"]
+
+
+def test_pending_approvals_show_what_would_be_done() -> None:
+    gateway = Gateway(
+        {"GET /approvals": (200, [APPROVAL_VIEW]), "GET /approvals?all=true": (200, [])}
+    )
+    code, out, _ = run(gateway, "approvals", "list")
+    assert code == 0
+    assert out == [
+        f"{APPROVAL}  pending  mail.send_draft  by email.personal  expires 2026-12-03T10:00:00Z",
+        '    arguments: {"to": ["a@example.com"]}',
+    ]
+    _, out, _ = run(gateway, "approvals", "list", "--all")
+    assert out == ["nothing is waiting for you"]
+
+
+@pytest.mark.parametrize(
+    ("word", "approved", "status"), [("approve", True, "approved"), ("reject", False, "rejected")]
+)
+def test_a_decision_is_one_request(word: str, approved: bool, status: str) -> None:
+    answer = {"approval": APPROVAL_VIEW | {"status": status}, "delivered": True}
+    gateway = Gateway({f"POST /approvals/{APPROVAL}": (200, answer)})
+    code, out, _ = run(gateway, "approvals", word, str(APPROVAL))
+    assert (code, out) == (0, [status])
+    assert json.loads(gateway.requests[0].content) == {"approved": approved}
+
+
+def test_a_decision_that_reached_no_run_says_so() -> None:
+    answer = {"approval": APPROVAL_VIEW | {"status": "approved"}, "delivered": False}
+    gateway = Gateway({f"POST /approvals/{APPROVAL}": (200, answer)})
+    _, out, _ = run(gateway, "approvals", "approve", str(APPROVAL))
+    assert out == ["approved  (the run was no longer waiting)"]
+
+
+def test_a_timeline_lists_every_event_in_order() -> None:
+    timeline = {
+        "task_id": str(TASK),
+        "agent_id": "email.personal",
+        "run": RUN_VIEW,
+        "events": [
+            {
+                "seq": 7,
+                "occurred_at": "2026-12-02T10:00:00Z",
+                "event_type": "task_created",
+                "actor": "owner",
+                "payload": {"depth": 0},
+            },
+            {
+                "seq": 8,
+                "occurred_at": "2026-12-02T10:00:01Z",
+                "event_type": "result",
+                "actor": "email.personal",
+                "payload": {"status": "done"},
+            },
+        ],
+        "steps": [],
+    }
+    code, out, _ = run(
+        Gateway({f"GET /runs/{RUN}/timeline": (200, timeline)}), "runs", "timeline", str(RUN)
+    )
+    assert code == 0
+    assert out[0] == f"run {RUN}  done  email.personal"
+    assert out[1].split()[:3] == ["7", "2026-12-02T10:00:00Z", "task_created"]
+    assert out[2].endswith('{"status": "done"}')
+
+
+def test_pausing_one_agent_or_the_whole_space() -> None:
+    paused = {"space": "personal", "space_paused": False, "agents": ["email.personal"]}
+    everything = {"space": "personal", "space_paused": True, "agents": []}
+    nothing = {"space": "personal", "space_paused": False, "agents": []}
+    gateway = Gateway(
+        {
+            "POST /agents/email.personal/pause": (200, paused),
+            "POST /pause": (200, everything),
+            "POST /resume": (200, nothing),
+            "GET /pauses": (200, paused),
+        }
+    )
+    assert run(gateway, "pause", "email")[1] == ["paused in personal: email.personal"]
+    assert run(gateway, "pause")[1] == ["paused in personal: every agent"]
+    assert run(gateway, "resume")[1] == ["paused in personal: nothing"]
+    assert run(gateway, "pauses")[1] == ["paused in personal: email.personal"]
+    assert [r.url.path for r in gateway.requests] == [
+        "/agents/email.personal/pause",
+        "/pause",
+        "/resume",
+        "/pauses",
+    ]
+
+
+def test_json_prints_the_gateways_answer_as_it_is() -> None:
+    answer = {"space": "personal", "space_paused": False, "agents": []}
+    code, out, _ = run(Gateway({"GET /pauses": (200, answer)}), "--json", "pauses")
+    assert code == 0
+    assert json.loads("\n".join(out)) == answer
+
+
+def test_a_refusal_by_the_gateway_is_shown_and_fails() -> None:
+    gateway = Gateway(
+        {f"POST /approvals/{APPROVAL}": (409, {"detail": "approval already rejected"})}
+    )
+    code, out, err = run(gateway, "approvals", "approve", str(APPROVAL))
+    assert (code, out, err) == (1, [], ['409: "approval already rejected"'])
+    code, _, err = run(Gateway({}), "tasks", "show", str(TASK))
+    assert (code, err) == (1, ['404: "no such thing"'])
+
+
+def test_a_space_and_its_token_are_required() -> None:
+    code, _, err = run(Gateway({}), "pauses", space=None)
+    assert (code, err) == (2, ["say which space: --space personal or --space synaption"])
+    code, _, err = run(Gateway({}), "pauses", space="synaption")
+    assert code == 2
+    assert err == ["set AF_GATEWAY_TOKEN_SYNAPTION to the gateway token of the synaption space"]
+
+
+def test_the_space_can_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AF_SPACE", "personal")
+    gateway = Gateway(
+        {"GET /pauses": (200, {"space": "personal", "space_paused": False, "agents": []})}
+    )
+    assert run(gateway, "pauses", space=None)[0] == 0
+
+
+def test_each_space_uses_its_own_token_and_its_own_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With both tokens at hand, the space asked for decides which one is sent and which
+    space a short agent name belongs to."""
+    other = "synaption-" + "s" * 32
+    monkeypatch.setenv("AF_GATEWAY_TOKEN_SYNAPTION", other)
+    answer = {"space": "synaption", "space_paused": False, "agents": ["email.synaption"]}
+    gateway = Gateway(
+        {
+            "POST /agents/email.synaption/pause": (200, answer),
+            "POST /tasks": (202, {"task_id": str(TASK), "status": "pending"}),
+        }
+    )
+    code, out, _ = run(gateway, "pause", "email", space="synaption")
+    assert (code, out) == (0, ["paused in synaption: email.synaption"])
+    code, _, _ = run(gateway, "tasks", "submit", "email", "Triage.", space="synaption")
+    assert code == 0
+    assert [r.headers["authorization"] for r in gateway.requests] == [f"Bearer {other}"] * 2
+    assert json.loads(gateway.requests[1].content)["agent_id"] == "email.synaption"
+    # And the other way round, in the same shell.
+    code, _, _ = run(gateway, "tasks", "submit", "email", "Triage.", space="personal")
+    assert code == 0
+    assert gateway.requests[2].headers["authorization"] == f"Bearer {TOKEN}"
+    assert json.loads(gateway.requests[2].content)["agent_id"] == "email.personal"
+
+
+def test_a_gateway_that_cannot_be_reached_is_reported_without_a_traceback() -> None:
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    err: list[str] = []
+    client = httpx.Client(transport=httpx.MockTransport(down), base_url="http://gateway.test")
+    code = main(
+        ["--space", "personal", "pauses"], client=client, out=lambda _: None, err=err.append
+    )
+    assert (code, err) == (1, ["the gateway could not be reached: ConnectError"])
+
+
+def test_an_answer_that_is_not_json_is_an_error() -> None:
+    def broken(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, text="bad gateway")
+
+    err: list[str] = []
+    client = httpx.Client(transport=httpx.MockTransport(broken), base_url="http://gateway.test")
+    code = main(
+        ["--space", "personal", "pauses"], client=client, out=lambda _: None, err=err.append
+    )
+    assert (code, err) == (1, ["502: Bad Gateway"])

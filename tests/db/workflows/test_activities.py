@@ -258,6 +258,7 @@ def _record(request: RunRequest, run_id: uuid.UUID, seq: int, **more: Any) -> Re
         "space": request.space,
         "task_id": request.task_id,
         "run_id": run_id,
+        "agent_id": request.agent_id,
         "seq": seq,
         "audit": (draft, draft),
         "tainted": False,
@@ -304,6 +305,56 @@ async def test_the_last_transition_finishes_the_run_and_leaves_its_episode(bench
     assert [(e["trust"], e["summary"]) for e in episodes] == [
         ("untrusted", "Task: Do the thing.\nOutcome: escalated (model_escalated)")
     ]
+
+
+async def test_recording_a_transition_says_whether_the_agent_is_paused(bench: Bench) -> None:
+    request, run_id, _ = await begun(bench)
+    first = _record(request, run_id, 1)
+    assert (await bench.activities.record_transition(first)).paused is False
+    await bench.pause("researcher.personal")
+    assert (await bench.activities.record_transition(_record(request, run_id, 2))).paused is False
+    await bench.pause("email.personal")
+    assert (await bench.activities.record_transition(_record(request, run_id, 3))).paused is True
+    # A transition recorded before says so too: the workflow may be asking a second time.
+    assert (await bench.activities.record_transition(first)).paused is True
+    await bench.pause("email.personal", paused=False)
+    assert (await bench.activities.record_transition(_record(request, run_id, 4))).paused is False
+    await bench.pause()
+    assert (await bench.activities.record_transition(_record(request, run_id, 5))).paused is True
+    await bench.pause(paused=False)
+    assert (await bench.activities.record_transition(_record(request, run_id, 6))).paused is False
+    assert await bench.conn.fetchval("SELECT transition_seq FROM runs WHERE id = $1", run_id) == 6
+
+
+async def test_the_end_of_a_run_is_recorded_whatever_is_paused(bench: Bench) -> None:
+    request, run_id, _ = await begun(bench)
+    await bench.pause()
+    result = RunResult(status=RunStatus.ESCALATED, reason="paused", usage=RunUsage(), tainted=False)
+    last = _record(request, run_id, 1, result=result, objective="Do the thing.")
+    # Nothing follows the end of a run, so there is nothing left to stop.
+    assert (await bench.activities.record_transition(last)).paused is False
+    assert (await bench.activities.record_transition(last)).paused is False
+    task = await bench.row("SELECT status FROM tasks WHERE id = $1", request.task_id)
+    assert task["status"] == "escalated"
+
+
+@pytest.mark.parametrize("scope", ["email.personal", None])
+async def test_a_paused_agent_begins_no_run(bench: Bench, scope: str | None) -> None:
+    await bench.pause(scope)
+    request, run_id, plan = await begun(bench)
+    assert (plan.refused, plan.agent, plan.context) == ("agent_paused", None, None)
+    run = await bench.row("SELECT status, result FROM runs WHERE id = $1", run_id)
+    assert run["status"] == "failed"
+    assert RunResult.model_validate_json(run["result"]).reason == "agent_paused"
+    kinds = [kind for kind, _ in await bench.events(request.task_id)]
+    # Its context was never assembled: nothing of the space was read for it.
+    assert kinds == ["task_created", "result"]
+    # Another agent of the space is stopped only by a pause of the whole space.
+    _, _, other = await begun(bench, RESEARCH)
+    assert other.refused == (None if scope else "agent_paused")
+    await bench.pause(scope, paused=False)
+    _, _, again = await begun(bench)
+    assert again.refused is None
 
 
 @pytest.mark.parametrize("seq", [3, 7])
@@ -476,6 +527,29 @@ async def test_a_command_the_policy_would_not_allow_is_refused_where_it_would_ru
     bench.tools.answer(tool, output("ran"))
     call = ToolCall(command=command(run_id, tool, arguments=arguments), agent_id=agent_id)
     await _refused(bench, call, rule)
+
+
+@pytest.mark.parametrize("scope", ["email.personal", None])
+async def test_a_tool_call_that_arrives_after_a_pause_does_not_run(
+    bench: Bench, scope: str | None
+) -> None:
+    """A call can wait a long time between the workflow's decision and a worker: the
+    worker was away, for example. If the owner paused in between, it is not run, whether
+    the policy allows it or the owner approved it."""
+    request, run_id, _ = await begun(bench)
+    bench.tools.answer("tracker.get_status", output("ran"))
+    bench.tools.answer(PURGE.name, output("purged"))
+    approval_id = await _opened(bench, request, run_id)
+    await bench.approve(approval_id)
+    await bench.pause(scope)
+    allowed = ToolCall(command=command(run_id), agent_id="email.personal")
+    await _refused(bench, allowed, "agent.paused")
+    purge = command(run_id, PURGE.name, approved=True, step_no=2)
+    approved = ToolCall(command=purge, agent_id="email.personal", approval_id=approval_id)
+    await _refused(bench, approved, "agent.paused")
+    await bench.pause(scope, paused=False)
+    assert (await bench.activities.call_tool(allowed)).output == "ran"
+    assert (await bench.activities.call_tool(approved)).output == "purged"
 
 
 async def test_taint_is_read_from_the_database_and_not_taken_from_the_workflow(
