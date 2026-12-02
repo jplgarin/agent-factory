@@ -189,7 +189,7 @@ in the milestone named.
 | M4 | Pass the state machine's `tainted` flag to `MemoryWriter` for memory items, which the database cannot tie to a run. | M2 |
 | M4 | Worker settings: one Anthropic API key per space, and the MCP servers of each space with only that space's credentials in their environment. | M2 |
 | M4 | Store tool outputs that are too large for workflow history by reference (ADR 0001, decision 5). The state machine already cuts each output to the tool's limit. | M2 |
-| M4 | Run the live smoke test (`make llm-smoke`, or the "LLM smoke test" workflow) once an Anthropic key exists and record the result. The adapter is tested against a stub only until then. | M2 |
+| M4 (done 2026-12-02) | Run the live smoke test (`make llm-smoke`, or the "LLM smoke test" workflow) once an Anthropic key exists and record the result. It passed on the three models; the result is in [RUNTIME.md](RUNTIME.md#checked-against-the-real-api). | M2 |
 | M5a | Every MCP server must list each tool with exactly `input_model.model_json_schema()`, or the client refuses it at start-up. Tools that return mail content set `returns_untrusted`. | M2 |
 | M4 | Call memory and context from the activities: build `FastembedProvider` from `AF_EMBEDDING_MODELS_DIR`, build the context, append its `context_assembled` event, and taint the run when `contains_untrusted` is true. | M3 |
 | M4 | Mount only a space's own `spaces/<space>/` folder into its worker. Today the whole configuration directory is mounted into both, so the personal worker can read the synaption profile file. | M3 |

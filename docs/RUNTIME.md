@@ -200,21 +200,40 @@ Prices are in `integrations/llm/anthropic/pricing.py`, read from the documentati
 | `claude-sonnet-5-5` | 2 | 10 | 2.50 | 0.10 |
 | `claude-opus-5-5` | 4 | 20 | 5 | 0.20 |
 
-Not verified yet: the adapter has been tested against a stub of the API, not against the API
-itself, because no key exists for this project yet. The first real call is the smoke test:
+### Checked against the real API
+
+Unit tests run the adapter against a stub of the API. The smoke test runs it against the API
+itself: one synthetic task through the real runtime, where the model must call a tool, read
+its result and answer in the required JSON form.
 
 ```sh
 AF_ANTHROPIC_API_KEY=... make llm-smoke
 ```
 
-It runs one synthetic task through the real runtime (a tool call, then a JSON answer), prints
-the token counts and the cost, and costs a fraction of a cent. It is never part of CI.
+It costs a fraction of a cent and is never part of CI. The same test can be started on GitHub,
+for example from a phone: Actions, "LLM smoke test", "Run workflow". It reads the key from the
+repository secret `AF_ANTHROPIC_API_KEY` and shows the result on the run page. The workflow has
+no push or pull request trigger, so only someone with write access can start it and the key
+never reaches code from a fork. If the call fails, the result names the kind of error, the
+status and error code the API gave, and what to do.
 
-The same test can be started on GitHub, for example from a phone: Actions, "LLM smoke test",
-"Run workflow". It reads the key from the repository secret `AF_ANTHROPIC_API_KEY` and shows the
-result on the run page. The workflow has no push or pull request trigger, so only someone with
-write access can start it and the key never reaches code from a fork. If the call fails, the
-result names the kind of error, the status and error code the API gave, and what to do.
+Result of 2026-12-02, started from the workflow on `main`. Every run passed: two model calls,
+one tool call, the right answer.
+
+| Model | Prompt tokens, uncached | Written to cache | Read from cache | Output tokens | Cost (USD) |
+| --- | --- | --- | --- | --- | --- |
+| `claude-haiku-5-5` | 275 | 797 | 797 | 65 | 0.000168 |
+| `claude-sonnet-5-5` | 275 | 797 | 797 | 65 | 0.003273 |
+| `claude-opus-5-5` | 275 | 797 | 797 | 64 | 0.006525 |
+
+What this shows: the request format is accepted, tool calls come back under our tool names, the
+final answer is valid JSON for the output model, and prompt caching works (the first call wrote
+the system prompt and the tool definitions to the cache, the second read them back). The cost
+computed here matches the documented prices for those token counts.
+
+What it does not show: how real API errors arrive (rate limits, a used-up spend limit, an
+overloaded API are tested against the stub only), long prompts, Haiku's higher price above
+100,000 prompt tokens, or any agent's real prompt and tools.
 
 ## MCP client
 
