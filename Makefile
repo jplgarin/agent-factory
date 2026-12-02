@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup env lint typecheck test test-integration eval migrate up down logs stats
+.PHONY: help setup env lint typecheck test test-integration eval llm-smoke migrate up down logs stats
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -27,6 +27,9 @@ test-integration: ## Tests against the running stack (make up first)
 
 eval: ## Offline evals (the first eval set arrives in M5b)
 	@echo "No eval sets yet. The first one arrives in M5b."
+
+llm-smoke: ## One live model call through the runtime (needs AF_ANTHROPIC_API_KEY, costs under a cent)
+	uv run python -m scripts.llm_smoke
 
 migrate: env ## Create or update database roles and apply migrations to the local stack
 	docker compose up -d --wait postgres
