@@ -53,6 +53,7 @@ know what an agent may touch.
 | `POST /agents/{agent_id}/pause`, `.../resume` | Pause or resume one agent. |
 | `POST /pause`, `POST /resume` | Pause or resume every agent of the space. |
 | `GET /pauses` | What is paused now. |
+| `POST /oauth/google/start`, `POST /oauth/google/complete` | Authorise a Google mailbox of the space ([MAILBOXES.md](MAILBOXES.md#authorising-a-google-mailbox)). |
 | `GET /healthz`, `GET /readyz` | Open, for the container's health check. |
 
 A body with a field the route does not know is refused with `422`.
@@ -166,7 +167,12 @@ af --space personal pause orchestrator_personal
 af --space personal pause          # every agent of the space
 af --space personal resume
 af --space personal pauses
+af --space personal mailbox auth personal_gmail
 ```
+
+Every command is one request, except `mailbox auth`: it opens Google's consent page in your
+browser and waits on your machine for the answer, so it needs a browser on the machine it
+runs on.
 
 `AF_SPACE` sets the default space. `--json` prints the gateway's answer as it is. An agent
 name without a space is completed with the space: `orchestrator_personal` means

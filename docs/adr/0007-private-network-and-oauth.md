@@ -34,6 +34,31 @@ One Google Cloud project per space (G9), each with an OAuth client of type **Des
    On success it encrypts the refresh token (ADR 0005), stores it, deletes the pending row, and writes an audit event. The CLI reports success or the specific reason for refusal (wrong account for this mailbox id, wrong scopes, expired flow).
 5. **What each party sees.** Your machine sees only the single-use authorization code and the challenge. The gateway sees the code in transit. Only the space's worker sees the verifier and the tokens. Temporal history holds the state and the code, which are useless without the verifier and expire within minutes.
 
+## Amendments from M5a
+
+M5a built the flow ([MAILBOXES.md](../MAILBOXES.md#authorising-a-google-mailbox)).
+
+1. **User types (G9).** The consumer mailbox's project is of type Personal, the Workspace
+   mailbox's is Internal. Neither is subject to the 7 day expiry of an External app in
+   Testing, so the weekly authorisation named under Consequences does not apply
+   ([GOOGLE_OAUTH.md](../GOOGLE_OAUTH.md)).
+2. **Two short workflows instead of one that waits.** Step 1 said the gateway starts a
+   `MailboxAuthWorkflow` that waits for the code. Built instead: one workflow begins the
+   authorisation and returns, a second completes it. What ties them is the pending row in
+   the space's database, found by the hash of the state and usable once. Nothing waits in
+   Temporal, and nothing has to be signalled.
+3. **The redirect is fixed at the start.** The CLI sends its loopback `redirect_uri` with
+   the start request, the worker stores it, and the exchange uses the stored one. The
+   complete request carries only the state and the code. The gateway, the worker and the
+   database each accept only `http://127.0.0.1:<port>` or `http://[::1]:<port>`.
+4. **The CLI does not build the consent address.** The worker returns it whole, so the
+   client ID and the scope are decided in the worker.
+5. **A missing refresh token is a refusal** (`no_refresh_token`), like a wrong account or
+   scope.
+6. **Revocation is wider than one token.** Google's guide says revoking removes the grant
+   for the whole project, so a refused new authorisation of a mailbox also ends the token
+   stored for it before. Recorded in MAILBOXES.md.
+
 ## Alternatives considered
 
 - *Public HTTPS callback on the VPS*: simplest, and what most guides assume. Rejected by decision 6 (nothing public in this phase).
@@ -55,5 +80,5 @@ One Google Cloud project per space (G9), each with an OAuth client of type **Des
 
 - M0: a test reads `docker compose config` and fails if any published port binds an address other than `127.0.0.1`.
 - M4: gateway tests for missing, wrong-space and wrong-token requests. Done in M4b: `tests/db/test_gateway_api.py` sends each of them to every route, and fails if the gateway serves a route that is not on its list ([GATEWAY.md](../GATEWAY.md#who-is-calling)).
-- M5a: tests against a fake Google token endpoint for state mismatch, expired flow, wrong account, extra or missing scopes; each stores nothing and revokes the grant.
+- M5a: tests against a fake Google token endpoint for state mismatch, expired flow, wrong account, extra or missing scopes; each stores nothing and revokes the grant. Done: `tests/db/workflows/test_mailbox_auth.py`. A state mismatch and an expired flow reach Google with nothing, so there is no grant to revoke.
 - First deploy: a port scan of the VPS public address from outside the tailnet finds no open TCP ports, and the result goes in the deploy PR.
