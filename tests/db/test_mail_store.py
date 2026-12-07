@@ -217,7 +217,9 @@ async def test_a_message_row_stays_small_whatever_its_sender_wrote(
 @pytest.mark.parametrize(
     "sql",
     [
-        "INSERT INTO mail_sync_state (space, mailbox_id, phase) VALUES ('personal', $1, 'half')",
+        # With a cursor, so that only the rule about the phase can turn it down.
+        "INSERT INTO mail_sync_state (space, mailbox_id, phase, cursor)"
+        " VALUES ('personal', $1, 'half', '5000')",
         # Following changes needs a cursor to follow them from.
         "INSERT INTO mail_sync_state (space, mailbox_id, phase)"
         " VALUES ('personal', $1, 'incremental')",
