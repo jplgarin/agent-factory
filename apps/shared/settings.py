@@ -58,7 +58,17 @@ class WorkerSettings(Settings):
     # its first model call with `llm_not_configured`.
     anthropic_api_key: SecretStr | None = None
 
-    @field_validator("anthropic_api_key", mode="before")
+    # This space's key for secrets stored in the database, as `<version>:<base64 key>`
+    # entries separated by commas (ADR 0005). Without it no mailbox can be authorised.
+    kek: SecretStr | None = None
+    # This space's own Google Cloud project (docs/GOOGLE_OAUTH.md). Without it a Google
+    # mailbox cannot be authorised.
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+
+    @field_validator(
+        "anthropic_api_key", "kek", "google_client_id", "google_client_secret", mode="before"
+    )
     @classmethod
     def _empty_is_absent(cls, value: object) -> object:
         # Compose passes an unset key on as an empty variable.

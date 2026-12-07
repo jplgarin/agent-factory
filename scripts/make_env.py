@@ -1,8 +1,10 @@
 """Create .env from .env.example, or add keys that a newer .env.example introduced.
 
-Never changes an existing value. Empty password keys get a random value.
+Never changes an existing value. Empty password, token and encryption keys get a random
+value.
 """
 
+import base64
 import os
 import re
 import secrets
@@ -20,6 +22,9 @@ GENERATED = (
     "AF_GATEWAY_TOKEN_PERSONAL",
     "AF_GATEWAY_TOKEN_SYNAPTION",
 )
+# One 256-bit key per space for secrets stored in the database, written as
+# `<version>:<base64 key>` (ADR 0005). Losing it makes that space's stored tokens unreadable.
+GENERATED_KEYS = ("AF_KEK_PERSONAL", "AF_KEK_SYNAPTION")
 _ASSIGNMENT = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 # Looser, for a hand-edited .env: Compose also accepts `export KEY=...` and spaces around `=`.
 _EXISTING = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
@@ -28,6 +33,8 @@ _EXISTING = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 def _fill(key: str, value: str) -> str:
     if key in GENERATED and value == "":
         return secrets.token_urlsafe(24)
+    if key in GENERATED_KEYS and value == "":
+        return f"1:{base64.urlsafe_b64encode(os.urandom(32)).decode()}"
     return value
 
 
