@@ -1,6 +1,7 @@
 import asyncio
 import signal
 
+import httpx
 import structlog
 from temporalio.client import Client
 
@@ -8,7 +9,13 @@ from apps.shared.checks import database_check, temporal_check
 from apps.shared.logging import configure_logging
 from apps.shared.settings import WorkerSettings
 from apps.worker import catalog as worker_catalog
-from apps.worker.assembly import build_activities, build_catalog, build_engine
+from apps.worker.assembly import (
+    GOOGLE_TIMEOUT_S,
+    build_activities,
+    build_catalog,
+    build_engine,
+    build_mailbox_auth,
+)
 from apps.worker.health_server import HealthServer
 from apps.worker.worker import DATA_CONVERTER, build_worker
 
@@ -25,7 +32,9 @@ async def run(settings: WorkerSettings) -> None:
         namespace=space.temporal_namespace,
         data_converter=DATA_CONVERTER,
     )
-    worker = build_worker(client, space, build_activities(settings, catalog, engine))
+    google_http = httpx.AsyncClient(timeout=GOOGLE_TIMEOUT_S)
+    mailbox_auth = build_mailbox_auth(settings, engine, google_http)
+    worker = build_worker(client, space, build_activities(settings, catalog, engine), mailbox_auth)
 
     async def worker_running() -> None:
         if not worker.is_running:
@@ -46,6 +55,8 @@ async def run(settings: WorkerSettings) -> None:
         health_port=port,
         agents=[agent.id for agent in catalog.agents.instances()],
         model_configured=settings.anthropic_api_key is not None,
+        secrets_key_configured=settings.kek is not None,
+        google_client_configured=settings.google_client_id is not None,
     )
 
     stop = asyncio.Event()
@@ -63,6 +74,7 @@ async def run(settings: WorkerSettings) -> None:
         if not worker_task.done():
             await worker.shutdown()
         await health.stop()
+        await google_http.aclose()
         await engine.dispose()
     await worker_task
 

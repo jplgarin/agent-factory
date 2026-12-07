@@ -4,51 +4,14 @@ timeline. Temporal, the worker and the database are real; the model is scripted.
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
-import pytest
-from pydantic import SecretStr
 
-from apps.gateway.api import SpaceGateway
-from apps.gateway.app import create_app
-from apps.gateway.auth import TokenAuth
-from apps.gateway.runs import TemporalRuns
-from core.domain.space import Space
-from core.orchestration.registry import AgentRegistry
-from db.engine import create_engine
-from tests.db.workflows.conftest import EMAIL, SPECS, Harness, output
+from tests.db.workflows.conftest import EMAIL, Harness, output
 from tests.unit.runtime_fakes import PURGE, call, final, reply
 
-TOKENS = {Space.PERSONAL: "personal-" + "p" * 32, Space.SYNAPTION: "synaption-" + "s" * 32}
 BRIEF = {"objective": "Clear out the old newsletters."}
-
-
-@pytest.fixture
-async def gateway(harness: Harness) -> AsyncIterator[httpx.AsyncClient]:
-    """The gateway as it runs: both spaces served, each with its own role and namespace
-    client. The caller holds the token of the harness's space."""
-    engines = {space: create_engine(harness.database.gateway_url(space)) for space in Space}
-    served = {
-        space: SpaceGateway(
-            space,
-            engines[space],
-            # Like the real gateway: which agents exist, with none of their permissions.
-            AgentRegistry(space, SPECS),
-            TemporalRuns(harness.client, space),
-        )
-        for space in Space
-    }
-    auth = TokenAuth({space: SecretStr(token) for space, token in TOKENS.items()})
-    transport = httpx.ASGITransport(app=create_app({}, 1.0, served, auth))
-    headers = {"Authorization": f"Bearer {TOKENS[harness.space]}"}
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://gateway.test", headers=headers
-    ) as http:
-        yield http
-    for engine in engines.values():
-        await engine.dispose()
 
 
 async def _until(http: httpx.AsyncClient, path: str, done: Any, timeout_s: float = 30.0) -> Any:
