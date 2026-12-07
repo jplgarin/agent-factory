@@ -239,9 +239,18 @@ async def test_a_large_first_sync_is_made_in_several_runs_and_adds_them_up(
     total = 250
     for n in range(total):
         mail_auth.gmail.deliver(f"m{n}", days_old=1 + n / 1000)
-    # One start of the schedule may make two runs, of at most a hundred messages each.
-    first = await run_sync(harness, box, max_runs=2)
+    # One start of the schedule may make two runs, of at most a hundred messages each,
+    # with a pause between them.
+    handle = await start_sync(harness, box, max_runs=2, pause_s=1)
+    first = await asyncio.wait_for(handle.result(), timeout=60)
     assert first == MailboxSynced(outcome=SyncOutcome.MORE, fetched=200, stored=200)
+    history = await handle.fetch_history()
+    pauses = [
+        event.timer_started_event_attributes.start_to_fire_timeout.ToTimedelta()
+        for event in history.events
+        if event.HasField("timer_started_event_attributes")
+    ]
+    assert pauses == [timedelta(seconds=1)]
     # The next start continues, and ends as soon as the copy is up to date.
     second = await run_sync(harness, box)
     assert second == MailboxSynced(outcome=SyncOutcome.OK, fetched=50, stored=50)

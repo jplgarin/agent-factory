@@ -6,7 +6,13 @@ import json
 import pytest
 import yaml
 
-from apps.worker.mail_sync import MAX_TRACE_FRAMES, _raised_at  # pyright: ignore[reportPrivateUsage]
+from apps.worker.mail_sync import (
+    MAX_DETAIL_CHARS,
+    MAX_TRACE_FRAMES,
+    _detail,  # pyright: ignore[reportPrivateUsage]
+    _raised_at,  # pyright: ignore[reportPrivateUsage]
+)
+from core.mail.provider import MailUnavailableError
 
 PRIVATE = "A private subject line out of a mailbox"
 
@@ -68,3 +74,33 @@ def test_a_long_way_down_is_cut_to_its_last_lines() -> None:
 
 def test_an_error_that_was_never_raised_has_no_place() -> None:
     assert _raised_at(ValueError(PRIVATE)) == []
+
+
+# The word that is stored and shown for a run that went wrong
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"),
+    [
+        ("accessNotConfigured", "accessNotConfigured"),
+        ("http_503", "http_503"),
+        ("token endpoint", "token endpoint"),
+        # Whatever a provider puts in the place of its word, only letters, digits,
+        # underscores and spaces of it are stored and shown.
+        ("Mail from <sam@example.com>: 'hello'", "Mail from samexamplecom hello"),
+        ('{"error": "x"}\n', "error x"),
+        ("", None),
+        ("<>!?", None),
+        (None, None),
+    ],
+)
+def test_only_a_plain_word_of_what_a_provider_said_is_kept(
+    said: str | None, kept: str | None
+) -> None:
+    assert _detail(said) == kept
+    if said is not None:
+        assert _detail(MailUnavailableError(said)) == kept
+
+
+def test_a_long_word_is_cut() -> None:
+    assert _detail("x" * 500) == "x" * MAX_DETAIL_CHARS
