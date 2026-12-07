@@ -10,15 +10,16 @@ personal worker cannot read the synaption folder, and the gateway reads none of 
 
 ```text
 config.example/
-├── mailboxes.yaml              # the three mailboxes and the space each belongs to
 └── spaces/
     ├── personal/
+    │   ├── mailboxes.yaml      # the mailboxes of this space
     │   ├── profile.yaml        # who the agents work for, in this space
     │   ├── preferences.yaml    # how they should do their work
     │   ├── prompts/
     │   │   └── orchestrator.md # the system prompt of each agent that runs in this space
     │   └── agents.yaml         # optional: what each agent may touch in this space
     └── synaption/
+        ├── mailboxes.yaml
         ├── profile.yaml
         ├── preferences.yaml
         └── prompts/
@@ -49,6 +50,19 @@ Unknown keys are rejected. `apps/shared/space_config.py` loads them; the schemas
 | `style` | no | Up to 30 named settings, for example `reply_tone: formal`. |
 | `rules` | no | Up to 50 one-line standing rules. |
 
+## Mailboxes
+
+`mailboxes.yaml` lists the mailboxes of the space whose folder it is in. Agents, tools and the
+audit log name a mailbox by its `id`. The address stays in this file.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `id` | yes | Lowercase letters, digits and `_`, for example `personal_gmail`. |
+| `provider` | yes | `gmail` (also for Google Workspace) or `icloud`. |
+| `address` | yes | The mailbox's own address. An authorisation by any other account is refused. |
+
+A space without the file has no mailboxes. `apps/shared/mailboxes.py` loads it.
+
 ## Prompts
 
 An agent's system prompt is a file in the folder of each space the agent runs in. The agent's
@@ -74,5 +88,3 @@ agents:
 
 Unknown keys are rejected, and so are permissions for an agent that does not run in the space.
 No agent needs this file yet, so the example has none.
-
-The `mailboxes.yaml` format is provisional; its loader and validation arrive in M5a.

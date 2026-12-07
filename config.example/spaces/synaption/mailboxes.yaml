@@ -1,0 +1,6 @@
+# Synthetic. Real addresses belong only in the private config repo.
+# A Google Workspace mailbox uses the Gmail API, so its provider is `gmail`.
+mailboxes:
+  - id: synaption_workspace
+    provider: gmail
+    address: alex@company.example
