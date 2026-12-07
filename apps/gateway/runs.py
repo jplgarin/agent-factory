@@ -1,15 +1,29 @@
 """How the gateway reaches the runs of one space in Temporal (ADR 0001)."""
 
+from datetime import timedelta
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from apps.worker.mailbox_messages import (
+    BEGIN_WORKFLOW,
+    COMPLETE_WORKFLOW,
+    BeginMailboxAuth,
+    CompleteMailboxAuth,
+    MailboxAuthBegun,
+    MailboxAuthResult,
+)
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from core.domain.space import Space
+
+# How long the gateway waits for the space's worker to answer. A worker that is down does
+# not answer, and the owner should hear that soon.
+MAILBOX_AUTH_BEGIN_TIMEOUT = timedelta(seconds=20)
+MAILBOX_AUTH_COMPLETE_TIMEOUT = timedelta(seconds=45)
 
 
 class Runs(Protocol):
@@ -20,6 +34,14 @@ class Runs(Protocol):
     async def decide(self, task_id: UUID, decision: ApprovalDecision) -> bool:
         """Tell the task's workflow the owner's decision. False if no run is there to hear
         it any more: it ended, or the approval had expired for it."""
+        ...
+
+    async def begin_mailbox_auth(self, request: BeginMailboxAuth) -> MailboxAuthBegun:
+        """Ask the space's worker to open an authorisation of one of its mailboxes."""
+        ...
+
+    async def complete_mailbox_auth(self, request: CompleteMailboxAuth) -> MailboxAuthResult:
+        """Hand the space's worker the code the owner came back with."""
         ...
 
 
@@ -53,3 +75,27 @@ class TemporalRuns:
                 return False
             raise
         return True
+
+    async def begin_mailbox_auth(self, request: BeginMailboxAuth) -> MailboxAuthBegun:
+        if request.space is not self._space:
+            raise ValueError("a mailbox is authorised in its own space")
+        return await self._client.execute_workflow(
+            BEGIN_WORKFLOW,
+            request,
+            id=f"mailbox-auth-begin-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=MailboxAuthBegun,
+            execution_timeout=MAILBOX_AUTH_BEGIN_TIMEOUT,
+        )
+
+    async def complete_mailbox_auth(self, request: CompleteMailboxAuth) -> MailboxAuthResult:
+        if request.space is not self._space:
+            raise ValueError("a mailbox is authorised in its own space")
+        return await self._client.execute_workflow(
+            COMPLETE_WORKFLOW,
+            request,
+            id=f"mailbox-auth-complete-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=MailboxAuthResult,
+            execution_timeout=MAILBOX_AUTH_COMPLETE_TIMEOUT,
+        )

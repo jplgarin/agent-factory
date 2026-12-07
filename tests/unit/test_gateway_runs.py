@@ -9,7 +9,20 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from apps.gateway.runs import TemporalRuns
+from apps.gateway.runs import (
+    MAILBOX_AUTH_BEGIN_TIMEOUT,
+    MAILBOX_AUTH_COMPLETE_TIMEOUT,
+    TemporalRuns,
+)
+from apps.worker.mailbox_messages import (
+    BEGIN_WORKFLOW,
+    COMPLETE_WORKFLOW,
+    AuthOutcome,
+    BeginMailboxAuth,
+    CompleteMailboxAuth,
+    MailboxAuthBegun,
+    MailboxAuthResult,
+)
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from core.domain.space import Space
 from core.domain.task import TaskOrigin
@@ -33,12 +46,19 @@ class FakeClient:
         self.signals: list[tuple[str, Any]] = []
         self.handles: list[str] = []
         self.start_error: Exception | None = None
+        self.answer: Any = None
         self.signal_error: Exception | None = None
 
     async def start_workflow(self, workflow: str, arg: Any, **options: Any) -> None:
         if self.start_error is not None:
             raise self.start_error
         self.started.append({"workflow": workflow, "arg": arg, **options})
+
+    async def execute_workflow(self, workflow: str, arg: Any, **options: Any) -> Any:
+        if self.start_error is not None:
+            raise self.start_error
+        self.started.append({"workflow": workflow, "arg": arg, **options})
+        return self.answer
 
     def get_workflow_handle(self, workflow_id: str) -> FakeHandle:
         self.handles.append(workflow_id)
@@ -118,3 +138,62 @@ async def test_a_decision_that_could_not_be_sent_is_not_reported_as_delivered() 
     decision = ApprovalDecision(approval_id=uuid.uuid4(), approved=True)
     with pytest.raises(RPCError):
         await runs(client).decide(uuid.uuid4(), decision)
+
+
+def _begin(space: Space = Space.PERSONAL) -> BeginMailboxAuth:
+    return BeginMailboxAuth(
+        space=space,
+        mailbox_id="personal_gmail",
+        redirect_uri="http://127.0.0.1:53682",
+        requested_by="owner",
+    )
+
+
+def _complete(space: Space = Space.PERSONAL) -> CompleteMailboxAuth:
+    return CompleteMailboxAuth(space=space, state="s" * 43, code="code", requested_by="owner")
+
+
+async def test_an_authorisation_is_asked_of_the_spaces_worker_and_waited_for_briefly() -> None:
+    client = FakeClient()
+    client.answer = MailboxAuthBegun(refused=AuthOutcome.UNKNOWN_MAILBOX)
+    assert await runs(client).begin_mailbox_auth(_begin()) == client.answer
+    client.answer = MailboxAuthResult(outcome=AuthOutcome.AUTHORISED, mailbox_id="personal_gmail")
+    assert await runs(client).complete_mailbox_auth(_complete()) == client.answer
+    begun, completed = client.started
+    assert (begun["workflow"], begun["arg"], begun["result_type"]) == (
+        BEGIN_WORKFLOW,
+        _begin(),
+        MailboxAuthBegun,
+    )
+    assert (completed["workflow"], completed["arg"], completed["result_type"]) == (
+        COMPLETE_WORKFLOW,
+        _complete(),
+        MailboxAuthResult,
+    )
+    for started, limit in (
+        (begun, MAILBOX_AUTH_BEGIN_TIMEOUT),
+        (completed, MAILBOX_AUTH_COMPLETE_TIMEOUT),
+    ):
+        assert started["task_queue"] == Space.PERSONAL.task_queue
+        # A worker that is down must not leave the owner waiting.
+        assert started["execution_timeout"] == limit
+        assert limit.total_seconds() <= 60
+    assert begun["id"] != completed["id"]
+
+
+async def test_a_mailbox_of_the_other_space_is_never_asked_for() -> None:
+    client = FakeClient()
+    with pytest.raises(ValueError, match="its own space"):
+        await runs(client, Space.SYNAPTION).begin_mailbox_auth(_begin(Space.PERSONAL))
+    with pytest.raises(ValueError, match="its own space"):
+        await runs(client, Space.SYNAPTION).complete_mailbox_auth(_complete(Space.PERSONAL))
+    assert client.started == []
+
+
+async def test_a_worker_that_does_not_answer_is_not_hidden() -> None:
+    client = FakeClient()
+    client.start_error = RPCError("away", RPCStatusCode.UNAVAILABLE, b"")
+    with pytest.raises(RPCError):
+        await runs(client).begin_mailbox_auth(_begin())
+    with pytest.raises(RPCError):
+        await runs(client).complete_mailbox_auth(_complete())

@@ -13,14 +13,16 @@ from uuid import UUID, uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import Runs
+from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from apps.worker.messages import ApprovalDecision, RunRequest
 from core.domain.approval import ApprovalStatus
 from core.domain.budget import Budget
+from core.domain.mail import MAILBOX_ID_PATTERN
 from core.domain.space import Space
 from core.domain.task import Task, TaskOrigin, TaskStatus
 from core.orchestration.brief import TaskBrief
@@ -42,6 +44,7 @@ from db.gateway import (
     take_in_task,
 )
 from db.pauses import ALL_AGENTS, is_paused
+from integrations.google.oauth import loopback_redirect
 
 log = structlog.get_logger(__name__)
 
@@ -82,6 +85,33 @@ class DecisionOut(_Body):
     approval: ApprovalView
     # False when no run was there to hear the decision: it had ended already.
     delivered: bool
+
+
+class MailboxAuthStartIn(_Body):
+    mailbox_id: str = Field(pattern=MAILBOX_ID_PATTERN)
+    # Where Google sends the owner's browser back to. Only this machine is accepted.
+    redirect_uri: str = Field(max_length=200)
+
+    @field_validator("redirect_uri")
+    @classmethod
+    def _loopback_only(cls, value: str) -> str:
+        return loopback_redirect(value)
+
+
+class MailboxAuthStartOut(_Body):
+    state: str
+    authorization_url: str
+    expires_at: AwareDatetime
+
+
+class MailboxAuthCompleteIn(_Body):
+    state: str = Field(min_length=20, max_length=200)
+    code: str = Field(min_length=1, max_length=2048)
+
+
+class MailboxAuthCompleteOut(_Body):
+    mailbox_id: str
+    outcome: AuthOutcome
 
 
 def _not_found(what: str) -> HTTPException:
@@ -251,3 +281,71 @@ async def resume_space(gateway: Caller) -> PauseView:
 async def pauses(gateway: Caller) -> PauseView:
     async with gateway.engine.connect() as conn:
         return await get_pauses(conn, gateway.space)
+
+
+# Authorising a mailbox (ADR 0007)
+
+_AUTH_STATUS = {
+    AuthOutcome.UNKNOWN_MAILBOX: status.HTTP_404_NOT_FOUND,
+    AuthOutcome.UNKNOWN_FLOW: status.HTTP_404_NOT_FOUND,
+    AuthOutcome.GOOGLE_UNREACHABLE: status.HTTP_502_BAD_GATEWAY,
+}
+
+
+def _auth_refused(outcome: AuthOutcome, mailbox_id: str | None) -> HTTPException:
+    """Why an authorisation did not go through. The outcome is a fixed word, never a
+    message from Google or anything about the account."""
+    code = _AUTH_STATUS.get(outcome, status.HTTP_409_CONFLICT)
+    return HTTPException(code, {"outcome": outcome.value, "mailbox_id": mailbox_id})
+
+
+def _worker_silent(space: Space, step: str) -> HTTPException:
+    log.exception("mailbox_auth_unanswered", space=space.value, step=step)
+    return HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer; start again"
+    )
+
+
+@router.post("/oauth/google/start")
+async def start_mailbox_auth(body: MailboxAuthStartIn, gateway: Caller) -> MailboxAuthStartOut:
+    """Open an authorisation of a Google mailbox of the token's space. The answer is the
+    address of Google's consent page. The gateway does not know the space's mailboxes: its
+    worker does, and refuses one that is not its own."""
+    request = BeginMailboxAuth(
+        space=gateway.space,
+        mailbox_id=body.mailbox_id,
+        redirect_uri=body.redirect_uri,
+        requested_by=OWNER,
+    )
+    try:
+        begun = await gateway.runs.begin_mailbox_auth(request)
+    except Exception:
+        raise _worker_silent(gateway.space, "start") from None
+    if begun.refused is not None:
+        raise _auth_refused(begun.refused, body.mailbox_id)
+    if begun.state is None or begun.authorization_url is None or begun.expires_at is None:
+        raise _worker_silent(gateway.space, "start")
+    return MailboxAuthStartOut(
+        state=begun.state, authorization_url=begun.authorization_url, expires_at=begun.expires_at
+    )
+
+
+@router.post("/oauth/google/complete")
+async def complete_mailbox_auth(
+    body: MailboxAuthCompleteIn, gateway: Caller
+) -> MailboxAuthCompleteOut:
+    """Hand over the code Google gave the owner's browser. The space's worker exchanges it,
+    checks who gave consent and for what, and keeps the token. The gateway sees the code
+    pass and never a token."""
+    request = CompleteMailboxAuth(
+        space=gateway.space, state=body.state, code=body.code, requested_by=OWNER
+    )
+    try:
+        result = await gateway.runs.complete_mailbox_auth(request)
+    except Exception:
+        raise _worker_silent(gateway.space, "complete") from None
+    if result.outcome is not AuthOutcome.AUTHORISED:
+        raise _auth_refused(result.outcome, result.mailbox_id)
+    if result.mailbox_id is None:
+        raise _worker_silent(gateway.space, "complete")
+    return MailboxAuthCompleteOut(mailbox_id=result.mailbox_id, outcome=result.outcome)

@@ -174,6 +174,46 @@ async def test_a_task_goes_in_through_the_gateway_and_is_read_back(space: Space)
         assert resumed.json()["agents"] == []
 
 
+@pytest.mark.parametrize(
+    ("space", "own", "not_own"),
+    [
+        (Space.PERSONAL, "personal_gmail", "synaption_workspace"),
+        (Space.SYNAPTION, "synaption_workspace", "personal_gmail"),
+    ],
+)
+async def test_an_authorisation_is_answered_by_the_worker_of_the_tokens_space(
+    space: Space, own: str, not_own: str
+) -> None:
+    """The owner's request goes gateway, Temporal, worker and back in the real stack. The
+    worker reads its own space's mailboxes from its own folder of the configuration, and
+    holds its key. The stack has no Google client, so it stops there and says so."""
+    if _env_value(f"AF_GOOGLE_CLIENT_ID_{space.value.upper()}"):
+        pytest.skip("a Google client is configured; this test checks the stack without one")
+    redirect = "http://127.0.0.1:53682"
+    async with _owner(space) as owner:
+        owner.timeout = httpx.Timeout(60)
+        begun = await owner.post(
+            "/oauth/google/start", json={"mailbox_id": own, "redirect_uri": redirect}
+        )
+        assert (begun.status_code, begun.json()["detail"]["outcome"]) == (409, "not_configured")
+        # A mailbox of the other space does not exist for this space's worker.
+        other = await owner.post(
+            "/oauth/google/start", json={"mailbox_id": not_own, "redirect_uri": redirect}
+        )
+        assert (other.status_code, other.json()["detail"]["outcome"]) == (404, "unknown_mailbox")
+        elsewhere = await owner.post(
+            "/oauth/google/start",
+            json={"mailbox_id": own, "redirect_uri": "https://example.com/callback"},
+        )
+        assert elsewhere.status_code == 422
+        done = await owner.post(
+            "/oauth/google/complete", json={"state": "s" * 43, "code": "not-a-code"}
+        )
+        assert (done.status_code, done.json()["detail"]["outcome"]) == (409, "not_configured")
+    async with httpx.AsyncClient(base_url=GATEWAY, timeout=10) as nobody:
+        assert (await nobody.post("/oauth/google/start", json={})).status_code == 401
+
+
 def test_the_af_command_talks_to_the_gateway() -> None:
     """The installed command, with the token from the environment, against the stack."""
     af = Path(sys.executable).parent / "af"

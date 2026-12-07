@@ -7,6 +7,11 @@ of a space, so it can do nothing the gateway would not let that token do.
     export AF_GATEWAY_TOKEN_PERSONAL=...
     af --space personal approvals list
     af --space personal approvals approve <approval id>
+
+Authorising a mailbox is the one command that does more than one request: it opens Google's
+consent page in your browser and waits on this machine for the answer (ADR 0007).
+
+    af --space personal mailbox auth personal_gmail
 """
 
 import argparse
@@ -14,20 +19,28 @@ import json
 import os
 import sys
 import uuid
+import webbrowser
 from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx
 
+from apps.cli.loopback import LoopbackListener
 from core.domain.space import Space
 
 DEFAULT_URL = "http://127.0.0.1:8000"
 TIMEOUT_S = 30.0
+# The gateway waits for the space's worker, which talks to Google.
+AUTH_TIMEOUT_S = 60.0
 Printer = Callable[[str], None]
 
 
 class CliError(Exception):
-    pass
+    """The command cannot be sent as it is. Nothing has been sent."""
+
+
+class FailedError(Exception):
+    """The command was begun and did not go through."""
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -66,6 +79,12 @@ def _parser() -> argparse.ArgumentParser:
     ):
         commands.add_parser(name, help=text).add_argument("agent", nargs="?")
     commands.add_parser("pauses", help="what is paused now")
+
+    mailbox = commands.add_parser("mailbox", help="authorise a mailbox")
+    auth = mailbox.add_subparsers(dest="action", required=True).add_parser("auth")
+    auth.add_argument("mailbox_id", help="for example personal_gmail")
+    auth.add_argument("--no-browser", action="store_true", help="only print the address")
+    auth.add_argument("--wait", type=float, default=300.0, help="seconds to wait for your consent")
     return parser
 
 
@@ -120,6 +139,8 @@ def _approval_lines(approval: dict[str, Any]) -> list[str]:
 
 def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
+    if args.command == "mailbox":
+        return [f"{answer['mailbox_id']} is authorised"]
     if args.command == "tasks" and args.action == "submit":
         return [f"task {answer['task_id']} accepted"]
     if args.command == "tasks":
@@ -152,24 +173,82 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     return [f"paused in {answer['space']}: {', '.join(paused) if paused else 'nothing'}"]
 
 
+def _refusal(response: httpx.Response) -> str:
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    detail = answer.get("detail") if isinstance(answer, dict) else None
+    return f"{response.status_code}: {json.dumps(detail) if detail else response.reason_phrase}"
+
+
+def _authorise(
+    args: argparse.Namespace,
+    http: httpx.Client,
+    headers: dict[str, str],
+    out: Printer,
+    open_browser: Callable[[str], object],
+) -> httpx.Response:
+    """Authorise a Google mailbox: open the consent page, wait here for Google's answer and
+    hand the code to the gateway. The token itself never passes through this machine."""
+    listener = LoopbackListener()
+    try:
+        started = http.post(
+            "/oauth/google/start",
+            json={"mailbox_id": args.mailbox_id, "redirect_uri": listener.redirect_uri},
+            headers=headers,
+            timeout=AUTH_TIMEOUT_S,
+        )
+        if started.status_code >= 400:
+            return started
+        flow = started.json()
+        out(f"Open this address in a browser on this machine to authorise {args.mailbox_id}:")
+        out(flow["authorization_url"])
+        if not args.no_browser:
+            open_browser(flow["authorization_url"])
+        answer = listener.wait(args.wait)
+    finally:
+        listener.close()
+    if answer is None:
+        raise FailedError(f"no answer from the browser in {args.wait:.0f} seconds")
+    if "error" in answer:
+        raise FailedError(f"Google did not authorise it: {answer['error'][:80]}")
+    if answer.get("state") != flow["state"] or "code" not in answer:
+        # Not ours. The code in it is not sent anywhere.
+        raise FailedError("the answer does not belong to this authorisation")
+    return http.post(
+        "/oauth/google/complete",
+        json={"state": flow["state"], "code": answer["code"]},
+        headers=headers,
+        timeout=AUTH_TIMEOUT_S,
+    )
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     client: httpx.Client | None = None,
     out: Printer = print,
     err: Printer = lambda line: print(line, file=sys.stderr),
+    open_browser: Callable[[str], object] = webbrowser.open,
 ) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.space is None:
             raise CliError("say which space: --space personal or --space synaption")
-        method, path, body = _request(args)
         headers = {"Authorization": f"Bearer {_token(args.space)}"}
         with client or httpx.Client(base_url=args.url, timeout=TIMEOUT_S) as http:
-            response = http.request(method, path, json=body, headers=headers)
+            if args.command == "mailbox":
+                response = _authorise(args, http, headers, out, open_browser)
+            else:
+                method, path, body = _request(args)
+                response = http.request(method, path, json=body, headers=headers)
     except CliError as error:
         err(str(error))
         return 2
+    except FailedError as error:
+        err(str(error))
+        return 1
     except httpx.HTTPError as error:
         err(f"the gateway could not be reached: {type(error).__name__}")
         return 1
@@ -178,8 +257,7 @@ def main(
     except ValueError:
         answer = None
     if response.status_code >= 400:
-        detail = answer.get("detail") if isinstance(answer, dict) else None
-        err(f"{response.status_code}: {json.dumps(detail) if detail else response.reason_phrase}")
+        err(_refusal(response))
         return 1
     for line in (
         [json.dumps(answer, indent=2, sort_keys=True)] if args.json else _lines(args, answer)
