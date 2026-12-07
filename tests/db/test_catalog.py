@@ -23,6 +23,7 @@ FUNCTIONS = {
     "runs_taint_is_permanent",
     "memory_episodes_follow_taint",
     "af_session_space",
+    "mailbox_auth_flow_single_use",
     "approval_decide",
     "approval_expire",
     "tool_effects_finished_is_final",
