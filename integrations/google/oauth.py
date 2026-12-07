@@ -42,6 +42,13 @@ class Grant:
     scopes: frozenset[str]
 
 
+@dataclass(frozen=True)
+class AccessToken:
+    token: str = field(repr=False)
+    # Seconds the token is valid for, counted from when Google issued it.
+    expires_in: int
+
+
 def new_state() -> str:
     return secrets.token_urlsafe(32)
 
@@ -106,32 +113,48 @@ class GoogleOAuth:
     def client_id(self) -> str:
         return self._client_id
 
-    async def exchange(self, *, code: str, verifier: str, redirect_uri: str) -> Grant:
-        """Turn the single-use authorisation code into tokens."""
-        form = {
-            "client_id": self._client_id,
-            "client_secret": self._client_secret,
-            "code": code,
-            "code_verifier": verifier,
-            "grant_type": "authorization_code",
-            "redirect_uri": redirect_uri,
-        }
+    async def _token(self, form: dict[str, str]) -> dict[str, object]:
+        """One request to the token endpoint. A refusal by Google and no usable answer
+        are told apart, because only the first means the credential is worthless."""
+        client = {"client_id": self._client_id, "client_secret": self._client_secret}
         try:
-            response = await self._http.post(TOKEN_ENDPOINT, data=form)
+            response = await self._http.post(TOKEN_ENDPOINT, data=client | form)
         except httpx.HTTPError:
             raise GoogleUnreachableError("token endpoint") from None
         body = _json(response)
         error = body.get("error")
         if response.status_code in (400, 401, 403) and isinstance(error, str):
             raise GoogleRefusedError(error[:80])
-        access_token, scope = body.get("access_token"), body.get("scope")
-        if response.status_code != httpx.codes.OK or not isinstance(access_token, str):
+        if response.status_code != httpx.codes.OK or not isinstance(body.get("access_token"), str):
             raise GoogleUnreachableError("token endpoint")
-        refresh_token = body.get("refresh_token")
+        return body
+
+    async def exchange(self, *, code: str, verifier: str, redirect_uri: str) -> Grant:
+        """Turn the single-use authorisation code into tokens."""
+        body = await self._token(
+            {
+                "code": code,
+                "code_verifier": verifier,
+                "grant_type": "authorization_code",
+                "redirect_uri": redirect_uri,
+            }
+        )
+        refresh_token, scope = body.get("refresh_token"), body.get("scope")
         return Grant(
-            access_token=access_token,
+            access_token=str(body["access_token"]),
             refresh_token=refresh_token if isinstance(refresh_token, str) else None,
             scopes=frozenset(scope.split()) if isinstance(scope, str) else frozenset(),
+        )
+
+    async def refresh(self, refresh_token: str) -> AccessToken:
+        """A new access token from a stored refresh token. `GoogleRefusedError` with
+        `invalid_grant` means the refresh token no longer works: the owner revoked it,
+        changed the password, or it expired."""
+        body = await self._token({"grant_type": "refresh_token", "refresh_token": refresh_token})
+        expires_in = body.get("expires_in")
+        return AccessToken(
+            token=str(body["access_token"]),
+            expires_in=expires_in if isinstance(expires_in, int) and expires_in > 0 else 0,
         )
 
     async def account_address(self, access_token: str) -> str:

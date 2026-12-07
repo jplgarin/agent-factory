@@ -401,6 +401,7 @@ async def test_a_state_of_one_space_completes_nothing_in_the_other(
         assert other.google.calls == 0
     finally:
         await other.http.aclose()
+        await other.gmail_http.aclose()
         await engine.dispose()
     # It is still there for the space it belongs to.
     assert (await complete(mail_auth, state)).outcome is AuthOutcome.AUTHORISED

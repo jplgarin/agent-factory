@@ -211,3 +211,58 @@ def test_tokens_and_the_client_secret_stay_out_of_what_is_printed() -> None:
     google = GoogleOAuth(CLIENT_ID, CLIENT_SECRET, httpx.AsyncClient())
     assert CLIENT_SECRET not in repr(google)
     assert google.client_id == CLIENT_ID
+
+
+# Refreshing
+
+
+async def test_a_refresh_token_is_turned_into_an_access_token() -> None:
+    fake = FakeGoogle()
+    async with fake.client() as http:
+        google = GoogleOAuth(CLIENT_ID, CLIENT_SECRET, http)
+        access = await google.refresh(REFRESH_TOKEN)
+        again = await google.refresh(REFRESH_TOKEN)
+    assert access.token in fake.live_access_tokens
+    assert (access.expires_in, again.expires_in) == (3599, 3599)
+    assert access.token != again.token
+    assert fake.refreshes == 2
+    # The token is not what a log line or an error message would show of it.
+    assert access.token not in repr(access)
+
+
+async def test_a_refresh_token_that_no_longer_works_is_a_refusal_with_googles_code() -> None:
+    """Withdrawn by the owner, ended by a changed password, or unused for six months
+    (GOOGLE_OAUTH.md): Google answers `invalid_grant`, and asking again is pointless."""
+    fake = FakeGoogle()
+    fake.invalidate()
+    async with fake.client() as http:
+        with pytest.raises(GoogleRefusedError) as refused:
+            await GoogleOAuth(CLIENT_ID, CLIENT_SECRET, http).refresh(REFRESH_TOKEN)
+    assert refused.value.code == "invalid_grant"
+    assert REFRESH_TOKEN not in str(refused.value)
+
+
+async def test_a_refusal_of_the_client_is_told_apart_from_a_refusal_of_the_token() -> None:
+    fake = FakeGoogle()
+    async with fake.client() as http:
+        with pytest.raises(GoogleRefusedError) as refused:
+            await GoogleOAuth(CLIENT_ID, "not-the-client-secret", http).refresh(REFRESH_TOKEN)
+    assert refused.value.code == "invalid_client"
+
+
+@pytest.mark.parametrize("failure", [500, 503, 200, "down"])
+async def test_no_usable_answer_to_a_refresh_is_not_a_refusal(failure: int | str) -> None:
+    fake = FakeGoogle(token_failure=failure)
+    async with fake.client() as http:
+        with pytest.raises(GoogleUnreachableError):
+            await GoogleOAuth(CLIENT_ID, CLIENT_SECRET, http).refresh(REFRESH_TOKEN)
+
+
+@pytest.mark.parametrize("expires_in", [0, -5])
+async def test_a_token_without_a_sensible_lifetime_is_good_for_no_time_at_all(
+    expires_in: int,
+) -> None:
+    fake = FakeGoogle(expires_in=expires_in)
+    async with fake.client() as http:
+        access = await GoogleOAuth(CLIENT_ID, CLIENT_SECRET, http).refresh(REFRESH_TOKEN)
+    assert access.expires_in == 0

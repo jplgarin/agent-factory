@@ -27,7 +27,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from core.domain.approval import ApprovalStatus
@@ -308,6 +308,77 @@ class MailboxAuthFlowRow(_EnvelopeColumns, Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(TIMESTAMP)
     consumed_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class MailSyncStateRow(Base):
+    """Where the sync of one mailbox stands (core.mail.models.SyncState), and how its last
+    run went."""
+
+    __tablename__ = "mail_sync_state"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint("phase IN ('full', 'incremental')", name="phase_known"),
+        CheckConstraint("phase = 'full' OR cursor IS NOT NULL", name="incremental_has_cursor"),
+        CheckConstraint(
+            "char_length(cursor) <= 200 AND char_length(page) <= 2000"
+            " AND char_length(last_outcome) <= 100 AND char_length(last_detail) <= 100",
+            name="lengths",
+        ),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    phase: Mapped[str] = mapped_column(Text)
+    cursor: Mapped[str | None] = mapped_column(Text)
+    page: Mapped[str | None] = mapped_column(Text)
+    full_started_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    last_run_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    # The last run that ended without an error.
+    last_ok_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    last_outcome: Mapped[str | None] = mapped_column(Text)
+    # The provider's own word for what went wrong, where it gave one.
+    last_detail: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+
+
+class MailMessageRow(Base):
+    """One message of a mailbox, without its body (core.mail.models.MessageMeta). Sender,
+    subject and snippet are text written by other people."""
+
+    __tablename__ = "mail_messages"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint("char_length(provider_id) BETWEEN 1 AND 200", name="provider_id_length"),
+        CheckConstraint(
+            "char_length(sender) <= 1000 AND char_length(subject) <= 1000"
+            " AND char_length(snippet) <= 500 AND char_length(message_id) <= 1000"
+            " AND cardinality(recipients) <= 50 AND cardinality(labels) <= 100",
+            name="lengths",
+        ),
+        CheckConstraint("size_bytes >= 0", name="size_not_negative"),
+        Index(None, "space", "mailbox_id", "received_at"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    thread_id: Mapped[str | None] = mapped_column(Text)
+    message_id: Mapped[str | None] = mapped_column(Text)
+    sender: Mapped[str] = mapped_column(Text)
+    recipients: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    subject: Mapped[str] = mapped_column(Text)
+    snippet: Mapped[str] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    labels: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    in_inbox: Mapped[bool] = mapped_column(Boolean)
+    in_sent: Mapped[bool] = mapped_column(Boolean)
+    unread: Mapped[bool] = mapped_column(Boolean)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    first_seen_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    # When a sync last stored or refreshed the row.
+    seen_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    # Set when the message has left the inbox and sent mail for good, or was deleted.
+    gone_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
 
 
 class MessageContentRow(Base):

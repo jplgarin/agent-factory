@@ -233,6 +233,47 @@ async def _mailbox_auth_flow(conn: asyncpg.Connection, space: Space) -> None:
     await mailbox_auth_flow(conn, space)
 
 
+async def mail_sync_state(
+    conn: asyncpg.Connection, space: Space, mailbox_id: str | None = None
+) -> str:
+    mailbox_id = mailbox_id or f"box_{uuid.uuid4().hex[:12]}"
+    await conn.execute(
+        "INSERT INTO mail_sync_state (space, mailbox_id, phase) VALUES ($1, $2, 'full')",
+        space.value,
+        mailbox_id,
+    )
+    return mailbox_id
+
+
+async def mail_message(
+    conn: asyncpg.Connection,
+    space: Space,
+    mailbox_id: str | None = None,
+    provider_id: str | None = None,
+) -> tuple[str, str]:
+    mailbox_id = mailbox_id or f"box_{uuid.uuid4().hex[:12]}"
+    provider_id = provider_id or uuid.uuid4().hex
+    await conn.execute(
+        "INSERT INTO mail_messages (space, mailbox_id, provider_id, sender, recipients, subject,"
+        " snippet, received_at, labels, in_inbox, in_sent, unread, size_bytes, seen_at)"
+        " VALUES ($1, $2, $3, 'Sam Sender <sam@example.com>', '{alex.example@example.com}',"
+        " 'A synthetic subject', 'A synthetic snippet', now(), '{INBOX}', true, false, true,"
+        " 2048, now())",
+        space.value,
+        mailbox_id,
+        provider_id,
+    )
+    return mailbox_id, provider_id
+
+
+async def _mail_sync_state(conn: asyncpg.Connection, space: Space) -> None:
+    await mail_sync_state(conn, space)
+
+
+async def _mail_message(conn: asyncpg.Connection, space: Space) -> None:
+    await mail_message(conn, space)
+
+
 # Tables only the gateway's role may insert into. They are seeded as that role.
 GATEWAY_SEEDS: dict[str, Seed] = {"agent_pauses": _agent_pause}
 
@@ -249,4 +290,6 @@ SEEDS: dict[str, Seed] = {
     "audit_chain_heads": _chain_head,
     "mailbox_credentials": _mailbox_credential,
     "mailbox_auth_flows": _mailbox_auth_flow,
+    "mail_sync_state": _mail_sync_state,
+    "mail_messages": _mail_message,
 }

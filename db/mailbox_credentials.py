@@ -12,6 +12,7 @@ from uuid import UUID
 
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from core.domain.space import Space
@@ -110,6 +111,35 @@ async def get_credential(
         updated_at=row.updated_at,
         refused_at=row.refused_at,
     )
+
+
+async def refuse_credential(
+    conn: AsyncConnection, space: Space, credential: StoredCredential
+) -> bool:
+    """Record that the provider refuses this credential, so that it is not tried again.
+    False if the mailbox holds another credential by now: a new authorisation came in
+    meanwhile, and the refusal was of the old one."""
+    result = await conn.execute(
+        update(MailboxCredentialRow)
+        .where(
+            MailboxCredentialRow.space == space,
+            MailboxCredentialRow.mailbox_id == credential.mailbox_id,
+            MailboxCredentialRow.updated_at == credential.updated_at,
+            MailboxCredentialRow.refused_at.is_(None),
+        )
+        .values(refused_at=func.now())
+    )
+    return isinstance(result, CursorResult) and result.rowcount == 1
+
+
+async def credential_states(conn: AsyncConnection, space: Space) -> dict[str, bool]:
+    """For each mailbox of the space that holds a credential: whether it is refused."""
+    rows = await conn.execute(
+        select(MailboxCredentialRow.mailbox_id, MailboxCredentialRow.refused_at).where(
+            MailboxCredentialRow.space == space
+        )
+    )
+    return {mailbox_id: refused_at is not None for mailbox_id, refused_at in rows}
 
 
 async def rewrap_credentials(conn: AsyncConnection, keys: KeyRing) -> int:

@@ -15,10 +15,13 @@ from apps.worker.assembly import (
     build_activities,
     build_catalog,
     build_engine,
+    build_google,
     build_keys,
     build_llm,
+    build_mail_sync,
     build_mailbox_auth,
 )
+from apps.worker.mail_messages import MailboxSynced, SyncMailbox, SyncOutcome
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from core.domain.approval import Approval
 from core.domain.space import Space
@@ -179,5 +182,49 @@ async def test_a_worker_without_a_key_completes_no_authorisation() -> None:
                 )
             )
             assert result.outcome is AuthOutcome.NOT_CONFIGURED
+        finally:
+            await engine.dispose()
+
+
+async def test_a_google_client_needs_both_its_id_and_its_secret() -> None:
+    client = {"google_client_id": "id", "google_client_secret": SecretStr("s" * 20)}
+    async with httpx.AsyncClient() as http:
+        for settings in (
+            _settings(),
+            _settings(google_client_id="id"),
+            _settings(google_client_secret=SecretStr("s" * 20)),
+        ):
+            assert build_google(settings, http) is None
+        google = build_google(_settings(**client), http)
+    assert google is not None
+    assert google.client_id == "id"
+    assert "s" * 20 not in repr(google)
+
+
+@pytest.mark.parametrize(
+    ("mailbox_id", "outcome"),
+    [
+        # Which mailboxes exist comes from the worker's own folder of the configuration.
+        ("personal_icloud", SyncOutcome.NOT_SUPPORTED),
+        ("synaption_workspace", SyncOutcome.UNKNOWN_MAILBOX),
+        ("nobody", SyncOutcome.UNKNOWN_MAILBOX),
+    ],
+)
+async def test_a_worker_syncs_no_mailbox_that_is_not_a_google_mailbox_of_its_own(
+    mailbox_id: str, outcome: SyncOutcome
+) -> None:
+    settings = _settings(
+        Space.PERSONAL,
+        kek=SecretStr(new_key_entry()),
+        google_client_id="id",
+        google_client_secret=SecretStr("s" * 20),
+    )
+    engine = build_engine(settings)
+    async with httpx.AsyncClient() as http:
+        try:
+            sync = build_mail_sync(settings, engine, http)
+            # Decided before the database or Google is asked anything: neither is there.
+            synced = await sync.sync(SyncMailbox(space=Space.PERSONAL, mailbox_id=mailbox_id))
+            assert synced == MailboxSynced(outcome=outcome)
         finally:
             await engine.dispose()

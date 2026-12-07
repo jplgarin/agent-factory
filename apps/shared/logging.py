@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import structlog
+from structlog.tracebacks import ExceptionDictTransformer
 from structlog.typing import EventDict, Processor, WrappedLogger
 
 REDACTED = "[REDACTED]"
@@ -67,6 +68,14 @@ def redact_secrets(_logger: WrappedLogger, _method: str, event_dict: EventDict) 
     return event_dict
 
 
+# A traceback says where an error was raised and what it said. It does not show the local
+# variables of the functions on the way: those hold whatever the code was working on, such
+# as a token or a line of somebody's mail.
+render_exceptions = structlog.processors.ExceptionRenderer(
+    ExceptionDictTransformer(show_locals=False)
+)
+
+
 def configure_logging(level: str, **context: str) -> None:
     """Send structlog and stdlib logging (uvicorn, temporalio) to stdout as JSON lines."""
     shared: list[Processor] = [
@@ -86,7 +95,9 @@ def configure_logging(level: str, **context: str) -> None:
         foreign_pre_chain=shared,
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-            structlog.processors.dict_tracebacks,
+            render_exceptions,
+            # Again, after the traceback exists: an error's own message is text too.
+            redact_secrets,
             structlog.processors.JSONRenderer(),
         ],
     )
@@ -98,5 +109,7 @@ def configure_logging(level: str, **context: str) -> None:
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         logging.getLogger(name).handlers = []
         logging.getLogger(name).propagate = True
+    # httpx writes a line per request at INFO. A sync makes one request per message.
+    logging.getLogger("httpx").setLevel(max(root.level, logging.WARNING))
     structlog.contextvars.clear_contextvars()
     structlog.contextvars.bind_contextvars(**context)

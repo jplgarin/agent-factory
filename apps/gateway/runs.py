@@ -9,6 +9,7 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from apps.worker.mail_messages import STATUS_WORKFLOW, MailboxStates, MailboxStatusRequest
 from apps.worker.mailbox_messages import (
     BEGIN_WORKFLOW,
     COMPLETE_WORKFLOW,
@@ -24,6 +25,7 @@ from core.domain.space import Space
 # not answer, and the owner should hear that soon.
 MAILBOX_AUTH_BEGIN_TIMEOUT = timedelta(seconds=20)
 MAILBOX_AUTH_COMPLETE_TIMEOUT = timedelta(seconds=45)
+MAILBOX_STATUS_TIMEOUT = timedelta(seconds=20)
 
 
 class Runs(Protocol):
@@ -42,6 +44,10 @@ class Runs(Protocol):
 
     async def complete_mailbox_auth(self, request: CompleteMailboxAuth) -> MailboxAuthResult:
         """Hand the space's worker the code the owner came back with."""
+        ...
+
+    async def mailbox_status(self, request: MailboxStatusRequest) -> MailboxStates:
+        """Ask the space's worker how its mailboxes are doing."""
         ...
 
 
@@ -98,4 +104,16 @@ class TemporalRuns:
             task_queue=self._space.task_queue,
             result_type=MailboxAuthResult,
             execution_timeout=MAILBOX_AUTH_COMPLETE_TIMEOUT,
+        )
+
+    async def mailbox_status(self, request: MailboxStatusRequest) -> MailboxStates:
+        if request.space is not self._space:
+            raise ValueError("a space's mailboxes are asked about in that space")
+        return await self._client.execute_workflow(
+            STATUS_WORKFLOW,
+            request,
+            id=f"mailbox-status-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=MailboxStates,
+            execution_timeout=MAILBOX_STATUS_TIMEOUT,
         )

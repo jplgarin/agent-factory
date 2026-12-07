@@ -12,6 +12,7 @@ Authorising a mailbox is the one command that does more than one request: it ope
 consent page in your browser and waits on this machine for the answer (ADR 0007).
 
     af --space personal mailbox auth personal_gmail
+    af --space personal mailboxes
 """
 
 import argparse
@@ -85,6 +86,7 @@ def _parser() -> argparse.ArgumentParser:
     auth.add_argument("mailbox_id", help="for example personal_gmail")
     auth.add_argument("--no-browser", action="store_true", help="only print the address")
     auth.add_argument("--wait", type=float, default=300.0, help="seconds to wait for your consent")
+    commands.add_parser("mailboxes", help="how each mailbox of the space is doing")
     return parser
 
 
@@ -125,6 +127,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         if args.agent:
             return "POST", f"/agents/{_agent_id(args.agent, space)}/{args.command}", None
         return "POST", f"/{args.command}", None
+    if args.command == "mailboxes":
+        return "GET", "/mailboxes", None
     return "GET", "/pauses", None
 
 
@@ -137,10 +141,38 @@ def _approval_lines(approval: dict[str, Any]) -> list[str]:
     ]
 
 
+def _mailbox_line(mailbox: dict[str, Any]) -> str:
+    """One mailbox: whether it is authorised, how much of it is kept and how its last sync
+    went."""
+    parts = [f"{mailbox['mailbox_id']}  {mailbox['provider']}"]
+    if mailbox["needs_authorisation"]:
+        parts.append(f"NEEDS AUTHORISING AGAIN (af mailbox auth {mailbox['mailbox_id']})")
+    elif not mailbox["authorised"]:
+        return f"{parts[0]}  not authorised"
+    else:
+        parts.append("authorised")
+    if mailbox["last_run_at"] is None:
+        return "  ".join([*parts, "not synced yet"])
+    parts.append(f"{mailbox['messages']} messages")
+    if mailbox["phase"] == "full":
+        parts.append("full sync under way")
+    outcome = mailbox["last_outcome"] or "?"
+    if mailbox["last_detail"]:
+        outcome += f" ({mailbox['last_detail']})"
+    parts.append(f"last run {mailbox['last_run_at']}: {outcome}")
+    if mailbox["last_ok_at"] != mailbox["last_run_at"]:
+        parts.append(f"last good run {mailbox['last_ok_at'] or 'never'}")
+    return "  ".join(parts)
+
+
 def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
     if args.command == "mailbox":
         return [f"{answer['mailbox_id']} is authorised"]
+    if args.command == "mailboxes":
+        return [_mailbox_line(mailbox) for mailbox in answer["mailboxes"]] or [
+            "this space has no mailboxes"
+        ]
     if args.command == "tasks" and args.action == "submit":
         return [f"task {answer['task_id']} accepted"]
     if args.command == "tasks":

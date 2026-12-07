@@ -52,6 +52,14 @@ table. A password change on the account is the likely one. So the system treats 
 token as "this mailbox needs authorising again", stops syncing that mailbox, and says so. It
 never retries a refused token in a loop.
 
+## Decision (2026-12-07)
+
+- `personal_gmail` uses a **Personal** project, as recommended.
+- **The Synaption mailbox is not connected for now.** No Internal project is created, and the
+  private configuration lists no mailbox for that space. Everything for it is built and
+  tested with synthetic mailboxes, so connecting it later is a line in the configuration, a
+  project and one authorisation.
+
 ## Not verified
 
 - **`gmail.modify` in Personal mode has not been tried.** The pages set no scope limit for a

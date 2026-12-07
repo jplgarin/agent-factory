@@ -1,10 +1,24 @@
 import json
 import logging
+from collections.abc import Iterator
 
 import pytest
 import structlog
 
 from apps.shared.logging import REDACTED, configure_logging, redact_secrets
+
+
+@pytest.fixture(autouse=True)
+def _logging_as_it_was() -> Iterator[None]:
+    """`configure_logging` changes the process's logging. Put it back, so that a later test
+    does not write to this test's captured output after it is closed."""
+    root, httpx_logger = logging.getLogger(), logging.getLogger("httpx")
+    handlers, level, httpx_level = list(root.handlers), root.level, httpx_logger.level
+    yield
+    root.handlers, httpx_logger.level = handlers, httpx_level
+    root.setLevel(level)
+    structlog.reset_defaults()
+    structlog.contextvars.clear_contextvars()
 
 
 def test_redacts_secret_keys_at_any_depth() -> None:
@@ -61,6 +75,62 @@ def test_structlog_and_stdlib_both_emit_json(capsys: pytest.CaptureFixture[str])
     assert second["event"] == f"from stdlib {REDACTED}"
     assert second["level"] == "warning"
     assert second["service"] == "test"
+
+
+ACCESS = "ya29.synthetic-access-token-0001"
+REFRESH = "1//synthetic-refresh-token-0001-abcdefghij"
+SUBJECT = "A private subject line out of a mailbox"
+
+
+def _fails_while_holding_private_things() -> None:
+    subject, access, refresh = SUBJECT, ACCESS, REFRESH
+    plain = {"password": "hunter2-not-token-shaped", "mail": [subject, access, refresh]}
+    raise RuntimeError(f"refused with {access} and {refresh} while reading {len(plain)} things")
+
+
+@pytest.mark.parametrize("through", ["structlog", "stdlib"])
+def test_an_exception_is_logged_without_what_the_code_was_holding(
+    capsys: pytest.CaptureFixture[str], through: str
+) -> None:
+    """A traceback says where an error was raised. It must not show the local variables on
+    the way: they hold whatever the code was working on. Libraries that log through the
+    standard library, as Temporal does for a failed activity, go the same way."""
+    configure_logging("INFO", service="test")
+    try:
+        _fails_while_holding_private_things()
+    except RuntimeError:
+        if through == "structlog":
+            structlog.get_logger("a").exception("failed", mailbox_id="personal_gmail")
+        else:
+            logging.getLogger("temporalio.activity").exception("failed")
+    written = capsys.readouterr().out
+    (line,) = [json.loads(text) for text in written.splitlines() if text]
+    for private in (SUBJECT, ACCESS, REFRESH, "hunter2"):
+        assert private not in written, private
+    (exception,) = line["exception"]
+    assert exception["exc_type"] == "RuntimeError"
+    # What the error said is kept, with the tokens in it masked.
+    assert exception["exc_value"] == (
+        f"refused with {REDACTED} and {REDACTED} while reading 2 things"
+    )
+    frames = exception["frames"]
+    assert [frame["name"] for frame in frames][-1] == "_fails_while_holding_private_things"
+    assert all("locals" not in frame for frame in frames)
+
+
+def test_a_line_per_http_request_is_not_written(capsys: pytest.CaptureFixture[str]) -> None:
+    """httpx logs every request at INFO. A sync makes a request per message, and the
+    address of a request names the message."""
+    configure_logging("INFO", service="test")
+    logging.getLogger("httpx").info('HTTP Request: GET https://example.com/messages/m1 "200"')
+    logging.getLogger("httpx").warning("something worth knowing")
+    (line,) = _lines(capsys)
+    assert line["event"] == "something worth knowing"
+    # Asking for less than warnings is respected, asking for more is not.
+    configure_logging("ERROR", service="test")
+    assert logging.getLogger("httpx").level == logging.ERROR
+    configure_logging("DEBUG", service="test")
+    assert logging.getLogger("httpx").level == logging.WARNING
 
 
 def test_exceptions_render_as_structured_json(capsys: pytest.CaptureFixture[str]) -> None:

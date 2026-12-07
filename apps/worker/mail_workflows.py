@@ -1,0 +1,80 @@
+"""The workflows of the mail sync (SPEC 5.2, ADR 0001 decision 8).
+
+`MailSync` is started by a schedule, one per mailbox, every five minutes. A schedule skips
+a start while the run before it is still going, so one mailbox is never synced twice at
+once. `MailboxStatus` is how the gateway asks a space's worker how its mailboxes are doing.
+"""
+
+import asyncio
+from datetime import timedelta
+
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+
+from apps.worker.mail_messages import (
+    MAILBOX_STATUS,
+    STATUS_WORKFLOW,
+    SYNC_MAILBOX,
+    SYNC_WORKFLOW,
+    MailboxStates,
+    MailboxStatusRequest,
+    MailboxSynced,
+    SyncMailbox,
+    SyncOutcome,
+)
+
+# One run of the sync is bounded in work and in time (apps/worker/mail_sync.py). This is a
+# little more than its own limit, for the case that it does not come back at all.
+SYNC_TIMEOUT = timedelta(minutes=4)
+STATUS_TIMEOUT = timedelta(seconds=15)
+
+
+@workflow.defn(name=SYNC_WORKFLOW)
+class MailSyncWorkflow:
+    @workflow.run
+    async def run(self, request: SyncMailbox) -> MailboxSynced:
+        fetched = stored = gone = 0
+        resynced = False
+        outcome, detail = SyncOutcome.MORE, None
+        for run in range(request.max_runs):
+            if run:
+                await asyncio.sleep(request.pause_s)
+            synced = await workflow.execute_activity(
+                SYNC_MAILBOX,
+                request,
+                result_type=MailboxSynced,
+                start_to_close_timeout=SYNC_TIMEOUT,
+                # Once. A run that failed is not repeated at once: the next one comes with
+                # the pause or with the schedule, and continues where this one stood.
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+            fetched, stored, gone = (
+                fetched + synced.fetched,
+                stored + synced.stored,
+                gone + synced.gone,
+            )
+            resynced = resynced or synced.resynced
+            outcome, detail = synced.outcome, synced.detail
+            if outcome is not SyncOutcome.MORE:
+                break
+        return MailboxSynced(
+            outcome=outcome,
+            fetched=fetched,
+            stored=stored,
+            gone=gone,
+            resynced=resynced,
+            detail=detail,
+        )
+
+
+@workflow.defn(name=STATUS_WORKFLOW)
+class MailboxStatusWorkflow:
+    @workflow.run
+    async def run(self, request: MailboxStatusRequest) -> MailboxStates:
+        return await workflow.execute_activity(
+            MAILBOX_STATUS,
+            request,
+            result_type=MailboxStates,
+            start_to_close_timeout=STATUS_TIMEOUT,
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )

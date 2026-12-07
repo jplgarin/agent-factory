@@ -1,0 +1,295 @@
+"""The stored copy of a mailbox and where its sync stands (SPEC 5.2).
+
+Everything here runs on a connection of one space's worker role. `MailStore` is what the
+sync in `core.mail.sync` writes through. Each of its steps is one transaction, and each is
+an upsert or a mark, so a step that runs twice leaves the same rows.
+"""
+
+from collections.abc import Collection
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import ColumnElement, and_, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from core.domain.space import Space
+from core.mail.models import MessageMeta, SyncPhase, SyncState
+from db.models import MailMessageRow, MailSyncStateRow
+
+MESSAGES_TABLE = "mail_messages"
+SYNC_STATE_TABLE = "mail_sync_state"
+
+
+@dataclass(frozen=True)
+class SyncSummary:
+    """How the sync of a mailbox is doing, for the owner."""
+
+    phase: SyncPhase
+    last_run_at: datetime | None
+    last_ok_at: datetime | None
+    last_outcome: str | None
+    last_detail: str | None
+
+
+def _own(space: Space, mailbox_id: str) -> ColumnElement[bool]:
+    return and_(MailMessageRow.space == space, MailMessageRow.mailbox_id == mailbox_id)
+
+
+def _changed(result: object) -> int:
+    return result.rowcount if isinstance(result, CursorResult) else 0
+
+
+async def load_state(conn: AsyncConnection, space: Space, mailbox_id: str) -> SyncState:
+    """Where the sync of the mailbox stands. A mailbox never synced starts a full sync."""
+    row = (
+        await conn.execute(
+            select(
+                MailSyncStateRow.phase,
+                MailSyncStateRow.cursor,
+                MailSyncStateRow.page,
+                MailSyncStateRow.full_started_at,
+            ).where(MailSyncStateRow.space == space, MailSyncStateRow.mailbox_id == mailbox_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return SyncState()
+    return SyncState(
+        phase=SyncPhase(row.phase),
+        cursor=row.cursor,
+        page=row.page,
+        full_started_at=row.full_started_at,
+    )
+
+
+async def save_state(
+    conn: AsyncConnection, space: Space, mailbox_id: str, state: SyncState
+) -> None:
+    position = {
+        "phase": state.phase.value,
+        "cursor": state.cursor,
+        "page": state.page,
+        "full_started_at": state.full_started_at,
+    }
+    await conn.execute(
+        insert(MailSyncStateRow)
+        .values(space=space, mailbox_id=mailbox_id, **position)
+        .on_conflict_do_update(
+            index_elements=[MailSyncStateRow.space, MailSyncStateRow.mailbox_id], set_=position
+        )
+    )
+
+
+async def record_run(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    *,
+    outcome: str,
+    ok: bool,
+    detail: str | None = None,
+) -> None:
+    """Note how a run of the sync ended. The clock is the database's. Where the sync
+    stands is not touched."""
+    ran: dict[str, Any] = {
+        "last_run_at": func.now(),
+        "last_outcome": outcome,
+        "last_detail": detail,
+    }
+    if ok:
+        ran["last_ok_at"] = func.now()
+    await conn.execute(
+        insert(MailSyncStateRow)
+        .values(space=space, mailbox_id=mailbox_id, phase=SyncPhase.FULL.value, **ran)
+        .on_conflict_do_update(
+            index_elements=[MailSyncStateRow.space, MailSyncStateRow.mailbox_id], set_=ran
+        )
+    )
+
+
+async def sync_summaries(conn: AsyncConnection, space: Space) -> dict[str, SyncSummary]:
+    rows = await conn.execute(
+        select(
+            MailSyncStateRow.mailbox_id,
+            MailSyncStateRow.phase,
+            MailSyncStateRow.last_run_at,
+            MailSyncStateRow.last_ok_at,
+            MailSyncStateRow.last_outcome,
+            MailSyncStateRow.last_detail,
+        ).where(MailSyncStateRow.space == space)
+    )
+    return {
+        row.mailbox_id: SyncSummary(
+            phase=SyncPhase(row.phase),
+            last_run_at=row.last_run_at,
+            last_ok_at=row.last_ok_at,
+            last_outcome=row.last_outcome,
+            last_detail=row.last_detail,
+        )
+        for row in rows
+    }
+
+
+async def message_counts(conn: AsyncConnection, space: Space) -> dict[str, int]:
+    """How many messages of each mailbox are kept and not gone."""
+    rows = await conn.execute(
+        select(MailMessageRow.mailbox_id, func.count())
+        .where(MailMessageRow.space == space, MailMessageRow.gone_at.is_(None))
+        .group_by(MailMessageRow.mailbox_id)
+    )
+    return {mailbox_id: count for mailbox_id, count in rows}
+
+
+async def seen_since(
+    conn: AsyncConnection, space: Space, mailbox_id: str, ids: Collection[str], since: datetime
+) -> set[str]:
+    if not ids:
+        return set()
+    rows = await conn.execute(
+        select(MailMessageRow.provider_id).where(
+            _own(space, mailbox_id),
+            MailMessageRow.provider_id.in_(list(ids)),
+            MailMessageRow.seen_at >= since,
+        )
+    )
+    return set(rows.scalars())
+
+
+async def known(
+    conn: AsyncConnection, space: Space, mailbox_id: str, ids: Collection[str]
+) -> set[str]:
+    if not ids:
+        return set()
+    rows = await conn.execute(
+        select(MailMessageRow.provider_id).where(
+            _own(space, mailbox_id), MailMessageRow.provider_id.in_(list(ids))
+        )
+    )
+    return set(rows.scalars())
+
+
+async def put_message(
+    conn: AsyncConnection, space: Space, mailbox_id: str, message: MessageMeta, *, now: datetime
+) -> None:
+    """Store a message, or refresh the one stored. A message that had been marked as gone
+    and is found again is present again."""
+    current = {
+        "thread_id": message.thread_id,
+        "message_id": message.message_id,
+        "sender": message.sender,
+        "recipients": list(message.recipients),
+        "subject": message.subject,
+        "snippet": message.snippet,
+        "received_at": message.received_at,
+        "labels": list(message.labels),
+        "in_inbox": message.in_inbox,
+        "in_sent": message.in_sent,
+        "unread": message.unread,
+        "size_bytes": message.size_bytes,
+        "seen_at": now,
+    }
+    await conn.execute(
+        insert(MailMessageRow)
+        .values(space=space, mailbox_id=mailbox_id, provider_id=message.provider_id, **current)
+        .on_conflict_do_update(
+            index_elements=[
+                MailMessageRow.space,
+                MailMessageRow.mailbox_id,
+                MailMessageRow.provider_id,
+            ],
+            set_=current | {"gone_at": None},
+        )
+    )
+
+
+async def mark_gone(
+    conn: AsyncConnection, space: Space, mailbox_id: str, ids: Collection[str], *, now: datetime
+) -> int:
+    if not ids:
+        return 0
+    result = await conn.execute(
+        update(MailMessageRow)
+        .where(
+            _own(space, mailbox_id),
+            MailMessageRow.provider_id.in_(list(ids)),
+            MailMessageRow.gone_at.is_(None),
+        )
+        .values(gone_at=now)
+    )
+    return _changed(result)
+
+
+async def mark_unseen_gone(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    *,
+    received_since: datetime,
+    seen_before: datetime,
+    now: datetime,
+) -> int:
+    result = await conn.execute(
+        update(MailMessageRow)
+        .where(
+            _own(space, mailbox_id),
+            MailMessageRow.gone_at.is_(None),
+            MailMessageRow.received_at > received_since,
+            MailMessageRow.seen_at < seen_before,
+        )
+        .values(gone_at=now)
+    )
+    return _changed(result)
+
+
+class MailStore:
+    """The copy of one mailbox of one space. Implements `core.mail.sync.SyncStore`."""
+
+    def __init__(self, engine: AsyncEngine, space: Space, mailbox_id: str) -> None:
+        self._engine = engine
+        self._space = space
+        self._mailbox_id = mailbox_id
+
+    async def load_state(self) -> SyncState:
+        async with self._engine.connect() as conn:
+            return await load_state(conn, self._space, self._mailbox_id)
+
+    async def save_state(self, state: SyncState) -> None:
+        async with self._engine.begin() as conn:
+            await save_state(conn, self._space, self._mailbox_id, state)
+
+    async def record_run(self, *, outcome: str, ok: bool, detail: str | None = None) -> None:
+        async with self._engine.begin() as conn:
+            await record_run(
+                conn, self._space, self._mailbox_id, outcome=outcome, ok=ok, detail=detail
+            )
+
+    async def seen_since(self, ids: Collection[str], since: datetime) -> set[str]:
+        async with self._engine.connect() as conn:
+            return await seen_since(conn, self._space, self._mailbox_id, ids, since)
+
+    async def known(self, ids: Collection[str]) -> set[str]:
+        async with self._engine.connect() as conn:
+            return await known(conn, self._space, self._mailbox_id, ids)
+
+    async def put(self, message: MessageMeta, *, now: datetime) -> None:
+        async with self._engine.begin() as conn:
+            await put_message(conn, self._space, self._mailbox_id, message, now=now)
+
+    async def mark_gone(self, ids: Collection[str], *, now: datetime) -> int:
+        async with self._engine.begin() as conn:
+            return await mark_gone(conn, self._space, self._mailbox_id, ids, now=now)
+
+    async def mark_unseen_gone(
+        self, *, received_since: datetime, seen_before: datetime, now: datetime
+    ) -> int:
+        async with self._engine.begin() as conn:
+            return await mark_unseen_gone(
+                conn,
+                self._space,
+                self._mailbox_id,
+                received_since=received_since,
+                seen_before=seen_before,
+                now=now,
+            )
