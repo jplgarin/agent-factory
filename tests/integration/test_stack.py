@@ -118,7 +118,7 @@ async def _ended(owner: httpx.AsyncClient, task_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "path", ["/tasks/00000000-0000-0000-0000-000000000000", "/approvals", "/pauses"]
+    "path", ["/tasks/00000000-0000-0000-0000-000000000000", "/approvals", "/pauses", "/mailboxes"]
 )
 async def test_the_gateway_answers_nobody_without_a_token(path: str) -> None:
     """ADR 0007: being able to reach the gateway is not authorization."""
@@ -214,6 +214,55 @@ async def test_an_authorisation_is_answered_by_the_worker_of_the_tokens_space(
         assert (await nobody.post("/oauth/google/start", json={})).status_code == 401
 
 
+@pytest.mark.parametrize(
+    ("space", "google", "other"),
+    [
+        (Space.PERSONAL, ["personal_gmail"], ["personal_icloud"]),
+        (Space.SYNAPTION, ["synaption_workspace"], []),
+    ],
+)
+async def test_each_worker_schedules_the_sync_of_its_own_google_mailboxes(
+    space: Space, google: list[str], other: list[str]
+) -> None:
+    """A worker sets up one schedule per Google mailbox of its space when it starts, in its
+    own Temporal namespace, and the first sync is started at once. The stack has no Google
+    client, so that sync ends as `not_configured`. The owner reads all of it back through
+    the gateway, which asks the worker."""
+    if _env_value(f"AF_GOOGLE_CLIENT_ID_{space.value.upper()}"):
+        pytest.skip("a Google client is configured; this test checks the stack without one")
+    client = await Client.connect(TEMPORAL, namespace=space.temporal_namespace)
+    wanted = sorted(f"mail-sync-{mailbox_id}" for mailbox_id in google)
+    async with _owner(space) as owner, asyncio.timeout(120):
+        owner.timeout = httpx.Timeout(60)
+        while True:
+            schedules = sorted([listed.id async for listed in await client.list_schedules()])
+            answer = await owner.get("/mailboxes")
+            assert answer.status_code == 200, answer.text
+            states = {found["mailbox_id"]: found for found in answer.json()["mailboxes"]}
+            if schedules == wanted and all(states[m]["last_run_at"] for m in google):
+                break
+            await asyncio.sleep(1)
+    # Its own mailboxes, in the order of its configuration, and none of the other space's.
+    assert list(states) == [*google, *other]
+    for mailbox_id in google:
+        found = states[mailbox_id]
+        assert (found["provider"], found["authorised"], found["needs_authorisation"]) == (
+            "gmail",
+            False,
+            False,
+        )
+        assert (found["last_outcome"], found["last_ok_at"], found["messages"]) == (
+            "not_configured",
+            None,
+            0,
+        )
+    for mailbox_id in other:
+        assert (states[mailbox_id]["provider"], states[mailbox_id]["last_run_at"]) == (
+            "icloud",
+            None,
+        )
+
+
 def test_the_af_command_talks_to_the_gateway() -> None:
     """The installed command, with the token from the environment, against the stack."""
     af = Path(sys.executable).parent / "af"
@@ -240,6 +289,18 @@ def test_the_af_command_talks_to_the_gateway() -> None:
         timeout=60,
     )
     assert (listed.returncode, listed.stdout.strip()) == (0, "nothing is waiting for you")
+    mailboxes = subprocess.run(  # noqa: S603
+        [str(af), "--space", "personal", "mailboxes"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (mailboxes.returncode, mailboxes.stdout.splitlines()) == (
+        0,
+        ["personal_gmail  gmail  not authorised", "personal_icloud  icloud  not authorised"],
+    )
     # Without the token of the space asked for, it does not even try.
     refused = subprocess.run(  # noqa: S603
         [str(af), "--space", "synaption", "pauses"],

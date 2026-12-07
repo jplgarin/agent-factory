@@ -66,9 +66,20 @@ Read in M4a, as "Unverified" below asked: Temporal's self-hosted defaults are 2 
 docs.temporal.io on 2026-12-02. How a run stays under them is in
 [ORCHESTRATION.md](../ORCHESTRATION.md#limits).
 
-Not done in M4a: schedules (decision 8) arrive with the mail sync in M5a, and the durability
-test that kills a worker mid-call is M7. The journal it will exercise is tested by calling the
+Not done in M4a: the durability test that kills a worker mid-call is M7. The journal it will exercise is tested by calling the
 activity again.
+
+Added with the mail sync in M5a (decision 8):
+
+1. **The worker sets up its space's schedules when it starts**, from its space's
+   configuration. No other process knows the mailboxes of a space.
+2. **The workflow ID of a sync is the schedule's ID with the time of the start added by
+   Temporal**, not one fixed ID. What keeps two syncs of a mailbox apart is the schedule's
+   overlap policy "skip".
+3. **A schedule's workflow makes a few bounded runs and ends.** It does not continue as new
+   and does not wait: the schedule is what repeats.
+
+The daily digest and the retention job get their schedules with M5b and M7.
 
 ## Alternatives considered
 

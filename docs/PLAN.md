@@ -180,11 +180,13 @@ worker cannot decide one). **M4b** is the owner's way in: gateway authentication
 the approvals API and CLI, the run timeline and the pause endpoints. M4a is described in
 [ORCHESTRATION.md](ORCHESTRATION.md), M4b in [GATEWAY.md](GATEWAY.md).
 
-M5a is delivered in three PRs. **M5a-1** is what a mailbox needs before any mail is read:
+M5a is delivered in four PRs. **M5a-1** is what a mailbox needs before any mail is read:
 the mailboxes of each space, secret encryption (ADR 0005), and authorising a Google mailbox
 (ADR 0007), with the G9 report in [GOOGLE_OAUTH.md](GOOGLE_OAUTH.md). It is described in
-[MAILBOXES.md](MAILBOXES.md). **M5a-2** is `MailProvider`, the Gmail and iCloud adapters and
-the sync. **M5a-3** is the per-space mail MCP servers, the tool registry and shadow mode.
+[MAILBOXES.md](MAILBOXES.md). **M5a-2** is `MailProvider`, the Gmail adapter, the sync with
+its schedules, and what the owner is told about each mailbox, described in
+[MAIL_SYNC.md](MAIL_SYNC.md). **M5a-3** is the iCloud IMAP adapter on the same interface
+(ADR 0006). **M5a-4** is the per-space mail MCP servers, the tool registry and shadow mode.
 
 ### Follow-ups recorded while implementing
 
@@ -217,8 +219,14 @@ in the milestone named.
 | M7 | Cap the size of a request body at Caddy, in front of the gateway. The gateway reads a body before it knows who is calling ([GATEWAY.md](GATEWAY.md#limits)). | M4b |
 | M7 | RUNBOOK: how to pause, what a pause does not stop, and stopping a worker container to cut a call in flight ([GATEWAY.md](GATEWAY.md#pausing-the-kill-switch)). | M4b |
 | M7 | From the first deploy on, a change to the workflow's code needs a version marker (`workflow.patched`) so that runs under way replay. Until then no run exists anywhere and the workflow is changed freely, as M4b did. | M4b |
-| M5a-2 | When Google refuses a stored token, set `mailbox_credentials.refused_at`, stop syncing that mailbox and say so. Never retry a refused token in a loop ([GOOGLE_OAUTH.md](GOOGLE_OAUTH.md#recommendation)). | M5a-1 |
-| M5a-2 | Show the owner which mailboxes are authorised and which need authorising again. The gateway has no grant on `mailbox_credentials` today. | M5a-1 |
+| M5a-2 (done) | When Google refuses a stored token, set `mailbox_credentials.refused_at`, stop syncing that mailbox and say so. Never retry a refused token in a loop ([MAIL_SYNC.md](MAIL_SYNC.md#when-google-refuses-the-stored-token)). | M5a-1 |
+| M5a-2 (done) | Show the owner which mailboxes are authorised and which need authorising again. Done with `GET /mailboxes` and `af mailboxes`: the gateway asks the space's worker and still has no grant on `mailbox_credentials`. | M5a-1 |
+| M5a-3 | Give iCloud mailboxes a sync schedule too: add the provider to `SYNCED_PROVIDERS` in `apps/worker/mail_sync.py` once its adapter exists. | M5a-2 |
+| M5a, after the first real sync | Compare what Gmail really answers with what the fake in `tests/fixtures/gmail_fake.py` answers, by shape only and without keeping any content, and correct the fake where they differ. The plan asked for recorded fixtures. The fake was written from Google's reference because no mailbox was authorised yet ([MAIL_SYNC.md](MAIL_SYNC.md#not-verified)). | M5a-2 |
+| M5b | The daily digest names any mailbox that needs authorising again, or whose last good sync is older than a day. Until then this is only in `af mailboxes`, the audit log and the worker's log. | M5a-2 |
+| M7 | Retention: remove `mail_messages` rows that have been gone for 30 days. A worker cannot delete them. | M5a-2 |
+| M7 | Go through the messages of the exceptions this code raises and check that none quotes content (a tool's output, a model's text, a piece of mail). Since M5a-2 a logged traceback shows no local variables and a database error no values, but a message is free text and no filter recognises content in it ([MAIL_SYNC.md](MAIL_SYNC.md#what-an-error-may-say)). Decide with the Sentry redaction of G11. | M5a-2 |
+| M7 | RUNBOOK: what each outcome in `af mailboxes` means and what to do about it ([MAIL_SYNC.md](MAIL_SYNC.md#how-a-run-ends)), and that a change to `mailboxes.yaml` is picked up when the worker restarts. | M5a-2 |
 | M7 | RUNBOOK: back up the two `AF_KEK_*` keys, rotate one (`rewrap_credentials`), and authorise a mailbox again after a refused token. | M5a-1 |
 | M7 | Retention: delete `mailbox_auth_flows` rows that are used or expired. A worker cannot delete them. | M5a-1 |
 | M7 | Let the retention job delete expired `memory_items`. They are already ignored by every search. | M3 |
@@ -252,7 +260,7 @@ All accepted 2026-11-23.
 | 2 | G4: iCloud classification in our DB; only `archive` moves to `AF/<category>`. | Accepted. |
 | 3 | G5: one `agents/email/` folder with `spaces: [personal, synaption]`, instances `email.personal`, `email.synaption`. | Accepted. |
 | 4 | G6: tracker as a deterministic workflow behind `tracker.*` MCP tools. | Accepted. |
-| 5 | G9: consumer Gmail OAuth app publishing status. | Start in Testing. Before M5a, report Google's current policy for a single-user External app with `gmail.modify` in production status and recommend the option that avoids weekly re-auth. Reported 2026-12-07 in [GOOGLE_OAUTH.md](GOOGLE_OAUTH.md): a Personal project for the consumer mailbox and an Internal one for Workspace. |
+| 5 | G9: consumer Gmail OAuth app publishing status. | Start in Testing. Before M5a, report Google's current policy for a single-user External app with `gmail.modify` in production status and recommend the option that avoids weekly re-auth. Reported 2026-12-07 in [GOOGLE_OAUTH.md](GOOGLE_OAUTH.md): a Personal project for the consumer mailbox and an Internal one for Workspace. Decided 2026-12-07: a Personal project for `personal_gmail`. The Synaption mailbox is not connected for now, so no Internal project is created yet. |
 | 6 | G10: gateway authentication and exposure. | Both: per-space bearer tokens behind Caddy TLS, and reachable only over Tailscale. Nothing public in this phase. OAuth flow in ADR 0007. Future public webhooks get their own ADR. |
 | 7 | G11: Langfuse Cloud or self-hosted. | Decide in M7 after M0's memory measurement; redaction on either way. |
 | 8 | G17: formula validation with `formulas`, LibreOffice as fallback. | Accepted. |

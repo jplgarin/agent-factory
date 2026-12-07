@@ -12,8 +12,10 @@ from temporalio.service import RPCError, RPCStatusCode
 from apps.gateway.runs import (
     MAILBOX_AUTH_BEGIN_TIMEOUT,
     MAILBOX_AUTH_COMPLETE_TIMEOUT,
+    MAILBOX_STATUS_TIMEOUT,
     TemporalRuns,
 )
+from apps.worker.mail_messages import STATUS_WORKFLOW, MailboxStates, MailboxStatusRequest
 from apps.worker.mailbox_messages import (
     BEGIN_WORKFLOW,
     COMPLETE_WORKFLOW,
@@ -197,3 +199,34 @@ async def test_a_worker_that_does_not_answer_is_not_hidden() -> None:
         await runs(client).begin_mailbox_auth(_begin())
     with pytest.raises(RPCError):
         await runs(client).complete_mailbox_auth(_complete())
+
+
+async def test_the_spaces_worker_is_asked_how_its_mailboxes_are_doing() -> None:
+    client = FakeClient()
+    client.answer = MailboxStates(configured=False)
+    request = MailboxStatusRequest(space=Space.PERSONAL)
+    assert await runs(client).mailbox_status(request) == client.answer
+    (asked,) = client.started
+    assert (asked["workflow"], asked["arg"], asked["result_type"]) == (
+        STATUS_WORKFLOW,
+        request,
+        MailboxStates,
+    )
+    assert asked["task_queue"] == Space.PERSONAL.task_queue
+    # A worker that is down must not leave the owner waiting.
+    assert asked["execution_timeout"] == MAILBOX_STATUS_TIMEOUT
+    assert MAILBOX_STATUS_TIMEOUT.total_seconds() <= 30
+    await runs(client).mailbox_status(request)
+    assert client.started[0]["id"] != client.started[1]["id"]
+
+
+async def test_the_mailboxes_of_the_other_space_are_never_asked_about() -> None:
+    client = FakeClient()
+    with pytest.raises(ValueError, match="in that space"):
+        await runs(client, Space.SYNAPTION).mailbox_status(
+            MailboxStatusRequest(space=Space.PERSONAL)
+        )
+    assert client.started == []
+    client.start_error = RPCError("away", RPCStatusCode.UNAVAILABLE, b"")
+    with pytest.raises(RPCError):
+        await runs(client).mailbox_status(MailboxStatusRequest(space=Space.PERSONAL))

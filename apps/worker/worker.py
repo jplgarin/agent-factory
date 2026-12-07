@@ -7,6 +7,8 @@ from temporalio.worker import Worker
 from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxRestrictions
 
 from apps.worker.activities import RunActivities, ping
+from apps.worker.mail_sync import MailSyncActivities
+from apps.worker.mail_workflows import MailboxStatusWorkflow, MailSyncWorkflow
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.mailbox_workflows import MailboxAuthBeginWorkflow, MailboxAuthCompleteWorkflow
 from apps.worker.workflows import AgentRunWorkflow
@@ -24,6 +26,7 @@ PASSTHROUGH_MODULES = (
     "apps.worker.catalog",
     "apps.worker.messages",
     "apps.worker.mailbox_messages",
+    "apps.worker.mail_messages",
 )
 # Workflows, activities and clients all read and write the same models.
 DATA_CONVERTER: DataConverter = pydantic_data_converter
@@ -35,17 +38,27 @@ def workflow_runner() -> SandboxedWorkflowRunner:
     )
 
 
-WORKFLOWS = (AgentRunWorkflow, MailboxAuthBeginWorkflow, MailboxAuthCompleteWorkflow)
+WORKFLOWS = (
+    AgentRunWorkflow,
+    MailboxAuthBeginWorkflow,
+    MailboxAuthCompleteWorkflow,
+    MailSyncWorkflow,
+    MailboxStatusWorkflow,
+)
 
 
 def build_worker(
-    client: Client, space: Space, activities: RunActivities, mailbox_auth: MailboxAuthActivities
+    client: Client,
+    space: Space,
+    activities: RunActivities,
+    mailbox_auth: MailboxAuthActivities,
+    mail_sync: MailSyncActivities,
 ) -> Worker:
     """A worker for one space. It polls that space's task queue and nothing else."""
     return Worker(
         client,
         task_queue=space.task_queue,
         workflows=list(WORKFLOWS),
-        activities=[*activities.all(), *mailbox_auth.all(), ping],
+        activities=[*activities.all(), *mailbox_auth.all(), *mail_sync.all(), ping],
         workflow_runner=workflow_runner(),
     )

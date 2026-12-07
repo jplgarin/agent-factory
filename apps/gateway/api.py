@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import Runs
+from apps.worker.mail_messages import MailboxState, MailboxStatusRequest
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from apps.worker.messages import ApprovalDecision, RunRequest
 from core.domain.approval import ApprovalStatus
@@ -112,6 +113,10 @@ class MailboxAuthCompleteIn(_Body):
 class MailboxAuthCompleteOut(_Body):
     mailbox_id: str
     outcome: AuthOutcome
+
+
+class MailboxesOut(_Body):
+    mailboxes: tuple[MailboxState, ...]
 
 
 def _not_found(what: str) -> HTTPException:
@@ -349,3 +354,22 @@ async def complete_mailbox_auth(
     if result.mailbox_id is None:
         raise _worker_silent(gateway.space, "complete")
     return MailboxAuthCompleteOut(mailbox_id=result.mailbox_id, outcome=result.outcome)
+
+
+@router.get("/mailboxes")
+async def mailboxes(gateway: Caller) -> MailboxesOut:
+    """How each mailbox of the token's space is doing: whether it is authorised, when it
+    was last synced and how that went. The gateway knows none of this itself. It asks the
+    space's worker, and the answer holds no address and nothing out of a message."""
+    try:
+        states = await gateway.runs.mailbox_status(MailboxStatusRequest(space=gateway.space))
+    except Exception:
+        log.exception("mailbox_status_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+    if not states.configured:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, {"outcome": AuthOutcome.NOT_CONFIGURED.value}
+        )
+    return MailboxesOut(mailboxes=states.mailboxes)

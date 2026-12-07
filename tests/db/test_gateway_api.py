@@ -19,6 +19,7 @@ from pydantic import SecretStr
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
+from apps.worker.mail_messages import MailboxState, MailboxStates, MailboxStatusRequest
 from apps.worker.mailbox_messages import (
     AuthOutcome,
     BeginMailboxAuth,
@@ -27,7 +28,9 @@ from apps.worker.mailbox_messages import (
     MailboxAuthResult,
 )
 from apps.worker.messages import ApprovalDecision, RunRequest
+from core.domain.mail import MailProviderKind
 from core.domain.space import Space
+from core.mail.models import SyncPhase
 from db.engine import create_engine
 from db.pauses import is_paused
 from tests.db import seeds
@@ -60,6 +63,9 @@ class FakeRuns:
         self.completed = MailboxAuthResult(
             outcome=AuthOutcome.AUTHORISED, mailbox_id="personal_gmail"
         )
+        # What the space's worker answers when asked how its mailboxes are doing.
+        self.status_asked: list[MailboxStatusRequest] = []
+        self.states = MailboxStates()
 
     async def start(self, request: RunRequest) -> None:
         if self.fail:
@@ -83,6 +89,22 @@ class FakeRuns:
             raise ConnectionError("temporal is away")
         self.auth_completed.append(request)
         return self.completed
+
+    async def mailbox_status(self, request: MailboxStatusRequest) -> MailboxStates:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.status_asked.append(request)
+        return self.states
+
+    @property
+    def asked_nothing(self) -> bool:
+        return not (
+            self.started
+            or self.decided
+            or self.auth_begun
+            or self.auth_completed
+            or self.status_asked
+        )
 
 
 @dataclass
@@ -176,6 +198,7 @@ ROUTES = [
     ("GET", "/pauses"),
     ("POST", "/oauth/google/start"),
     ("POST", "/oauth/google/complete"),
+    ("GET", "/mailboxes"),
 ]
 OPEN_ROUTES = {("GET", "/healthz"), ("GET", "/readyz")}
 PATH_VALUES = {
@@ -222,7 +245,7 @@ async def test_every_route_needs_the_token_of_a_space(
         assert response.status_code == 401
         assert response.headers["www-authenticate"] == "Bearer"
         assert response.json() == {"detail": "a bearer token of a space is required"}
-    assert all(not runs.started and not runs.decided for runs in api.runs.values())
+    assert all(runs.asked_nothing for runs in api.runs.values())
     for space in Space:
         assert (await api.get("/pauses", space)).json()["agents"] == []
         assert (await api.get("/pauses", space)).json()["space_paused"] is False
@@ -800,3 +823,76 @@ async def test_a_worker_that_does_not_answer_is_reported_and_nothing_is_claimed(
     api.runs[OWN].begun = MailboxAuthBegun()
     api.runs[OWN].completed = MailboxAuthResult(outcome=AuthOutcome.AUTHORISED, mailbox_id=None)
     assert (await api.post(path, body)).status_code == 503
+
+
+# How the mailboxes are doing
+
+SYNCED_AT = datetime(2026, 12, 7, 12, 5, tzinfo=UTC)
+STATES = MailboxStates(
+    mailboxes=(
+        MailboxState(
+            mailbox_id="personal_gmail",
+            provider=MailProviderKind.GMAIL,
+            authorised=True,
+            needs_authorisation=False,
+            phase=SyncPhase.INCREMENTAL,
+            last_run_at=SYNCED_AT,
+            last_ok_at=SYNCED_AT,
+            last_outcome="ok",
+            messages=412,
+        ),
+        MailboxState(
+            mailbox_id="personal_icloud",
+            provider=MailProviderKind.ICLOUD,
+            authorised=False,
+            needs_authorisation=False,
+        ),
+    )
+)
+
+
+async def test_the_mailboxes_of_the_tokens_space_are_reported_by_its_worker(api: Api) -> None:
+    api.runs[OWN].states = STATES
+    response = await api.get("/mailboxes")
+    assert response.status_code == 200
+    gmail, icloud = response.json()["mailboxes"]
+    assert gmail == {
+        "mailbox_id": "personal_gmail",
+        "provider": "gmail",
+        "authorised": True,
+        "needs_authorisation": False,
+        "phase": "incremental",
+        "last_run_at": "2026-12-07T12:05:00Z",
+        "last_ok_at": "2026-12-07T12:05:00Z",
+        "last_outcome": "ok",
+        "last_detail": None,
+        "messages": 412,
+    }
+    assert (icloud["mailbox_id"], icloud["authorised"], icloud["last_run_at"]) == (
+        "personal_icloud",
+        False,
+        None,
+    )
+    assert api.runs[OWN].status_asked == [MailboxStatusRequest(space=OWN)]
+    assert api.runs[OTHER].status_asked == []
+    # The other space's token asks the other space's worker, and gets what that one says.
+    other = await api.get("/mailboxes", OTHER)
+    assert other.json() == {"mailboxes": []}
+    assert api.runs[OTHER].status_asked == [MailboxStatusRequest(space=OTHER)]
+    assert len(api.runs[OWN].status_asked) == 1
+
+
+async def test_a_worker_that_cannot_read_its_mailboxes_is_not_reported_as_having_none(
+    api: Api,
+) -> None:
+    api.runs[OWN].states = MailboxStates(configured=False)
+    response = await api.get("/mailboxes")
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"outcome": "not_configured"}}
+
+
+async def test_no_answer_about_the_mailboxes_is_reported_as_that(api: Api) -> None:
+    api.runs[OWN].fail = True
+    response = await api.get("/mailboxes")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "the space's worker did not answer"}

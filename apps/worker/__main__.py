@@ -7,6 +7,7 @@ from temporalio.client import Client
 
 from apps.shared.checks import database_check, temporal_check
 from apps.shared.logging import configure_logging
+from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker import catalog as worker_catalog
 from apps.worker.assembly import (
@@ -14,9 +15,11 @@ from apps.worker.assembly import (
     build_activities,
     build_catalog,
     build_engine,
+    build_mail_sync,
     build_mailbox_auth,
 )
 from apps.worker.health_server import HealthServer
+from apps.worker.schedules import set_up_sync_schedules
 from apps.worker.worker import DATA_CONVERTER, build_worker
 
 log = structlog.get_logger(__name__)
@@ -34,7 +37,11 @@ async def run(settings: WorkerSettings) -> None:
     )
     google_http = httpx.AsyncClient(timeout=GOOGLE_TIMEOUT_S)
     mailbox_auth = build_mailbox_auth(settings, engine, google_http)
-    worker = build_worker(client, space, build_activities(settings, catalog, engine), mailbox_auth)
+    mail_sync = build_mail_sync(settings, engine, google_http)
+    worker = build_worker(
+        client, space, build_activities(settings, catalog, engine), mailbox_auth, mail_sync
+    )
+    await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))
 
     async def worker_running() -> None:
         if not worker.is_running:

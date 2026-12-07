@@ -16,6 +16,7 @@ from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.mail_sync import GoogleAccess, MailSyncActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
@@ -121,23 +122,46 @@ def build_keys(settings: WorkerSettings) -> KeyRing | None:
     return KeyRing.parse(settings.space, settings.kek.get_secret_value())
 
 
+def build_google(settings: WorkerSettings, http: httpx.AsyncClient) -> GoogleOAuth | None:
+    """This space's Google client, or none if the worker was given no client ID and secret."""
+    if settings.google_client_id is None or settings.google_client_secret is None:
+        return None
+    return GoogleOAuth(
+        settings.google_client_id, settings.google_client_secret.get_secret_value(), http
+    )
+
+
 def build_mailbox_auth(
     settings: WorkerSettings, engine: AsyncEngine, http: httpx.AsyncClient
 ) -> MailboxAuthActivities:
     """What authorises this space's Google mailboxes. Without a key or a Google client the
     worker still starts, and an authorisation is refused as `not_configured`."""
-    google = None
-    if settings.google_client_id is not None and settings.google_client_secret is not None:
-        google = GoogleOAuth(
-            settings.google_client_id, settings.google_client_secret.get_secret_value(), http
-        )
     config_dir, space = settings.config_dir, settings.space
     return MailboxAuthActivities(
         space=space,
         engine=engine,
         mailboxes=lambda: load_mailboxes(config_dir, space),
         keys=build_keys(settings),
-        google=google,
+        google=build_google(settings, http),
+    )
+
+
+def build_mail_sync(
+    settings: WorkerSettings, engine: AsyncEngine, http: httpx.AsyncClient
+) -> MailSyncActivities:
+    """What keeps the copies of this space's mailboxes up to date. Without a key or a
+    Google client the worker still starts, and every sync ends as `not_configured`."""
+    config_dir, space = settings.config_dir, settings.space
+    keys, google = build_keys(settings), build_google(settings, http)
+    access = None
+    if keys is not None and google is not None:
+        access = GoogleAccess(space=space, engine=engine, keys=keys, google=google)
+    return MailSyncActivities(
+        space=space,
+        engine=engine,
+        mailboxes=lambda: load_mailboxes(config_dir, space),
+        access=access,
+        http=http,
     )
 
 

@@ -280,3 +280,105 @@ def test_an_answer_that_is_not_json_is_an_error() -> None:
         ["--space", "personal", "pauses"], client=client, out=lambda _: None, err=err.append
     )
     assert (code, err) == (1, ["502: Bad Gateway"])
+
+
+# Mailboxes
+
+
+def _mailbox(**changes: object) -> dict[str, object]:
+    synced: dict[str, object] = {
+        "mailbox_id": "personal_gmail",
+        "provider": "gmail",
+        "authorised": True,
+        "needs_authorisation": False,
+        "phase": "incremental",
+        "last_run_at": "2026-12-07T12:05:00Z",
+        "last_ok_at": "2026-12-07T12:05:00Z",
+        "last_outcome": "ok",
+        "last_detail": None,
+        "messages": 412,
+    }
+    return synced | changes
+
+
+NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outcome": None}
+
+
+@pytest.mark.parametrize(
+    ("mailbox", "line"),
+    [
+        (
+            _mailbox(),
+            "personal_gmail  gmail  authorised  412 messages  last run 2026-12-07T12:05:00Z: ok",
+        ),
+        (
+            _mailbox(phase="full", last_outcome="more", messages=100),
+            "personal_gmail  gmail  authorised  100 messages  full sync under way"
+            "  last run 2026-12-07T12:05:00Z: more",
+        ),
+        (
+            _mailbox(
+                last_run_at="2026-12-07T12:10:00Z",
+                last_outcome="unavailable",
+                last_detail="accessNotConfigured",
+            ),
+            "personal_gmail  gmail  authorised  412 messages"
+            "  last run 2026-12-07T12:10:00Z: unavailable (accessNotConfigured)"
+            "  last good run 2026-12-07T12:05:00Z",
+        ),
+        (
+            _mailbox(phase="full", last_ok_at=None, last_outcome="rate_limited", messages=0),
+            "personal_gmail  gmail  authorised  0 messages  full sync under way"
+            "  last run 2026-12-07T12:05:00Z: rate_limited  last good run never",
+        ),
+        (
+            _mailbox(
+                needs_authorisation=True,
+                last_run_at="2026-12-07T12:10:00Z",
+                last_outcome="credential_refused",
+            ),
+            "personal_gmail  gmail  NEEDS AUTHORISING AGAIN (af mailbox auth personal_gmail)"
+            "  412 messages  last run 2026-12-07T12:10:00Z: credential_refused"
+            "  last good run 2026-12-07T12:05:00Z",
+        ),
+        (_mailbox(messages=0, **NEVER_RUN), "personal_gmail  gmail  authorised  not synced yet"),
+        (
+            # The schedule has run for it and found it not authorised: that is all there
+            # is to say.
+            _mailbox(authorised=False, last_ok_at=None, last_outcome="not_authorised", messages=0),
+            "personal_gmail  gmail  not authorised",
+        ),
+        (
+            _mailbox(
+                mailbox_id="personal_icloud",
+                provider="icloud",
+                authorised=False,
+                messages=0,
+                **NEVER_RUN,
+            ),
+            "personal_icloud  icloud  not authorised",
+        ),
+    ],
+)
+def test_each_mailbox_is_one_line_that_says_how_it_is_doing(
+    mailbox: dict[str, object], line: str
+) -> None:
+    gateway = Gateway({"GET /mailboxes": (200, {"mailboxes": [mailbox]})})
+    code, out, _ = run(gateway, "mailboxes")
+    assert (code, out) == (0, [line])
+    (request,) = gateway.requests
+    assert (request.method, request.url.path, request.content) == ("GET", "/mailboxes", b"")
+
+
+def test_mailboxes_are_listed_in_the_order_of_the_configuration_or_said_to_be_none() -> None:
+    both = {"mailboxes": [_mailbox(), _mailbox(mailbox_id="second_gmail")]}
+    _, out, _ = run(Gateway({"GET /mailboxes": (200, both)}), "mailboxes")
+    assert [line.split()[0] for line in out] == ["personal_gmail", "second_gmail"]
+    _, out, _ = run(Gateway({"GET /mailboxes": (200, {"mailboxes": []})}), "mailboxes")
+    assert out == ["this space has no mailboxes"]
+
+
+def test_a_worker_that_does_not_answer_about_the_mailboxes_is_an_error() -> None:
+    answer = {"detail": {"outcome": "not_configured"}}
+    code, out, err = run(Gateway({"GET /mailboxes": (503, answer)}), "mailboxes")
+    assert (code, out, err) == (1, [], ['503: {"outcome": "not_configured"}'])

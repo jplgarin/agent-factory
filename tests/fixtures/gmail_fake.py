@@ -1,0 +1,249 @@
+"""A Gmail mailbox behind the four API methods the sync uses, for tests. No test calls the
+real API. The JSON has the shape of Google's reference: `users.getProfile`,
+`users.messages.list` and `get`, and `users.history.list`."""
+
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+
+from integrations.mail.gmail import API
+
+NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+TOKEN = "ya29.synthetic-gmail-access-token"
+ADDRESS = "alex.example@example.com"
+
+
+def _error(status: int, reason: str, message: str) -> httpx.Response:
+    body = {
+        "error": {
+            "code": status,
+            "message": message,
+            "errors": [{"message": message, "domain": "global", "reason": reason}],
+        }
+    }
+    return httpx.Response(status, json=body)
+
+
+@dataclass
+class FakeGmail:
+    valid_tokens: set[str] = field(default_factory=lambda: {TOKEN})
+    messages: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    history: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    history_id: int = 5000
+    # A startHistoryId below this is too old: 404.
+    oldest_history: int = 0
+    # Requests answered so far, as (method of the API, parameters).
+    calls: list[tuple[str, dict[str, list[str]]]] = field(
+        default_factory=list[tuple[str, dict[str, list[str]]]]
+    )
+    # Answers to give instead of the real ones, by API method, used up in order.
+    failures: dict[str, list[httpx.Response | Exception]] = field(
+        default_factory=dict[str, list[httpx.Response | Exception]]
+    )
+    # Answers to give to one particular call: (API method, which call of it, from 1).
+    planned: dict[tuple[str, int], httpx.Response | Exception] = field(
+        default_factory=dict[tuple[str, int], httpx.Response | Exception]
+    )
+
+    # What happens in the mailbox
+
+    def _next(self) -> str:
+        self.history_id += 7
+        return str(self.history_id)
+
+    def _brief(self, message_id: str) -> dict[str, Any]:
+        message = self.messages[message_id]
+        return {"id": message_id, "threadId": message["threadId"], "labelIds": message["labelIds"]}
+
+    def deliver(
+        self,
+        message_id: str,
+        *,
+        labels: tuple[str, ...] = ("INBOX", "UNREAD", "CATEGORY_PERSONAL"),
+        days_old: float = 1,
+        sender: str = "Sam Sender <sam@example.com>",
+        to: str = ADDRESS,
+        cc: str | None = None,
+        subject: str = "Lunch on Friday?",
+        snippet: str = "Are you free on Friday? I&#39;d like to try the new place.",
+        extra_headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        headers = [("From", sender), ("To", to), ("Subject", subject)]
+        headers += [("Message-ID", f"<{message_id}@mail.example>"), ("Date", "ignored")]
+        if cc is not None:
+            headers.append(("Cc", cc))
+        self.messages[message_id] = {
+            "id": message_id,
+            "threadId": f"thread{message_id}",
+            "labelIds": list(labels),
+            "snippet": snippet,
+            "historyId": "0",
+            "internalDate": str(int((NOW - timedelta(days=days_old)).timestamp() * 1000)),
+            "sizeEstimate": 4096,
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [{"name": n, "value": v} for n, v in [*headers, *extra_headers]],
+            },
+        }
+        self.messages[message_id]["historyId"] = self._next()
+        self.history.append(
+            {"id": str(self.history_id), "messagesAdded": [{"message": self._brief(message_id)}]}
+        )
+
+    def relabel(
+        self, message_id: str, *, add: tuple[str, ...] = (), remove: tuple[str, ...] = ()
+    ) -> None:
+        labels: list[str] = self.messages[message_id]["labelIds"]
+        for label in remove:
+            labels.remove(label)
+        labels.extend(add)
+        record: dict[str, Any] = {"id": self._next()}
+        if add:
+            record["labelsAdded"] = [{"message": self._brief(message_id), "labelIds": list(add)}]
+        if remove:
+            record["labelsRemoved"] = [
+                {"message": self._brief(message_id), "labelIds": list(remove)}
+            ]
+        self.history.append(record)
+
+    def delete(self, message_id: str) -> None:
+        brief = self._brief(message_id)
+        del self.messages[message_id]
+        self.history.append({"id": self._next(), "messagesDeleted": [{"message": brief}]})
+
+    def expire_history(self) -> None:
+        self.oldest_history = self.history_id + 1
+        self.history_id += 100
+
+    def fail(self, method: str, *answers: httpx.Response | Exception) -> None:
+        """Answer the next calls of `method` with these instead."""
+        self.failures.setdefault(method, []).extend(answers)
+
+    def fail_call(self, method: str, nth: int, answer: httpx.Response | Exception) -> None:
+        """Answer the `nth` call of `method`, counted from 1 over the fake's life, with
+        this instead."""
+        self.planned[(method, nth)] = answer
+
+    def count(self, method: str) -> int:
+        return sum(1 for called, _ in self.calls if called == method)
+
+    def client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(self.answer), timeout=5)
+
+    # The API
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        url = str(request.url.copy_with(query=None))
+        assert url.startswith(API), url
+        path = url.removeprefix(API)
+        params = {key: request.url.params.get_list(key) for key in request.url.params}
+        method = (
+            "getProfile"
+            if path == "/profile"
+            else "history.list"
+            if path == "/history"
+            else "messages.list"
+            if path == "/messages"
+            else "messages.get"
+        )
+        self.calls.append((method, params))
+        failure = self.planned.pop((method, self.count(method)), None)
+        if failure is None and self.failures.get(method):
+            failure = self.failures[method].pop(0)
+        if isinstance(failure, Exception):
+            raise failure
+        if failure is not None:
+            return failure
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if token not in self.valid_tokens:
+            return _error(401, "authError", "Invalid Credentials")
+        if method == "getProfile":
+            return httpx.Response(
+                200,
+                json={
+                    "emailAddress": ADDRESS,
+                    "messagesTotal": len(self.messages),
+                    "threadsTotal": len(self.messages),
+                    "historyId": str(self.history_id),
+                },
+            )
+        if method == "messages.list":
+            return self._list(params)
+        if method == "history.list":
+            return self._history(params)
+        return self._get(path.removeprefix("/messages/"), params)
+
+    def _list(self, params: dict[str, list[str]]) -> httpx.Response:
+        query = params["q"][0]
+        after = re.search(r"after:(\d+)", query)
+        assert after is not None, query
+        assert "(in:inbox OR in:sent)" in query, query
+        found = sorted(
+            (
+                m
+                for m in self.messages.values()
+                if {"INBOX", "SENT"} & set(m["labelIds"])
+                and int(m["internalDate"]) / 1000 > int(after[1])
+            ),
+            key=lambda m: int(m["internalDate"]),
+            reverse=True,
+        )
+        size = int(params["maxResults"][0])
+        start = int(params.get("pageToken", ["0"])[0])
+        body: dict[str, Any] = {"resultSizeEstimate": len(found)}
+        page = found[start : start + size]
+        if page:
+            # The real API leaves `messages` out when there are none.
+            body["messages"] = [{"id": m["id"], "threadId": m["threadId"]} for m in page]
+        if start + size < len(found):
+            body["nextPageToken"] = str(start + size)
+        return httpx.Response(200, json=body)
+
+    def _get(self, message_id: str, params: dict[str, list[str]]) -> httpx.Response:
+        message = self.messages.get(message_id)
+        if message is None:
+            return _error(404, "notFound", "Requested entity was not found.")
+        assert params["format"] == ["metadata"], params
+        wanted = {name.lower() for name in params.get("metadataHeaders", [])}
+        resource = dict(message)
+        resource["payload"] = {
+            "mimeType": message["payload"]["mimeType"],
+            "headers": [h for h in message["payload"]["headers"] if h["name"].lower() in wanted],
+        }
+        return httpx.Response(200, json=resource)
+
+    def _history(self, params: dict[str, list[str]]) -> httpx.Response:
+        start_id = int(params["startHistoryId"][0])
+        if start_id < self.oldest_history:
+            return _error(404, "notFound", "Requested entity was not found.")
+        assert set(params["historyTypes"]) == {
+            "messageAdded",
+            "messageDeleted",
+            "labelAdded",
+            "labelRemoved",
+        }
+        records = [record for record in self.history if int(record["id"]) > start_id]
+        size = int(params["maxResults"][0])
+        start = int(params.get("pageToken", ["0"])[0])
+        body: dict[str, Any] = {"historyId": str(self.history_id)}
+        page = records[start : start + size]
+        if page:
+            body["history"] = page
+        if start + size < len(records):
+            body["nextPageToken"] = str(start + size)
+        return httpx.Response(200, json=body)
+
+
+def rate_limited(reason: str = "userRateLimitExceeded") -> httpx.Response:
+    return _error(403, reason, "User Rate Limit Exceeded")
+
+
+def too_many_requests() -> httpx.Response:
+    return _error(429, "rateLimitExceeded", "Too many requests: User-rate limit exceeded")
+
+
+def not_enabled() -> httpx.Response:
+    return _error(403, "accessNotConfigured", "Gmail API has not been used in project 1 before")

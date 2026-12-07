@@ -12,10 +12,11 @@ lives in a separate private repository loaded through `AF_CONFIG_DIR`.
 context builder) and M4 (durable runs as Temporal workflows, delegation between agents,
 approvals, and the gateway: tasks, approvals, run timeline and pausing over an API and the `af`
 command). A task now goes in through the gateway, runs in its space's worker with every step
-recorded, and can be read back. M5a has begun: each space's mailboxes, encryption of stored
-secrets and the authorisation of a Google mailbox are built, and no mail is read yet. The only
-agents so far are the two orchestrators, which have nobody to delegate to until the email agent
-arrives in M5b. See
+recorded, and can be read back. M5a is under way: each space's mailboxes, encryption of stored
+secrets, the authorisation of a Google mailbox, and a copy of each Gmail inbox and its sent
+mail kept up to date every five minutes ([docs/MAIL_SYNC.md](docs/MAIL_SYNC.md)). iCloud and
+the mail tools for agents are next. The only agents so far are the two orchestrators, which
+have nobody to delegate to until the email agent arrives in M5b. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
 
@@ -62,6 +63,7 @@ uv run af --space personal tasks submit orchestrator_personal "Say hello."
 uv run af --space personal tasks show <task id>
 uv run af --space personal approvals list
 uv run af --space personal pause      # the kill switch for the space
+uv run af --space personal mailboxes  # how each mailbox and its sync are doing
 ```
 
 Without a model key in `.env` the task ends at its first model call with `llm_not_configured`.

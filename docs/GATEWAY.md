@@ -54,6 +54,7 @@ know what an agent may touch.
 | `POST /pause`, `POST /resume` | Pause or resume every agent of the space. |
 | `GET /pauses` | What is paused now. |
 | `POST /oauth/google/start`, `POST /oauth/google/complete` | Authorise a Google mailbox of the space ([MAILBOXES.md](MAILBOXES.md#authorising-a-google-mailbox)). |
+| `GET /mailboxes` | How each mailbox of the space is doing ([MAIL_SYNC.md](MAIL_SYNC.md#what-the-owner-sees)). |
 | `GET /healthz`, `GET /readyz` | Open, for the container's health check. |
 
 A body with a field the route does not know is refused with `422`.
@@ -168,6 +169,7 @@ af --space personal pause          # every agent of the space
 af --space personal resume
 af --space personal pauses
 af --space personal mailbox auth personal_gmail
+af --space personal mailboxes
 ```
 
 Every command is one request, except `mailbox auth`: it opens Google's consent page in your
@@ -178,6 +180,15 @@ runs on.
 name without a space is completed with the space: `orchestrator_personal` means
 `orchestrator_personal.personal`. A refusal by the gateway is printed with its status code and
 the command exits with 1. A missing space or token exits with 2 before anything is sent.
+
+## Mailboxes
+
+`GET /mailboxes` answers with one entry per mailbox of the token's space: whether it is
+authorised, whether Google refuses its stored token, how many messages are kept, and when and
+how its last sync ended. The gateway has no grant on the mail tables and reads no
+configuration, so it asks the space's worker through a short workflow, as it does for an
+authorisation. If the worker does not answer within 20 seconds, the answer is `503`. If the
+worker cannot read its mailboxes file, the answer is `503` with the outcome `not_configured`.
 
 ## Limits
 
@@ -198,4 +209,4 @@ the command exits with 1. A missing space or token exits with 2 before anything 
 | Every route against the real database: missing, wrong and other-space tokens, tasks, approvals, timeline, pauses | `tests/db/test_gateway_api.py` |
 | The whole path on a Temporal server: task in, approval decided through the API, timeline out, pause | `tests/db/workflows/test_gateway_workflow.py` |
 | Pausing in running workflows | `tests/db/workflows/test_pause_workflow.py` |
-| The stack: a task through the real gateway and workers, and the installed `af` | `tests/integration/test_stack.py` |
+| The stack: a task through the real gateway and workers, the mailboxes of each space, and the installed `af` | `tests/integration/test_stack.py` |

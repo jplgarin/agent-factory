@@ -2,7 +2,8 @@
 
 How the system knows which mailboxes exist, how a secret is kept in the database, and how a
 Google mailbox is authorised (SPEC 1 and 5.3, ADR 0005, ADR 0007). This is the first part of
-M5a. Reading mail, syncing it and the mail tools come in the next parts.
+M5a. How a mailbox is then read and kept in sync is in [MAIL_SYNC.md](MAIL_SYNC.md). The mail
+tools come after that.
 
 | Part | Where |
 | --- | --- |
@@ -138,6 +139,14 @@ Things to know:
   the state of this authorisation, its code is sent nowhere.
 - Every beginning, refusal and success is in the audit log as `mailbox_auth`, with the
   mailbox ID and the outcome. No token, code or address is logged.
+
+## After the authorisation
+
+The mailbox's sync finds the stored token at its next start, within 5 minutes
+([MAIL_SYNC.md](MAIL_SYNC.md#schedules)). `af --space <space> mailboxes` shows which mailboxes
+are authorised and how each sync is doing. If Google later refuses the stored token, the
+mailbox is shown as needing authorisation, and nothing is tried until you run
+`af mailbox auth` again ([MAIL_SYNC.md](MAIL_SYNC.md#when-google-refuses-the-stored-token)).
 
 ## Not verified
 
