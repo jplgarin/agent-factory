@@ -6,6 +6,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import asyncpg
@@ -18,6 +19,13 @@ from pydantic import SecretStr
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
+from apps.worker.mailbox_messages import (
+    AuthOutcome,
+    BeginMailboxAuth,
+    CompleteMailboxAuth,
+    MailboxAuthBegun,
+    MailboxAuthResult,
+)
 from apps.worker.messages import ApprovalDecision, RunRequest
 from core.domain.space import Space
 from db.engine import create_engine
@@ -29,6 +37,8 @@ from tests.unit.runtime_fakes import SPEC, agents
 TOKENS = {Space.PERSONAL: "personal-" + "p" * 32, Space.SYNAPTION: "synaption-" + "s" * 32}
 OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
 BRIEF = {"objective": "Triage the newest message."}
+AUTH_STATE = "state-" + "s" * 40
+REDIRECT = "http://127.0.0.1:53682"
 
 
 class FakeRuns:
@@ -39,6 +49,17 @@ class FakeRuns:
         self.decided: list[tuple[uuid.UUID, ApprovalDecision]] = []
         self.fail = False
         self.listening = True
+        # What the space's worker answers to an authorisation of a mailbox.
+        self.auth_begun: list[BeginMailboxAuth] = []
+        self.auth_completed: list[CompleteMailboxAuth] = []
+        self.begun = MailboxAuthBegun(
+            state=AUTH_STATE,
+            authorization_url="https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+            expires_at=datetime(2026, 12, 7, 12, 10, tzinfo=UTC),
+        )
+        self.completed = MailboxAuthResult(
+            outcome=AuthOutcome.AUTHORISED, mailbox_id="personal_gmail"
+        )
 
     async def start(self, request: RunRequest) -> None:
         if self.fail:
@@ -50,6 +71,18 @@ class FakeRuns:
             raise ConnectionError("temporal is away")
         self.decided.append((task_id, decision))
         return self.listening
+
+    async def begin_mailbox_auth(self, request: BeginMailboxAuth) -> MailboxAuthBegun:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.auth_begun.append(request)
+        return self.begun
+
+    async def complete_mailbox_auth(self, request: CompleteMailboxAuth) -> MailboxAuthResult:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.auth_completed.append(request)
+        return self.completed
 
 
 @dataclass
@@ -141,6 +174,8 @@ ROUTES = [
     ("POST", "/pause"),
     ("POST", "/resume"),
     ("GET", "/pauses"),
+    ("POST", "/oauth/google/start"),
+    ("POST", "/oauth/google/complete"),
 ]
 OPEN_ROUTES = {("GET", "/healthz"), ("GET", "/readyz")}
 PATH_VALUES = {
@@ -626,3 +661,142 @@ async def test_a_worker_reads_pauses_and_cannot_write_them(api: Api) -> None:
                 await gateway.execute(sql)
     finally:
         await gateway.close()
+
+
+# Authorising a mailbox (ADR 0007)
+
+START = {"mailbox_id": "personal_gmail", "redirect_uri": REDIRECT}
+COMPLETE = {"state": AUTH_STATE, "code": "4/synthetic-code"}
+
+
+async def test_an_authorisation_is_begun_by_the_worker_of_the_tokens_space(api: Api) -> None:
+    response = await api.post("/oauth/google/start", START)
+    assert response.status_code == 200
+    assert response.json() == {
+        "state": AUTH_STATE,
+        "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+        "expires_at": "2026-12-07T12:10:00Z",
+    }
+    (asked,) = api.runs[OWN].auth_begun
+    assert asked == BeginMailboxAuth(
+        space=OWN, mailbox_id="personal_gmail", redirect_uri=REDIRECT, requested_by="owner"
+    )
+    assert api.runs[OTHER].auth_begun == []
+    # With the other space's token the same request goes to the other space's worker, which
+    # is the one that knows it has no such mailbox.
+    await api.post("/oauth/google/start", START, OTHER)
+    assert [r.space for r in api.runs[OTHER].auth_begun] == [OTHER]
+    assert len(api.runs[OWN].auth_begun) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"mailbox_id": "personal_gmail", "redirect_uri": "https://evil.example/callback"},
+        {"mailbox_id": "personal_gmail", "redirect_uri": "http://evil.example:53682"},
+        {"mailbox_id": "personal_gmail", "redirect_uri": "http://127.0.0.1:53682/next"},
+        {"mailbox_id": "personal_gmail", "redirect_uri": "http://localhost:53682"},
+        {"mailbox_id": "personal_gmail"},
+        {"mailbox_id": "Personal Gmail", "redirect_uri": REDIRECT},
+        {"mailbox_id": "personal_gmail", "redirect_uri": REDIRECT, "space": "synaption"},
+        {"mailbox_id": "personal_gmail", "redirect_uri": REDIRECT, "address": "a@example.com"},
+    ],
+)
+async def test_an_authorisation_that_would_not_come_back_to_the_owners_machine_is_refused(
+    api: Api, body: dict[str, Any]
+) -> None:
+    """The redirect decides where Google sends the code. Only this machine is accepted, and
+    the worker is not even asked."""
+    assert (await api.post("/oauth/google/start", body)).status_code == 422
+    assert api.runs[OWN].auth_begun == []
+
+
+@pytest.mark.parametrize(
+    ("refused", "status"),
+    [
+        (AuthOutcome.UNKNOWN_MAILBOX, 404),
+        (AuthOutcome.NOT_A_GOOGLE_MAILBOX, 409),
+        (AuthOutcome.NOT_CONFIGURED, 409),
+        (AuthOutcome.BAD_REDIRECT, 409),
+    ],
+)
+async def test_a_refusal_to_begin_is_passed_on_as_a_fixed_word(
+    api: Api, refused: AuthOutcome, status: int
+) -> None:
+    api.runs[OWN].begun = MailboxAuthBegun(refused=refused)
+    response = await api.post("/oauth/google/start", START)
+    assert response.status_code == status
+    assert response.json() == {"detail": {"outcome": refused.value, "mailbox_id": "personal_gmail"}}
+
+
+async def test_the_code_is_handed_to_the_worker_of_the_tokens_space(api: Api) -> None:
+    response = await api.post("/oauth/google/complete", COMPLETE)
+    assert response.status_code == 200
+    assert response.json() == {"mailbox_id": "personal_gmail", "outcome": "authorised"}
+    (asked,) = api.runs[OWN].auth_completed
+    assert asked == CompleteMailboxAuth(
+        space=OWN, state=AUTH_STATE, code="4/synthetic-code", requested_by="owner"
+    )
+    assert api.runs[OTHER].auth_completed == []
+    # With the other space's token it is that space's worker that is asked, about its own
+    # authorisations. A state of one space means nothing in the other.
+    await api.post("/oauth/google/complete", COMPLETE, OTHER)
+    assert [r.space for r in api.runs[OTHER].auth_completed] == [OTHER]
+    assert len(api.runs[OWN].auth_completed) == 1
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        (AuthOutcome.UNKNOWN_FLOW, 404),
+        (AuthOutcome.EXPIRED, 409),
+        (AuthOutcome.WRONG_ACCOUNT, 409),
+        (AuthOutcome.WRONG_SCOPES, 409),
+        (AuthOutcome.NO_REFRESH_TOKEN, 409),
+        (AuthOutcome.GOOGLE_REFUSED, 409),
+        (AuthOutcome.GOOGLE_UNREACHABLE, 502),
+        (AuthOutcome.NOT_CONFIGURED, 409),
+        (AuthOutcome.UNKNOWN_MAILBOX, 404),
+    ],
+)
+async def test_an_authorisation_that_did_not_go_through_is_never_answered_as_done(
+    api: Api, outcome: AuthOutcome, status: int
+) -> None:
+    api.runs[OWN].completed = MailboxAuthResult(outcome=outcome, mailbox_id="personal_gmail")
+    response = await api.post("/oauth/google/complete", COMPLETE)
+    assert response.status_code == status
+    assert response.json() == {"detail": {"outcome": outcome.value, "mailbox_id": "personal_gmail"}}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"state": AUTH_STATE},
+        {"code": "c"},
+        {"state": "short", "code": "c"},
+        {"state": AUTH_STATE, "code": ""},
+        {"state": AUTH_STATE, "code": "c" * 2049},
+        {"state": AUTH_STATE, "code": "c", "redirect_uri": REDIRECT},
+        {"state": AUTH_STATE, "code": "c", "mailbox_id": "personal_gmail"},
+    ],
+)
+async def test_a_malformed_completion_is_refused(api: Api, body: dict[str, Any]) -> None:
+    assert (await api.post("/oauth/google/complete", body)).status_code == 422
+    assert api.runs[OWN].auth_completed == []
+
+
+@pytest.mark.parametrize(
+    ("path", "body"), [("/oauth/google/start", START), ("/oauth/google/complete", COMPLETE)]
+)
+async def test_a_worker_that_does_not_answer_is_reported_and_nothing_is_claimed(
+    api: Api, path: str, body: dict[str, Any]
+) -> None:
+    api.runs[OWN].fail = True
+    response = await api.post(path, body)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "the space's worker did not answer; start again"}
+    # An answer from the worker that says neither yes nor no is treated the same way.
+    api.runs[OWN].fail = False
+    api.runs[OWN].begun = MailboxAuthBegun()
+    api.runs[OWN].completed = MailboxAuthResult(outcome=AuthOutcome.AUTHORISED, mailbox_id=None)
+    assert (await api.post(path, body)).status_code == 503

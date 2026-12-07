@@ -193,6 +193,9 @@ services:
       AF_DATABASE_URL: postgresql://af_personal:${AF_PERSONAL_DB_PASSWORD}@postgres:5432/agent_factory
       AF_CONFIG_DIR: /config
       AF_ANTHROPIC_API_KEY: ${AF_ANTHROPIC_API_KEY_PERSONAL:-}
+      AF_KEK: ${AF_KEK_PERSONAL:?run make env}
+      AF_GOOGLE_CLIENT_ID: ${AF_GOOGLE_CLIENT_ID_PERSONAL:-}
+      AF_GOOGLE_CLIENT_SECRET: ${AF_GOOGLE_CLIENT_SECRET_PERSONAL:-}
     # Only this space's folder of the private configuration (ADR 0002).
     volumes:
       - ${AF_CONFIG_DIR_HOST:-./config.example}/spaces/personal:/config/spaces/personal:ro
@@ -213,6 +216,9 @@ services:
       AF_DATABASE_URL: postgresql://af_synaption:${AF_SYNAPTION_DB_PASSWORD}@postgres:5432/agent_factory
       AF_CONFIG_DIR: /config
       AF_ANTHROPIC_API_KEY: ${AF_ANTHROPIC_API_KEY_SYNAPTION:-}
+      AF_KEK: ${AF_KEK_SYNAPTION:?run make env}
+      AF_GOOGLE_CLIENT_ID: ${AF_GOOGLE_CLIENT_ID_SYNAPTION:-}
+      AF_GOOGLE_CLIENT_SECRET: ${AF_GOOGLE_CLIENT_SECRET_SYNAPTION:-}
     volumes:
       - ${AF_CONFIG_DIR_HOST:-./config.example}/spaces/synaption:/config/spaces/synaption:ro
     healthcheck: *worker-health

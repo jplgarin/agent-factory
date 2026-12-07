@@ -2,7 +2,7 @@
 
 PostgreSQL 16 with pgvector. Schema changes are Alembic migrations in `db/migrations/`, applied by
 the one-shot `db-migrate` container (`make migrate` or `make up`). This page describes the schema
-after M4b; the design decisions are in ADR 0002 (roles, RLS), ADR 0004 (embeddings) and ADR 0005
+after the first part of M5a; the design decisions are in ADR 0002 (roles, RLS), ADR 0004 (embeddings) and ADR 0005
 (secrets, retention). How memory is written and searched is in [MEMORY.md](MEMORY.md), and how
 runs, approvals and the tool journal are used is in [ORCHESTRATION.md](ORCHESTRATION.md).
 
@@ -64,6 +64,8 @@ cannot point to a row in another space even when the writer could see both.
 | `approvals` | select, insert as pending | select | Nobody may update. See "Approvals" below. |
 | `tool_effects` | select, insert, update the answer once | nothing | The journal of tool calls. See below. |
 | `agent_pauses` | select | select, insert | Nobody may update or delete. See "Pauses" below. |
+| `mailbox_credentials` | select, insert, replace the secret | nothing | The encrypted credential of each mailbox. See [MAILBOXES.md](MAILBOXES.md#what-the-database-guarantees). |
+| `mailbox_auth_flows` | select, insert, mark as used | nothing | An authorisation under way. Used once, lives for minutes. |
 | `message_content` | select, insert | nothing | Email bodies. `content_hash` must equal `sha256(content)`. |
 | `memory_items` | select, insert | nothing | Facts and notes with a 384-dimension embedding. See below. |
 | `memory_episodes` | select, insert | nothing | One summary per run. The run must be in the same space. |

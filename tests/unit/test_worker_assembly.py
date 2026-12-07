@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import httpx
 import pytest
 import structlog
 from pydantic import SecretStr
@@ -14,13 +15,17 @@ from apps.worker.assembly import (
     build_activities,
     build_catalog,
     build_engine,
+    build_keys,
     build_llm,
+    build_mailbox_auth,
 )
+from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from core.domain.approval import Approval
 from core.domain.space import Space
 from core.llm.models import LLMRequest, Message
 from core.llm.provider import LLMError
 from core.memory.embedding import FakeEmbeddingProvider
+from integrations.crypto.envelope import SecretError, new_key_entry
 from integrations.embeddings.models import DEFAULT_MODEL
 from integrations.llm.anthropic.provider import AnthropicProvider
 from tests.unit.runtime_fakes import RUN_ID, T0, TASK_ID
@@ -108,3 +113,71 @@ async def test_the_default_channel_announces_in_the_log() -> None:
             "log_level": "info",
         }
     ]
+
+
+def test_a_workers_key_ring_is_its_own_spaces() -> None:
+    assert build_keys(_settings()) is None
+    keys = build_keys(_settings(Space.SYNAPTION, kek=SecretStr(new_key_entry())))
+    assert keys is not None
+    assert (keys.space, keys.current_version) == (Space.SYNAPTION, 1)
+    # A key that cannot be used stops the worker at start, not at the first authorisation.
+    with pytest.raises(SecretError):
+        build_keys(_settings(kek=SecretStr("1:too-short")))
+
+
+def _begin(mailbox_id: str, space: Space = Space.PERSONAL) -> BeginMailboxAuth:
+    return BeginMailboxAuth(
+        space=space,
+        mailbox_id=mailbox_id,
+        redirect_uri="http://127.0.0.1:53682",
+        requested_by="owner",
+    )
+
+
+@pytest.mark.parametrize(
+    ("more", "mailbox_id", "refused"),
+    [
+        # Nothing configured: the worker runs, and says why it cannot authorise.
+        ({}, "personal_gmail", AuthOutcome.NOT_CONFIGURED),
+        ({"kek": SecretStr(new_key_entry())}, "personal_gmail", AuthOutcome.NOT_CONFIGURED),
+        (
+            {"google_client_id": "id", "google_client_secret": SecretStr("s" * 20)},
+            "personal_gmail",
+            AuthOutcome.NOT_CONFIGURED,
+        ),
+        ({"google_client_id": "id"}, "personal_gmail", AuthOutcome.NOT_CONFIGURED),
+        # Which mailboxes exist comes from the worker's own folder of the configuration.
+        ({}, "personal_icloud", AuthOutcome.NOT_A_GOOGLE_MAILBOX),
+        ({}, "synaption_workspace", AuthOutcome.UNKNOWN_MAILBOX),
+        ({}, "nobody", AuthOutcome.UNKNOWN_MAILBOX),
+    ],
+)
+async def test_a_worker_refuses_an_authorisation_it_cannot_carry_out(
+    more: dict[str, object], mailbox_id: str, refused: AuthOutcome
+) -> None:
+    settings = _settings(Space.PERSONAL, **more)
+    engine = build_engine(settings)
+    async with httpx.AsyncClient() as http:
+        try:
+            auth = build_mailbox_auth(settings, engine, http)
+            # Refused before the database or Google is asked anything: neither is there.
+            begun = await auth.begin(_begin(mailbox_id))
+            assert (begun.refused, begun.state, begun.authorization_url) == (refused, None, None)
+        finally:
+            await engine.dispose()
+
+
+async def test_a_worker_without_a_key_completes_no_authorisation() -> None:
+    settings = _settings()
+    engine = build_engine(settings)
+    async with httpx.AsyncClient() as http:
+        try:
+            auth = build_mailbox_auth(settings, engine, http)
+            result = await auth.complete(
+                CompleteMailboxAuth(
+                    space=Space.PERSONAL, state="s" * 43, code="code", requested_by="owner"
+                )
+            )
+            assert result.outcome is AuthOutcome.NOT_CONFIGURED
+        finally:
+            await engine.dispose()

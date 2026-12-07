@@ -8,12 +8,15 @@ import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, load_output_models
+from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.mailbox_auth import MailboxAuthActivities
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
 from core.llm.models import LLMRequest, LLMResponse
@@ -22,8 +25,10 @@ from core.memory.embedding import EmbeddingProvider
 from core.orchestration.registry import AgentRegistry
 from core.tools.registry import ToolRegistry
 from db.engine import create_engine
+from integrations.crypto.envelope import KeyRing
 from integrations.embeddings.fastembed_provider import FastembedProvider
 from integrations.embeddings.models import DEFAULT_MODEL, EmbeddingModel
+from integrations.google.oauth import GoogleOAuth
 from integrations.llm.anthropic.pricing import PRICES
 from integrations.llm.anthropic.provider import AnthropicProvider
 from integrations.mcp_client.client import McpToolExecutor
@@ -102,6 +107,37 @@ def build_engine(settings: WorkerSettings) -> AsyncEngine:
         pool_size=DB_POOL_SIZE,
         max_overflow=DB_POOL_SIZE,
         pool_pre_ping=True,
+    )
+
+
+# One request to Google, well under what the workflow allows the whole authorisation.
+GOOGLE_TIMEOUT_S = 10.0
+
+
+def build_keys(settings: WorkerSettings) -> KeyRing | None:
+    """This space's key ring, or none if the worker was given no key."""
+    if settings.kek is None:
+        return None
+    return KeyRing.parse(settings.space, settings.kek.get_secret_value())
+
+
+def build_mailbox_auth(
+    settings: WorkerSettings, engine: AsyncEngine, http: httpx.AsyncClient
+) -> MailboxAuthActivities:
+    """What authorises this space's Google mailboxes. Without a key or a Google client the
+    worker still starts, and an authorisation is refused as `not_configured`."""
+    google = None
+    if settings.google_client_id is not None and settings.google_client_secret is not None:
+        google = GoogleOAuth(
+            settings.google_client_id, settings.google_client_secret.get_secret_value(), http
+        )
+    config_dir, space = settings.config_dir, settings.space
+    return MailboxAuthActivities(
+        space=space,
+        engine=engine,
+        mailboxes=lambda: load_mailboxes(config_dir, space),
+        keys=build_keys(settings),
+        google=google,
     )
 
 

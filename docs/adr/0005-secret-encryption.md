@@ -16,6 +16,23 @@ SPEC 2.9 forbids secrets in plain text in code, logs, prompts or the database. S
 6. **iCloud app-specific password** is never stored in the database; it is read from the secret manager by the personal mail MCP server only. Revocation and rotation steps (appleid.apple.com) go into the runbook.
 7. **Logging**: structlog processors drop known secret fields and redact values matching token patterns; a test asserts that a log line containing a fake token is redacted.
 
+## Amendments from M5a
+
+M5a implemented this in `integrations/crypto/envelope.py` ([MAILBOXES.md](../MAILBOXES.md)).
+
+1. **The key version binds the wrapped key, not the secret.** Decision 4 lists
+   `space | table | record_id | key_version` as the associated data. The secret's ciphertext
+   is bound to space, table and record. The wrapped data key is bound to those and the key
+   version. If the version were part of the secret's associated data, rotation would have to
+   encrypt every secret again, which decision 5 rules out.
+2. **How a worker gets its key.** `AF_KEK`, as `<version>:<base64 key>` entries separated by
+   commas. The highest version encrypts. `make env` writes `AF_KEK_PERSONAL` and
+   `AF_KEK_SYNAPTION`, and Compose passes each to its own worker only.
+3. **The PKCE verifier of an authorisation under way is stored the same way**, in
+   `mailbox_auth_flows`, for the minutes it is needed.
+4. **Re-wrapping exists as a function** (`rewrap_credentials`). The job that runs it and the
+   written procedure are M7.
+
 ## Alternatives considered
 
 - *pgcrypto in the database*: the key would pass through SQL and could appear in logs or `pg_stat_statements`. Rejected.

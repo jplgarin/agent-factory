@@ -102,3 +102,38 @@ def test_space_maps_to_its_own_database_role() -> None:
         "af_gateway_personal",
         "af_gateway_synaption",
     ]
+
+
+def test_a_worker_starts_without_a_key_for_secrets_or_a_google_client(
+    base_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compose passes an unset value on as an empty variable. Either way the worker starts,
+    and an authorisation is then refused as not configured."""
+    monkeypatch.setenv("AF_SPACE", "personal")
+    settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
+    assert (settings.kek, settings.google_client_id, settings.google_client_secret) == (
+        None,
+        None,
+        None,
+    )
+    for name in ("AF_KEK", "AF_GOOGLE_CLIENT_ID", "AF_GOOGLE_CLIENT_SECRET"):
+        monkeypatch.setenv(name, "  ")
+    settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
+    assert (settings.kek, settings.google_client_id, settings.google_client_secret) == (
+        None,
+        None,
+        None,
+    )
+    monkeypatch.setenv("AF_KEK", "1:hunter2" + "k" * 36)
+    monkeypatch.setenv("AF_GOOGLE_CLIENT_ID", "client.apps.example")
+    monkeypatch.setenv("AF_GOOGLE_CLIENT_SECRET", "hunter2" + "g" * 20)
+    settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
+    assert settings.google_client_id == "client.apps.example"
+    assert settings.kek is not None
+    assert settings.google_client_secret is not None
+    assert "hunter2" not in repr(settings)
+    assert "hunter2" not in str(settings.model_dump())
+    # The gateway has no such settings at all.
+    assert not {"kek", "google_client_id", "google_client_secret"} & set(
+        GatewaySettings.model_fields
+    )

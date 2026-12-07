@@ -3,6 +3,7 @@ table the catalog reports, so a new table needs a seed here before its isolation
 
 import hashlib
 import json
+import os
 import uuid
 from collections.abc import Awaitable, Callable
 
@@ -185,6 +186,53 @@ async def _agent_pause(conn: asyncpg.Connection, space: Space) -> None:
     await agent_pause(conn, space)
 
 
+ENVELOPE_COLUMNS = "key_version, wrapped_key, nonce, ciphertext"
+
+
+def envelope_values() -> tuple[int, bytes, bytes, bytes]:
+    """Random bytes in the shape of a stored secret. Nothing decrypts them."""
+    return 1, os.urandom(60), os.urandom(12), os.urandom(48)
+
+
+async def mailbox_credential(
+    conn: asyncpg.Connection, space: Space, mailbox_id: str | None = None
+) -> str:
+    mailbox_id = mailbox_id or f"box_{uuid.uuid4().hex[:12]}"
+    await conn.execute(
+        f"INSERT INTO mailbox_credentials (space, mailbox_id, kind, scopes, {ENVELOPE_COLUMNS})"
+        " VALUES ($1, $2, 'google_refresh_token', 'scope', $3, $4, $5, $6)",
+        space.value,
+        mailbox_id,
+        *envelope_values(),
+    )
+    return mailbox_id
+
+
+async def mailbox_auth_flow(
+    conn: asyncpg.Connection, space: Space, minutes: int = 10
+) -> tuple[uuid.UUID, bytes]:
+    flow_id, state_hash = uuid.uuid4(), os.urandom(32)
+    await conn.execute(
+        "INSERT INTO mailbox_auth_flows (space, id, mailbox_id, state_hash, redirect_uri,"
+        f" {ENVELOPE_COLUMNS}, expires_at) VALUES ($1, $2, 'personal_gmail', $3,"
+        " 'http://127.0.0.1:53682', $4, $5, $6, $7, now() + make_interval(mins => $8))",
+        space.value,
+        flow_id,
+        state_hash,
+        *envelope_values(),
+        minutes,
+    )
+    return flow_id, state_hash
+
+
+async def _mailbox_credential(conn: asyncpg.Connection, space: Space) -> None:
+    await mailbox_credential(conn, space)
+
+
+async def _mailbox_auth_flow(conn: asyncpg.Connection, space: Space) -> None:
+    await mailbox_auth_flow(conn, space)
+
+
 # Tables only the gateway's role may insert into. They are seeded as that role.
 GATEWAY_SEEDS: dict[str, Seed] = {"agent_pauses": _agent_pause}
 
@@ -199,4 +247,6 @@ SEEDS: dict[str, Seed] = {
     "memory_episodes": memory_episode,
     "audit_events": audit_event,
     "audit_chain_heads": _chain_head,
+    "mailbox_credentials": _mailbox_credential,
+    "mailbox_auth_flows": _mailbox_auth_flow,
 }

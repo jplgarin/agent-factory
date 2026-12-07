@@ -37,6 +37,16 @@ ALLOWED_MODEL_KEYS = {
 # The owner's tokens are checked by the gateway and reach no other container. A worker that
 # held one could act as the owner.
 GATEWAY_TOKENS = {"AF_GATEWAY_TOKEN_PERSONAL", "AF_GATEWAY_TOKEN_SYNAPTION"}
+# A space's key for stored secrets and its Google client reach that space's worker only.
+# The gateway holds neither: it could then read a stored token or exchange a code itself.
+SPACE_SECRETS = {
+    space: {f"AF_KEK_{space}", f"AF_GOOGLE_CLIENT_ID_{space}", f"AF_GOOGLE_CLIENT_SECRET_{space}"}
+    for space in ("PERSONAL", "SYNAPTION")
+}
+ALLOWED_SPACE_SECRETS = {
+    "worker-personal": SPACE_SECRETS["PERSONAL"],
+    "worker-synaption": SPACE_SECRETS["SYNAPTION"],
+}
 # The only part of the private configuration each container may see.
 CONFIG_MOUNTS = {
     "worker-personal": [
@@ -120,3 +130,14 @@ def test_only_the_gateway_receives_the_owners_tokens() -> None:
     for name, service in _services().items():
         expected = GATEWAY_TOKENS if name == "gateway" else set()
         assert _variables(service) & GATEWAY_TOKENS == expected, name
+
+
+def test_each_worker_gets_only_its_own_key_for_secrets_and_its_own_google_client() -> None:
+    every = SPACE_SECRETS["PERSONAL"] | SPACE_SECRETS["SYNAPTION"]
+    for name, service in _services().items():
+        assert _variables(service) & every == ALLOWED_SPACE_SECRETS.get(name, set()), name
+    for name, allowed in ALLOWED_SPACE_SECRETS.items():
+        environment = _services()[name]["environment"]
+        # Inside the container the names carry no space: a worker knows one space only.
+        assert {"AF_KEK", "AF_GOOGLE_CLIENT_ID", "AF_GOOGLE_CLIENT_SECRET"} <= set(environment)
+        assert all(_VAR.findall(environment[key])[0] in allowed for key in ("AF_KEK",))

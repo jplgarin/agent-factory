@@ -237,6 +237,79 @@ class AgentPauseRow(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
 
 
+class _EnvelopeColumns:
+    """A secret as it is stored: encrypted outside the database (ADR 0005)."""
+
+    key_version: Mapped[int] = mapped_column(Integer)
+    wrapped_key: Mapped[bytes] = mapped_column(LargeBinary)
+    nonce: Mapped[bytes] = mapped_column(LargeBinary)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+def _envelope_checks() -> tuple[CheckConstraint, ...]:
+    return (
+        CheckConstraint("key_version >= 1", name="key_version_positive"),
+        CheckConstraint("octet_length(wrapped_key) = 60", name="wrapped_key_length"),
+        CheckConstraint("octet_length(nonce) = 12", name="nonce_length"),
+        CheckConstraint("octet_length(ciphertext) BETWEEN 17 AND 8192", name="ciphertext_length"),
+    )
+
+
+MAILBOX_ID_CHECK = "mailbox_id ~ '^[a-z][a-z0-9_]{0,62}$'"
+
+
+class MailboxCredentialRow(_EnvelopeColumns, Base):
+    """The encrypted credential of one mailbox. Only its space's worker reads or writes it."""
+
+    __tablename__ = "mailbox_credentials"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint("kind IN ('google_refresh_token')", name="kind_known"),
+        CheckConstraint("char_length(scopes) BETWEEN 1 AND 2000", name="scopes_length"),
+        *_envelope_checks(),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)
+    # What the owner granted, as the provider reported it. Not a secret.
+    scopes: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    # Set when the provider refuses the credential: the mailbox needs authorising again.
+    refused_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class MailboxAuthFlowRow(_EnvelopeColumns, Base):
+    """An authorisation under way (ADR 0007). The secret is the PKCE verifier. A trigger
+    lets a flow be used once."""
+
+    __tablename__ = "mailbox_auth_flows"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint(HASH_CHECK.format("state_hash"), name="state_hash_length"),
+        CheckConstraint(
+            r"redirect_uri ~ '^http://(127\.0\.0\.1|\[::1\]):[0-9]{1,5}$'",
+            name="redirect_is_loopback",
+        ),
+        CheckConstraint(
+            "expires_at > created_at AND expires_at <= created_at + interval '15 minutes'",
+            name="short_lived",
+        ),
+        *_envelope_checks(),
+        UniqueConstraint("space", "state_hash"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text)
+    state_hash: Mapped[bytes] = mapped_column(LargeBinary)
+    redirect_uri: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    consumed_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
 class MessageContentRow(Base):
     """Email bodies, kept apart from the audit log so retention can delete them (PLAN G2)."""
 

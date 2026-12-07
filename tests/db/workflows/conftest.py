@@ -18,19 +18,27 @@ from pathlib import Path
 from typing import Any
 
 import asyncpg
+import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 from temporalio.client import Client, WorkflowHandle
 from temporalio.testing import WorkflowEnvironment
 
+from apps.gateway.api import SpaceGateway
+from apps.gateway.app import create_app
+from apps.gateway.auth import TokenAuth
+from apps.gateway.runs import TemporalRuns
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from apps.worker.worker import DATA_CONVERTER, build_worker
 from core.domain.agent import AgentSpec
 from core.domain.approval import Approval
 from core.domain.budget import Budget
+from core.domain.mail import Mailbox, MailProviderKind
 from core.domain.space import Space
 from core.domain.task import TaskOrigin
 from core.llm.models import LLMRequest, LLMResponse
@@ -46,7 +54,10 @@ from core.tools.registry import ToolRegistry
 from db.approvals import decide_approval
 from db.engine import create_engine
 from db.pauses import ALL_AGENTS, pause_states, set_pause
+from integrations.crypto.envelope import KeyRing
+from integrations.google.oauth import GoogleOAuth
 from tests.db.conftest import Database
+from tests.fixtures.google_fake import CLIENT_ID, CLIENT_SECRET, FakeGoogle
 from tests.unit.runtime_fakes import (
     MAILBOXES,
     ORCHESTRATOR,
@@ -350,12 +361,63 @@ async def bench(
         await engine.dispose()
 
 
+SPACE_MAILBOXES = {
+    Space.PERSONAL: (
+        ("personal_gmail", MailProviderKind.GMAIL, "alex.example@example.com"),
+        ("personal_icloud", MailProviderKind.ICLOUD, "alex.example@example.org"),
+    ),
+    Space.SYNAPTION: (("synaption_workspace", MailProviderKind.GMAIL, "alex@company.example"),),
+}
+
+
+@dataclass
+class MailAuth:
+    """What authorises mailboxes in the bench's space, with Google played by a fake. A test
+    changes `mailboxes` to change what the space's configuration says."""
+
+    google: FakeGoogle
+    keys: KeyRing
+    mailboxes: list[Mailbox]
+    activities: MailboxAuthActivities
+    http: httpx.AsyncClient
+
+
+def mailboxes_of(space: Space) -> list[Mailbox]:
+    return [
+        Mailbox(id=mailbox_id, space=space, provider=provider, address=address)
+        for mailbox_id, provider, address in SPACE_MAILBOXES[space]
+    ]
+
+
+def mail_auth_for(space: Space, engine: AsyncEngine) -> MailAuth:
+    google = FakeGoogle(account=SPACE_MAILBOXES[space][0][2])
+    keys = KeyRing(space, {1: os.urandom(32)})
+    mailboxes, http = mailboxes_of(space), google.client()
+    activities = MailboxAuthActivities(
+        space=space,
+        engine=engine,
+        mailboxes=lambda: mailboxes,
+        keys=keys,
+        google=GoogleOAuth(CLIENT_ID, CLIENT_SECRET, http),
+    )
+    return MailAuth(google, keys, mailboxes, activities, http)
+
+
 @pytest.fixture
-async def harness(request: pytest.FixtureRequest, bench: Bench) -> AsyncIterator[Harness]:
+async def mail_auth(bench: Bench) -> AsyncIterator[MailAuth]:
+    auth = mail_auth_for(bench.space, bench.engine)
+    yield auth
+    await auth.http.aclose()
+
+
+@pytest.fixture
+async def harness(
+    request: pytest.FixtureRequest, bench: Bench, mail_auth: MailAuth
+) -> AsyncIterator[Harness]:
     time_skipping = request.node.get_closest_marker("time_skipping") is not None
     env = await _environment(time_skipping)
     try:
-        async with build_worker(env.client, bench.space, bench.activities):
+        async with build_worker(env.client, bench.space, bench.activities, mail_auth.activities):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:
         await env.shutdown()
@@ -363,3 +425,35 @@ async def harness(request: pytest.FixtureRequest, bench: Bench) -> AsyncIterator
 
 def output(text: str = "ok", **more: Any) -> ToolOutput:
     return ToolOutput(text=text, **more)
+
+
+GATEWAY_TOKENS = {
+    Space.PERSONAL: "personal-" + "p" * 32,
+    Space.SYNAPTION: "synaption-" + "s" * 32,
+}
+
+
+@pytest.fixture
+async def gateway(harness: Harness) -> AsyncIterator[httpx.AsyncClient]:
+    """The gateway as it runs: both spaces served, each with its own role and namespace
+    client. The caller holds the token of the harness's space."""
+    engines = {space: create_engine(harness.database.gateway_url(space)) for space in Space}
+    served = {
+        space: SpaceGateway(
+            space,
+            engines[space],
+            # Like the real gateway: which agents exist, with none of their permissions.
+            AgentRegistry(space, SPECS),
+            TemporalRuns(harness.client, space),
+        )
+        for space in Space
+    }
+    auth = TokenAuth({space: SecretStr(token) for space, token in GATEWAY_TOKENS.items()})
+    transport = httpx.ASGITransport(app=create_app({}, 1.0, served, auth))
+    headers = {"Authorization": f"Bearer {GATEWAY_TOKENS[harness.space]}"}
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://gateway.test", headers=headers
+    ) as http:
+        yield http
+    for engine in engines.values():
+        await engine.dispose()
