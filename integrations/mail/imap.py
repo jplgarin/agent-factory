@@ -461,11 +461,11 @@ class ImapSession:
             raise MailUnavailableError("no sent folder")
         return INBOX_KEY, sent_key(self._sent)
 
-    def _examine(self, key: str, *, again: bool = False) -> int:
-        """Open a folder read-only, if it is not the one that is open, and return its
-        UIDVALIDITY. With `again`, also if it is: to see how it stands now."""
-        if not again and self._open_folder is not None and self._open_folder[0] == key:
-            return self._open_folder[1]
+    def _open(self, key: str) -> tuple[str, int, int]:
+        """Open a folder read-only, if it is not the one that is open. Returns its key,
+        its UIDVALIDITY and how many messages it held when it was opened."""
+        if self._open_folder is not None and self._open_folder[0] == key:
+            return self._open_folder
         name = INBOX if key == INBOX_KEY else self._sent
         with _talking("no answer"):
             answer = self._client.select_folder(name, readonly=True)
@@ -473,7 +473,11 @@ class ImapSession:
         if not isinstance(validity, int) or validity < 0:
             raise MailUnavailableError("no UIDVALIDITY")
         self._open_folder = (key, validity, exists if isinstance(exists, int) else 0)
-        return validity
+        return self._open_folder
+
+    def _examine(self, key: str) -> int:
+        """The UIDVALIDITY of a folder, which is opened for it if it is not open."""
+        return self._open(key)[1]
 
     @property
     def follows(self) -> bool:
@@ -532,8 +536,10 @@ class ImapSession:
         kept messages whose flags changed, and kept messages that are no longer there."""
         with self._busy:
             self._keys()
-            validity = self._examine(plan.key, again=True)
-            exists = self._open_folder[2] if self._open_folder is not None else 0
+            # `exists` is how many it held when this connection opened it, moments ago.
+            # One that left since then is found by the next run, which starts from a
+            # count taken before this one's.
+            _, validity, exists = self._open(plan.key)
             if validity != plan.old.validity:
                 raise CursorExpiredError("numbering changed")
             try:

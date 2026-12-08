@@ -379,10 +379,66 @@ async def test_what_the_copy_holds_is_asked_only_when_something_changed(fake: Fa
         await sync_mailbox(provider, store, store.states[-1], now=NOW)
         assert asked.times == 0
     fake.deliver(days_old=0.01)
+    mark = len(fake.commands)
     async with following(fake, store) as (provider, asked):
         await provider.prepare()
         await sync_mailbox(provider, store, store.states[-1], now=NOW)
         assert asked.times == 1
+    # Mail arrived and none left: the kept messages are not looked for.
+    assert not any(command.startswith("UID SEARCH UID") for command in since(fake, mark))
+
+
+async def test_an_id_from_an_older_numbering_names_no_message_of_the_folder_as_it_is(
+    fake: FakeImap,
+) -> None:
+    """An ID carries the UIDVALIDITY it was given under. One from an older numbering says
+    nothing about the message that has its UID today."""
+    old = fake.deliver(days_old=45)
+    fake.deliver(days_old=1)
+    store = MemoryStore()
+    await run(fake, store)
+    cursor = store.states[-1].cursor
+    assert cursor is not None
+    fake.flag("INBOX", old, "\\Seen")
+
+    async def from_before() -> set[str]:
+        return {f"inbox.6.{old}"}
+
+    held = ImapAccount(ImapServer("127.0.0.1", fake.port), LOGIN, PASSWORD)
+    provider = ImapProvider(ImapSession(held, plain_connect()), known=from_before)
+    try:
+        await provider.prepare()
+        mark = len(fake.commands)
+        changes = await provider.changes(cursor=cursor, page=None)
+    finally:
+        await provider.close()
+    assert (changes.changed, changes.removed) == ((), ())
+    assert not any(command.startswith("UID SEARCH UID") for command in since(fake, mark))
+
+
+async def test_two_folders_with_the_same_numbering_are_not_mixed_up() -> None:
+    """A UID belongs to its folder. Two folders can carry the same UIDVALIDITY and the
+    same UIDs, and what the copy holds of one says nothing about the other."""
+    with FakeImap() as fake:
+        fake.folders[SENT].uidvalidity = fake.folders["INBOX"].uidvalidity
+        old = fake.deliver(days_old=45)
+        recent = fake.deliver(days_old=1)
+        in_sent = [fake.deliver(SENT, days_old=1) for _ in range(3)]
+        store = MemoryStore()
+        await run(fake, store)
+        assert in_sent[0] == old
+        assert store.present() == {f"inbox.7.{recent}", *(f"{SENT_KEY}.7.{uid}" for uid in in_sent)}
+        # An old message of the inbox is touched. Its UID is one the copy holds, of sent
+        # mail. It is not copied for that.
+        fake.flag("INBOX", old, "\\Seen")
+        report = await run(fake, store, now=NOW + timedelta(minutes=5))
+        assert report.fetched == 0
+        assert f"inbox.7.{old}" not in store.rows
+        # A message leaves the inbox. Sent mail with the same UID stays.
+        fake.remove("INBOX", recent)
+        report = await run(fake, store, now=NOW + timedelta(minutes=10))
+        assert store.gone() == {f"inbox.7.{recent}"}
+        assert len(store.present()) == 3
 
 
 # When the record cannot be followed any more
@@ -498,7 +554,16 @@ async def test_a_cursor_or_a_page_that_is_not_of_this_record_is_not_followed(
         ):
             with pytest.raises(CursorExpiredError):
                 await provider.changes(cursor=cursor, page=None)
-        for page in ("inbox:2", f"inbox:x|{good}", f"other:1|{good}", "inbox:1|inbox.7", "|"):
+        elsewhere = "inbox.7.100.1.0;sent-00000000.9.100.1.0"
+        for page in (
+            "inbox:2",
+            f"inbox:x|{good}",
+            f"other:1|{good}",
+            "inbox:1|inbox.7",
+            # Heading for a time when another folder held sent mail.
+            f"inbox:1|{elsewhere}",
+            "|",
+        ):
             with pytest.raises(PageExpiredError):
                 await provider.changes(cursor=good, page=page)
         # A page whose goal is of an older numbering: everything is looked at again.

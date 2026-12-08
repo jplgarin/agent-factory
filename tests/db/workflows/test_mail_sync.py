@@ -12,6 +12,7 @@ import json
 import os
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from integrations.crypto.envelope import KeyRing, new_key_entry
 from integrations.google.oauth import TOKEN_ENDPOINT, GoogleOAuth
 from integrations.mail.gmail import LIST_PAGE_SIZE
 from tests.db.workflows.conftest import Bench, MailAuth
+from tests.fixtures import gmail_fake
 from tests.fixtures.gmail_fake import ADDRESS, not_enabled, rate_limited, stale_page
 from tests.fixtures.google_fake import CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN
 
@@ -240,6 +242,25 @@ async def test_an_expired_history_id_leads_to_a_full_resync(
     gmail.deliver("later", days_old=0)
     assert (await sync(mail_auth, box)).resynced is False
     assert await present(bench, box) == {"stays", "arrived", "later"}
+
+
+async def test_a_resync_of_gmail_leaves_what_is_older_than_the_window_in_the_copy(
+    bench: Bench, mail_auth: MailAuth, box: str
+) -> None:
+    """A Gmail message keeps its ID for as long as it exists. One that was copied and has
+    grown older than 30 days still names a real message, and is followed again after a
+    resync. On an IMAP server it would have to go: there an ID can stop meaning anything."""
+    await mail_auth.authorise(box)
+    gmail = mail_auth.gmail
+    for name in ("old_by_then", "also_old"):
+        gmail.deliver(name)
+    await sync(mail_auth, box)
+    gmail.expire_history()
+    # Forty days later nothing of it is inside the window any more.
+    later = activities(mail_auth, now=lambda: gmail_fake.NOW + timedelta(days=40))
+    resynced = await sync(mail_auth, box, later)
+    assert (resynced.outcome, resynced.resynced, resynced.gone) == (SyncOutcome.OK, True, 0)
+    assert await present(bench, box) == {"old_by_then", "also_old"}
 
 
 async def test_a_resync_that_fails_right_after_it_began_is_still_reported_as_one(
