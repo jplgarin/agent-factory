@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from imapclient import IMAPClient
-from imapclient.exceptions import IMAPClientError
+from imapclient.exceptions import IMAPClientAbortError, IMAPClientError, LoginError
 
 from core.mail.models import (
     MAX_HEADER_CHARS,
@@ -574,6 +574,8 @@ async def test_a_refusal_that_is_the_servers_own_trouble_is_not_about_the_passwo
         {"drop_at": "LOGIN"},
         {"stall_at": "LOGIN"},
         {"failing": {"LOGIN": "BAD [AUTHENTICATIONFAILED] in the wrong kind of answer"}},
+        # The server ends the session and refuses the command on its way out.
+        {"bye_at": "LOGIN"},
     ],
 )
 async def test_a_login_that_got_no_proper_answer_is_not_a_refused_password(
@@ -588,6 +590,26 @@ async def test_a_login_that_got_no_proper_answer_is_not_a_refused_password(
     assert not isinstance(failed.value, MailCredentialRefusedError)
     assert str(failed.value) in ("no login", "no answer")
     assert fake.logins <= 1
+
+
+async def test_a_connection_that_broke_is_never_a_refused_password_whatever_it_carried(
+    fake: FakeImap, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The library wraps a broken connection the same way as a refusal. Which of the two
+    it was is told by what it wrapped, and not by the words that came with it."""
+
+    def breaks(self: IMAPClient, username: str, password: str) -> Any:
+        try:
+            raise IMAPClientAbortError(b"[AUTHENTICATIONFAILED] said just before the line broke")
+        except IMAPClientError as error:
+            raise LoginError(str(error))  # noqa: B904 - the way the library itself raises it
+
+    monkeypatch.setattr(IMAPClient, "login", breaks)
+    async with reading(fake) as provider:
+        with pytest.raises(MailUnavailableError) as failed:
+            await provider.current_cursor()
+    assert not isinstance(failed.value, MailCredentialRefusedError)
+    assert str(failed.value) == "no login"
 
 
 async def test_a_server_that_is_not_there_is_unavailable() -> None:

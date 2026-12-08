@@ -110,7 +110,11 @@ class _Connection(socketserver.StreamRequestHandler):
                 # The password is not written down, only that a login was tried.
                 fake.commands.append(verb if verb == "LOGIN" else f"{verb} {args}".strip())
                 failing = fake.failing.get(verb)
-                drop, stall = fake.drop_at == verb, fake.stall_at == verb
+                drop, stall, bye = fake.drop_at == verb, fake.stall_at == verb, fake.bye_at == verb
+            if bye:
+                # The server ends the session itself, as it does when it has had enough.
+                self._send("* BYE Too many connections", f"{tag} NO Session ended")
+                return
             if drop:
                 return
             if stall:
@@ -277,6 +281,8 @@ class FakeImap:
     # Close the connection, or stop answering, when this command arrives.
     drop_at: str | None = None
     stall_at: str | None = None
+    # Answer this command by ending the session: `* BYE`, a refusal, and a closed line.
+    bye_at: str | None = None
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     stopping: threading.Event = field(default_factory=threading.Event, repr=False)
     _server: _Server | None = field(default=None, repr=False)

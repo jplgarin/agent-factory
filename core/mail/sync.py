@@ -128,9 +128,10 @@ async def _full_page(
         # The cursor is taken before the listing. What changes while the listing runs is
         # picked up by the incremental sync that follows.
         cursor = await provider.current_cursor()
-        if not provider.follows_changes and state.cursor not in (None, cursor):
+        if state.cursor not in (None, cursor):
             # A pass begins and the provider no longer names the messages as it did.
             # Every one of them is new to the copy, and the old ones will not be found.
+            # (With a record of changes a full sync always begins without a cursor.)
             report.resynced = True
         state = SyncState(phase=SyncPhase.FULL, cursor=cursor, full_started_at=now)
         await store.save_state(state)

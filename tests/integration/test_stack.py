@@ -215,23 +215,26 @@ async def test_an_authorisation_is_answered_by_the_worker_of_the_tokens_space(
 
 
 @pytest.mark.parametrize(
-    ("space", "google", "other"),
+    ("space", "google", "icloud"),
     [
         (Space.PERSONAL, ["personal_gmail"], ["personal_icloud"]),
         (Space.SYNAPTION, ["synaption_workspace"], []),
     ],
 )
-async def test_each_worker_schedules_the_sync_of_its_own_google_mailboxes(
-    space: Space, google: list[str], other: list[str]
+async def test_each_worker_schedules_the_sync_of_its_own_mailboxes(
+    space: Space, google: list[str], icloud: list[str]
 ) -> None:
-    """A worker sets up one schedule per Google mailbox of its space when it starts, in its
-    own Temporal namespace, and the first sync is started at once. The stack has no Google
-    client, so that sync ends as `not_configured`. The owner reads all of it back through
-    the gateway, which asks the worker."""
-    if _env_value(f"AF_GOOGLE_CLIENT_ID_{space.value.upper()}"):
-        pytest.skip("a Google client is configured; this test checks the stack without one")
+    """A worker sets up one schedule per mailbox of its space when it starts, in its own
+    Temporal namespace, and the first sync is started at once. The stack has no Google
+    client and no iCloud password, so each sync ends as `not_configured` without asking
+    anybody outside. The owner reads all of it back through the gateway, which asks the
+    worker."""
+    for given in ("AF_GOOGLE_CLIENT_ID", "AF_ICLOUD_APP_PASSWORD"):
+        if _env_value(f"{given}_{space.value.upper()}"):
+            pytest.skip("a mailbox is configured; this test checks the stack without one")
     client = await Client.connect(TEMPORAL, namespace=space.temporal_namespace)
-    wanted = sorted(f"mail-sync-{mailbox_id}" for mailbox_id in google)
+    own = [*google, *icloud]
+    wanted = sorted(f"mail-sync-{mailbox_id}" for mailbox_id in own)
     async with _owner(space) as owner, asyncio.timeout(120):
         owner.timeout = httpx.Timeout(60)
         while True:
@@ -239,15 +242,21 @@ async def test_each_worker_schedules_the_sync_of_its_own_google_mailboxes(
             answer = await owner.get("/mailboxes")
             assert answer.status_code == 200, answer.text
             states = {found["mailbox_id"]: found for found in answer.json()["mailboxes"]}
-            if schedules == wanted and all(states[m]["last_run_at"] for m in google):
+            if schedules == wanted and all(states[m]["last_run_at"] for m in own):
                 break
             await asyncio.sleep(1)
+        # A check of the iCloud mailbox goes the same way, and has no password to try.
+        for mailbox_id in icloud:
+            checked = await owner.post(f"/mailboxes/{mailbox_id}/check")
+            assert (checked.status_code, checked.json()["outcome"]) == (200, "not_configured")
+        missing = await owner.post("/mailboxes/nobody_configured/check")
+        assert missing.status_code == 404
     # Its own mailboxes, in the order of its configuration, and none of the other space's.
-    assert list(states) == [*google, *other]
-    for mailbox_id in google:
+    assert list(states) == own
+    for mailbox_id in own:
         found = states[mailbox_id]
         assert (found["provider"], found["authorised"], found["needs_authorisation"]) == (
-            "gmail",
+            "gmail" if mailbox_id in google else "icloud",
             False,
             False,
         )
@@ -255,11 +264,6 @@ async def test_each_worker_schedules_the_sync_of_its_own_google_mailboxes(
             "not_configured",
             None,
             0,
-        )
-    for mailbox_id in other:
-        assert (states[mailbox_id]["provider"], states[mailbox_id]["last_run_at"]) == (
-            "icloud",
-            None,
         )
 
 
@@ -299,8 +303,19 @@ def test_the_af_command_talks_to_the_gateway() -> None:
     )
     assert (mailboxes.returncode, mailboxes.stdout.splitlines()) == (
         0,
-        ["personal_gmail  gmail  not authorised", "personal_icloud  icloud  not authorised"],
+        ["personal_gmail  gmail  not authorised", "personal_icloud  icloud  no password given"],
     )
+    checked = subprocess.run(  # noqa: S603
+        [str(af), "--space", "personal", "mailbox", "check", "personal_icloud"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    # The stack has no iCloud password: the worker says so, and the command fails.
+    assert checked.returncode == 1, checked.stderr
+    assert checked.stdout.splitlines()[0] == "personal_icloud: the worker has no password to try"
     # Without the token of the space asked for, it does not even try.
     refused = subprocess.run(  # noqa: S603
         [str(af), "--space", "synaption", "pauses"],
