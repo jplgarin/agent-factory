@@ -272,12 +272,15 @@ When following is used, and when it is not:
 | announces it, answers the `STATUS`, and refuses the search for what changed | looked at in full in that same run, by a pass. The worker's log has a line `mailbox_record_refused`. Nothing remembers the refusal: the next run asks again, so the log of such a mailbox says `resynced` at every run that finds a change. |
 
 The last row is there because none of this could be tried against Apple's server while it
-was written. Whatever Apple answers, the copy stays as right as the passes keep it.
-`af mailbox check` says which of the two ways a mailbox is kept.
+was written. Whatever a server answers, the copy stays as right as the passes keep it.
+`af mailbox check` says which of the two ways a mailbox is kept. Apple's server turned
+out to be of the first row:
+[what following showed](#what-following-apples-record-showed-2026-12-08).
 
 **A copy that was made by passes is taken over as it is.** Its cursor is not one of the
 record, so the first run looks at the last 30 days once more, by the flags alone: nothing
-is read again and nothing is lost. That run says `resynced`.
+is read again and nothing is lost. That run says `resynced`. The owner's own copy was
+taken over this way.
 
 `QRESYNC`, which Apple's server also announces, would report the messages that left
 directly. It is not used: the library has no way to read that answer, and the count
@@ -512,6 +515,11 @@ been gone through for it line by line, which is recorded for M7.
 - **A clock that is set back between two passes makes the passes skip until it has caught
   up.** What a pass has seen is told apart by time. Nothing is lost or marked wrongly: the
   copy is only not refreshed during that time.
+- **Updating the stack in the middle of a run cuts that run off.** `make up` replaces the
+  worker. Until the schedule starts the next run, `af mailboxes` shows the run before as
+  the last one, with `full sync under way` if a pass was cut, and the new worker's log has
+  no line of a sync. The next run goes on from where the cut one stood. Seen on
+  2026-12-08.
 - **A first sync that takes longer than Gmail keeps its record of changes would start
   again.** The cursor for following changes is taken when a first sync begins. On a machine
   that is asleep most of the time, a first sync could take more than the week or so Gmail
@@ -570,11 +578,47 @@ before.
 - **In the same hours the Gmail copy grew from 1698 to 1701 messages** while it was only
   following changes. So new mail arrives through Google's record of changes.
 
+## What following Apple's record showed (2026-12-08)
+
+M5a-3b was merged the same evening and installed on the owner's machine at about 21:25 UTC.
+Nothing of it had met Apple's server before. The figures are from `af mailboxes` and from
+the worker's lines `mailbox_synced`.
+
+- **Apple says where a folder stands, with a number of change.** `af mailbox check` said
+  `changes: the server keeps a record of them, and the sync follows it`. It says so only
+  when `STATUS` answered a number of change above 0 for both folders.
+- **The copy made by passes was taken over without reading a message again.** The run of
+  21:30 ended as `ok` six seconds after its start, with `resynced` set, 0 fetched, 0 stored
+  and 0 gone. The copy held 679 messages before and after.
+- **The update fell into a run.** `make up` replaced the worker at about 21:25:00, when the
+  schedule had just started a pass. Four minutes later `af mailboxes` still showed the run
+  of 21:20 as the last one, with `full sync under way`, and the new worker's log had no
+  line of a sync. That is what a pass cut off by the restart leaves behind. The run of
+  21:30 went on from there and took the copy over, within the six seconds above.
+- **Apple answers the search for what changed, and new mail and mail that left are found.**
+  The owner sent a message to the mailbox and deleted another one from its inbox. The run
+  of 21:45 ended as `ok` with 1 fetched, 1 stored and 1 gone, `resynced` not set, and the
+  log has no line `mailbox_record_refused`. The copy stayed at 679: one more and one less.
+  So Apple's next UID moves when a message arrives, and its count of a folder falls when
+  one leaves.
+- **A run that finds nothing changed is over two to four seconds after the schedule starts
+  it**, the login included. The five such runs between 21:35 and 22:00 fetched nothing.
+- **Not seen: a kept message read again because its flags changed.** No run of that
+  evening read a message the copy already held. Whether one was flagged or unflagged
+  during that time is not known for certain, so this says nothing either way. It is the
+  one finding that rests on Apple's numbers of change.
+- **Gmail reads a copied message again when its record of changes names it.** The Gmail
+  run of 21:45 fetched and stored 13 messages, and the copy grew by one, from 1703 to
+  1704. So twelve of them were already in the copy. What had changed about them was not
+  looked at.
+
 ## Not verified
 
-- **What a real record of changes holds, beyond new mail.** New messages have arrived
-  through `history.list`, as said above. Whether a message read on a phone, or a deleted
-  one, arrives in the copy has not been looked at with a real mailbox.
+- **What a real record of changes holds, beyond new mail and changed messages.** New
+  messages have arrived through `history.list`, and twelve copied messages were read again
+  in one run because the record named them, as said above. What had changed about them
+  was not looked at, and a deleted message has not been seen to be marked as gone with a
+  real mailbox.
 - **The fake Gmail was written from Google's reference**, not recorded from a mailbox. The
   first real sync agrees with it as far as said above.
 - **The quota figures and the 404 for an old `historyId`** are from Google's pages, read on
@@ -582,20 +626,15 @@ before.
 - **Whether a page token can stop working.** Google does not say. One survived a suspension
   of almost two hours. The rule for a refused one has only been tried against the fake.
 
-For iCloud, the first login, the first copy and the first passes have been seen, as said
-above. Still open:
+For iCloud, the first login, the first copy, the first passes and the first evening of
+following changes have been seen, as said above: new mail arrives, and a deleted message
+is marked as gone. Still open:
 
-- **Following Apple's record of changes has not met Apple's server.** It was built after
-  the first connection, from RFC 7162, and is tested against the project's own IMAP
-  server. Not seen for real: that Apple answers `STATUS` with a number of change, that it
-  answers the search for what changed, and that its count of messages falls when one
-  leaves. `af mailbox check` shows the first: its line `changes:` says which way the
-  mailbox is kept. The second shows once something changes in the mailbox: the worker's
-  log then has no line `mailbox_record_refused`. If Apple refuses either, the mailbox is
-  kept up to date by passes, as before.
-- **That a message read on a phone arrives in the copy, and that a deleted one is marked
-  as gone.** Seen only against the project's own IMAP server, for the passes and for the
-  following.
+- **That a kept message is read again when its flags change**, such as one read on a
+  phone. It rests on Apple's numbers of change. The search by them answered without
+  refusing, and has not yet been seen to name a message. Against the project's own IMAP
+  server it works. To see it: mark a message of the last weeks as unread in the mailbox,
+  and the next run's line `mailbox_synced` has 1 fetched.
 - **What Apple answers to a wrong password**, and whether it carries a code. The first
   login was accepted, so no refusal has been seen.
 - **Whether custom keywords can be kept** (`PERMANENTFLAGS`, ADR 0006 item 2). It takes
@@ -605,8 +644,8 @@ above. Still open:
   timer do the same.
 - **That the project's own IMAP server behaves like Apple's everywhere.** It was written
   from the RFC, not recorded. It now announces what Apple announces, and the first copy
-  agrees with it for the commands a sync uses. Odd headers, a broken connection and a
-  folder numbered anew have not been met for real.
+  and the first evening of following agree with it for the commands a sync uses. Odd
+  headers, a broken connection and a folder numbered anew have not been met for real.
 
 ## Tests
 
