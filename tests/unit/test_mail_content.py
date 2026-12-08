@@ -142,11 +142,15 @@ def test_a_page_that_leaves_its_style_open_in_the_head_still_shows_its_body() ->
         # The words name another place than the link leads to: the host is said.
         ('<a href="https://evil.example/login?x=1">paypal.com</a>', "paypal.com [evil.example]"),
         ('<a href="HTTPS://Shop.Example/a">Open</a>', "Open [shop.example]"),
+        ('<a href="//cdn.example/a">Open</a>', "Open [cdn.example]"),
+        (f'<a href="https://{"h" * 300}.example/">Open</a>', f"Open [{'h' * 100}]"),
         # The words already say where it leads.
         ('<a href="https://shop.example/a">shop.example/a</a>', "shop.example/a"),
         # Not a link to a web page.
         ('<a href="mailto:sam@example.com">Write to Sam</a>', "Write to Sam"),
         ('<a href="javascript:run()">Click</a>', "Click"),
+        ('<a href="#top">Up</a>', "Up"),
+        ('<a href="">Empty</a>', "Empty"),
         ('<a href="http://[broken">Click</a>', "Click"),
         ("<a>Nowhere</a>", "Nowhere"),
     ],
@@ -268,6 +272,10 @@ def test_a_message_cut_off_after_its_text_has_its_whole_text() -> None:
     beginning = raw[: raw.index(b"a.pdf") + 200]
     content = compose(leaves_of_raw(beginning, cut_short=True), cut_short=True)
     assert (content.text, content.truncated, content.partial) == ("The whole text.", False, True)
+    # The file is named. How big it is was not seen.
+    assert [(f.name, f.size_bytes) for f in content.attachments] == [("a.pdf", None)]
+    whole = compose(leaves_of_raw(raw))
+    assert [(f.name, f.size_bytes) for f in whole.attachments] == [("a.pdf", 5000)]
 
 
 def test_a_cut_inside_the_header_of_a_part_leaves_no_piece_of_header_as_text() -> None:

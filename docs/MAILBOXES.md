@@ -3,7 +3,7 @@
 How the system knows which mailboxes exist, how a secret is kept in the database, how a
 Google mailbox is authorised and how an iCloud mailbox is given its password (SPEC 1 and
 5.3, ADR 0005, ADR 0007). How a mailbox is then read and kept in sync is in
-[MAIL_SYNC.md](MAIL_SYNC.md). The mail tools come after that.
+[MAIL_SYNC.md](MAIL_SYNC.md), and how an agent reads mail in [MAIL_TOOLS.md](MAIL_TOOLS.md).
 
 | Part | Where |
 | --- | --- |

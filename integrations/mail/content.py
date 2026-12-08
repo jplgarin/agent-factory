@@ -106,16 +106,13 @@ _BLOCKS = frozenset(
 
 
 def _host(href: str | None) -> str | None:
-    """Where a link leads, as a host name, for a link to a web page."""
-    if not href:
-        return None
+    """The host a link leads to, for a link that names one. An address to write to, or a
+    place on the same page, names none."""
     try:
-        parts = urlsplit(href.strip())
+        hostname = urlsplit((href or "").strip()).hostname
     except ValueError:
         return None
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        return None
-    return parts.hostname.lower()[:MAX_HOST_CHARS]
+    return hostname.lower()[:MAX_HOST_CHARS] if hostname else None
 
 
 class _Reader(HTMLParser):
@@ -237,7 +234,8 @@ def compose(leaves: Sequence[Leaf], *, cut_short: bool = False) -> MessageConten
             Attachment(
                 name=_file_name(leaf.filename),
                 content_type=cut(leaf.content_type, MAX_CONTENT_TYPE_CHARS),
-                size_bytes=max(0, leaf.size),
+                # Of a file the reading stopped in, only the part that was read is known.
+                size_bytes=None if cut_short and leaf is leaves[-1] else max(0, leaf.size),
             )
             for leaf in files[:MAX_ATTACHMENTS]
         ),

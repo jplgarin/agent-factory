@@ -170,6 +170,16 @@ personal_gmail  gmail  authorised  200 messages  full sync under way  last run 2
 - It is finished when the line says `ok` and no longer `full sync under way`.
 - [MAIL_SYNC.md](MAIL_SYNC.md#how-a-run-ends) lists every other word and what to do.
 
+### Reading a mailbox through the mail tools
+
+Once a mailbox has a copy, this reads its newest 10 messages the way an agent would, and
+prints how each was read. It prints numbers and nothing out of a message
+([MAIL_TOOLS.md](MAIL_TOOLS.md#a-check-the-owner-can-run)):
+
+```sh
+docker compose exec worker-personal python -m apps.worker.mail_probe personal_gmail
+```
+
 ### When the machine sleeps
 
 **Nothing is copied while the machine is suspended.** A sync that was due in that time is
@@ -192,7 +202,7 @@ The lines the sync writes hold a mailbox's ID, numbers, an outcome and a time, a
 out of a message:
 
 ```sh
-docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_record_refused|mailbox_credential_refused|mailbox_checked|mailboxes_unreadable|sync_schedules_ready|configuration_unusable'
+docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_record_refused|mailbox_credential_refused|mailbox_checked|mailboxes_unreadable|sync_schedules_ready|configuration_unusable|mail_tool_refused|mail_tool_failed|tool_failed|mcp_connection_failed'
 ```
 
 After `make up` has replaced a container, its log begins empty: the lines from before went

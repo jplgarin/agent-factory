@@ -12,7 +12,12 @@ import pytest
 
 from core.mail.models import BodySource, MailLabel
 from core.mail.provider import MailReader, MailUnavailableError
-from integrations.mail.gmail import GmailProvider, parse_content
+from integrations.mail.content import Leaf
+from integrations.mail.gmail import (
+    GmailProvider,
+    _collect,  # pyright: ignore[reportPrivateUsage]
+    parse_content,
+)
 from integrations.mail.imap import (
     BODY_BYTES,
     ImapAccount,
@@ -165,6 +170,17 @@ def test_a_gmail_part_is_read_in_the_character_set_its_own_header_names() -> Non
     # Named twice, the first counts, as it does for a mail program.
     payload["headers"].append({"name": "Content-Type", "value": "text/plain; charset=utf-16"})
     assert parse_content(payload).text == "Señor"
+
+
+def test_the_content_of_a_gmail_file_is_not_taken_in_even_when_it_is_handed_over() -> None:
+    inline = {
+        "mimeType": "application/pdf",
+        "filename": "a.pdf",
+        "body": {"size": 5, "data": "SGVsbG8"},
+    }
+    leaves: list[Leaf] = []
+    _collect(inline, leaves, 0)
+    assert [(leaf.attached, leaf.data, leaf.size) for leaf in leaves] == [(True, None, 5)]
 
 
 def test_a_gmail_file_is_a_file_whatever_it_holds() -> None:

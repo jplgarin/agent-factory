@@ -13,6 +13,7 @@ from apps.shared.settings import WorkerSettings
 from apps.worker import mail_probe, mail_tools
 from apps.worker.mail_messages import SyncMailbox, SyncOutcome
 from apps.worker.mail_probe import main, probe, run
+from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from integrations.mail.server import SERVER_NAME, mail_server
 from integrations.mail.tools import READ_TOOLS
@@ -74,6 +75,28 @@ async def test_the_check_says_how_each_message_was_read_and_nothing_out_of_it(
     printed = "\n".join([*lines, *everything])
     for private in (SUBJECT, SENDER, "sam.secret", TEXT, FILE, "m1", "m3"):
         assert private not in printed
+
+
+async def test_the_check_says_when_only_the_beginning_of_a_message_was_read(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    kept = [m for m in mail_auth.mailboxes if m.provider is not MailProviderKind.ICLOUD]
+    mail_auth.mailboxes[:] = kept
+    box = mail_auth.add_mailbox(MailProviderKind.ICLOUD)
+    big = EmailMessage()
+    big["Subject"] = SUBJECT
+    big.set_content(TEXT)
+    big.add_attachment(b"x" * 600_000, maintype="application", subtype="pdf", filename=FILE)
+    mail_auth.imap.deliver(raw=big.as_bytes().replace(b"\n", b"\r\n"), flags=("\\Seen",))
+    await mail_auth.sync.sync(SyncMailbox(space=mail_auth.space, mailbox_id=box))
+    lines, went_well = await probe(tools, mail_auth.space, box, 5)
+    assert went_well is True
+    assert lines == [
+        "mail.search: 1 messages, the newest first",
+        f"  1  text from plain  {len(TEXT):>6} characters  1 files  only its beginning was read",
+        "mail.get_message: 1 of 1 read",
+        "mail.list_labels: 1 labels",
+    ]
 
 
 async def test_the_check_says_why_a_message_could_not_be_read(

@@ -326,6 +326,10 @@ async def test_a_message_only_partly_read_says_so(mail_auth: MailAuth, icloud: s
     read = told(await mail_auth.tools.get_message(wanted))
     assert (read["text"], read["text_cut"]) == ("The whole text.", False)
     assert read["note"].startswith("only the beginning of this message was read")
+    # The file is named, and its size is not made up from the part that was read.
+    assert read["attachments"] == [
+        {"name": "menu.pdf", "type": "application/pdf", "size_bytes": None}
+    ]
 
 
 # mail.list_labels

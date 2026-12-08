@@ -59,3 +59,12 @@ manager on a server. It is kept in memory, sent to the mail server over TLS and 
 nowhere, as item 6 says. The gateway and the other space's worker never get it. Whether the
 mail MCP server of M5a-4 gets it too is decided there. Apple's page for these passwords is
 now `account.apple.com`.
+
+## Amendment 2026-12-08: the mail tools use the worker's access
+
+The question the amendment above left open is answered by ADR 0003's amendment of the same
+day: the mail server runs inside the space's worker and uses the access the worker holds.
+So item 6 now reads: the iCloud app-specific password is read from the secret manager by
+the worker of its space only, which uses it for the sync and for the mail tools. Nothing
+else holds it. The same goes for the key that opens a stored Google token (item 1).
+

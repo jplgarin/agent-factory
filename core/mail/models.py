@@ -60,7 +60,8 @@ class Attachment(BaseModel):
     # Chosen by the sender.
     name: str = Field(max_length=MAX_FILENAME_CHARS)
     content_type: str = Field(max_length=MAX_CONTENT_TYPE_CHARS)
-    size_bytes: int = Field(ge=0)
+    # None where it is not known: the message was not read as far as the file's end.
+    size_bytes: int | None = Field(ge=0)
 
 
 class BodySource(StrEnum):
