@@ -71,6 +71,8 @@ STATUS_ITEMS = ("MESSAGES", "UIDNEXT", "UIDVALIDITY", "HIGHESTMODSEQ")
 
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"|(\S+)')
 _FETCH = re.compile(r"(?P<set>[0-9,:*]+) \((?P<items>.*)\)")
+# RFC 3501: a part of the message, from an octet on and so many octets long.
+_BODY = re.compile(r"BODY\.PEEK\[\]<(?P<start>\d+)\.(?P<length>\d+)>")
 _FIELDS = re.compile(r"BODY\.PEEK\[HEADER\.FIELDS \((?P<names>[^)]*)\)\]")
 
 
@@ -110,6 +112,8 @@ class FakeMessage:
     size: int = 2048
     # The number of its last change (RFC 7162).
     modseq: int = 0
+    # The whole message as it travelled, for the ones that were delivered with a body.
+    raw: bytes | None = None
 
 
 @dataclass
@@ -332,7 +336,7 @@ class _Connection(socketserver.StreamRequestHandler):
         if match is None:
             return None
         items = match.group("items")
-        fields = _FIELDS.search(items)
+        fields, body = _FIELDS.search(items), _BODY.search(items)
         order = sorted(folder.messages)
         answers: list[bytes] = []
         for uid in self._wanted(folder, match.group("set")):
@@ -360,6 +364,11 @@ class _Connection(socketserver.StreamRequestHandler):
                 )
                 block += b"\r\n"
                 answer += f" BODY[HEADER.FIELDS ({names})] {{{len(block)}}}\r\n".encode() + block
+            if body is not None and not cast("_Server", self.server).fake.leaves_out_the_body:
+                start, length = int(body.group("start")), int(body.group("length"))
+                piece = (found.raw or b"")[start : start + length]
+                # The answer names where the piece begins, and not how long it was asked.
+                answer += f" BODY[]<{start}> {{{len(piece)}}}\r\n".encode() + piece
             answers.append(answer + b")")
         return answers
 
@@ -405,6 +414,8 @@ class FakeImap:
     # Whether a message that leaves a folder takes a number of change. A server with
     # QRESYNC does. The sync must not depend on it.
     removal_is_numbered: bool = True
+    # Answer a fetch of a message's content without the content.
+    leaves_out_the_body: bool = False
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     stopping: threading.Event = field(default_factory=threading.Event, repr=False)
     _server: _Server | None = field(default=None, repr=False)
@@ -475,12 +486,21 @@ class FakeImap:
         days_old: float = 1,
         size: int = 2048,
         headers: list[tuple[str, bytes]] | None = None,
+        raw: bytes | None = None,
     ) -> int:
-        """Put a message into a folder and return its UID."""
+        """Put a message into a folder and return its UID. With `raw`, the whole message
+        as it travelled: its header is what the server then reports."""
         with self.lock:
             box = self.folders[folder]
             uid = box.uidnext
             box.uidnext += 1
+            if raw is not None:
+                head = raw.split(b"\r\n\r\n", 1)[0].replace(b"\r\n ", b" ").replace(b"\r\n\t", b" ")
+                headers = [
+                    (name.decode(), value.strip())
+                    for name, _, value in (line.partition(b":") for line in head.split(b"\r\n"))
+                ]
+                size = len(raw)
             if headers is None:
                 headers = [
                     ("Received", b"from mx.example.net by mail.example.org"),
@@ -496,7 +516,7 @@ class FakeImap:
                 if cc is not None:
                     headers.insert(3, ("Cc", cc.encode()))
             box.messages[uid] = FakeMessage(
-                uid, headers, set(flags), NOW - timedelta(days=days_old), size, box.changed()
+                uid, headers, set(flags), NOW - timedelta(days=days_old), size, box.changed(), raw
             )
             return uid
 

@@ -248,8 +248,10 @@ overloaded API are tested against the stub only), long prompts, Haiku's higher p
 
 ## MCP client
 
-Every integration is an MCP server started by one space's worker as a child process and reached
-over stdin and stdout (ADR 0003). `integrations/mcp_client/client.py` does three things:
+Every integration is an MCP server of one space's worker (ADR 0003). It runs as a child process
+reached over stdin and stdout, or inside the worker itself, which is where the mail server runs
+([MAIL_TOOLS.md](MAIL_TOOLS.md#where-the-tools-run)). `integrations/mcp_client/client.py` does
+three things:
 
 1. **Checks the server on start-up.** The tools it lists are compared with the definitions
    written in this repository. The server is refused if it offers a tool we do not define,
@@ -263,6 +265,11 @@ over stdin and stdout (ADR 0003). `integrations/mcp_client/client.py` does three
    plus PATH and the like. The worker's own variables, such as its database URL, are not
    passed on. `McpToolExecutor` belongs to one space and refuses servers and commands of the
    other.
+
+A server inside the worker gets a connection for each call, made and ended by the task that
+calls. A connection that cannot be made is a tool that cannot be reached, and is logged as
+`mcp_connection_failed`. An answer that was already given stands if only the end of its
+connection went wrong: saying the tool could not be reached would have it run again.
 
 The executor checks the arguments against the input model again before the call. The tool
 activity decides the policy again at that point

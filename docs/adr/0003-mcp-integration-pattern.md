@@ -48,3 +48,35 @@ M2 implemented the client side in `integrations/mcp_client` ([RUNTIME.md](../RUN
 - Injection tests (SPEC 5.3): an email instructing the agent to call an undeclared or disabled tool results in a policy denial recorded in the audit log, and no MCP call.
 
 Checked in M2: the client API of `mcp` 2.3.0 for long-lived stdio sessions (amendment 3).
+
+## Amendment 2026-12-08: the mail server runs inside the worker
+
+Decided by the owner on 2026-12-08, before the mail tools were built (M5a-4a). Decision 3
+says each space's worker starts its MCP servers as child processes with only that space's
+credentials in their environment. For the mail server that is changed:
+
+1. **The mail server runs in the worker's own process.** Since M5a-2 the worker holds its
+   space's access to its mailboxes, because the sync runs there: the key that opens the
+   stored Google token, the Google client and the iCloud password. A child process would
+   have needed its own copy of all three and of the database login. It would have added a
+   second holder of the same secrets inside the same container, and no separation: what
+   decision 3 wanted to keep apart is already together.
+2. **What decision 3 protects still holds.** Each space has its own worker, in its own
+   container, with only its own space's credentials. Nothing listens on the network.
+3. **The tools are still reached through the MCP client** (SPEC 3). The worker checks the
+   server against this repository's tool definitions at its start, as decision 1 says, and
+   builds its tool registry from what passed. Risk and permissions are decided from the
+   definitions, never by the server.
+4. **A connection for each call.** For a server in the same process a connection costs
+   next to nothing. Each call makes one and ends it, in the task that calls. No connection
+   is left standing that could end between two calls and stay ended until the worker is
+   started again.
+5. **A child process over stdio stays the way for a server that needs nothing of the
+   worker**, such as the documents server. The client does both.
+
+Known limit: the MCP library describes its in-process connection as a facility for tests.
+It is a public part of the library, and the tests here exercise it: several calls at once,
+a call that takes too long, and a connection that breaks while it is made, used or ended.
+An update of the library that changes it fails those tests
+([MAIL_TOOLS.md](../MAIL_TOOLS.md#where-the-tools-run)).
+

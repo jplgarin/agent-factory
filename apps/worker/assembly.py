@@ -1,11 +1,14 @@
 """Builds what one space's worker runs with, from its settings and the configuration.
 
 A worker holds only its own space's things: its database role, its Anthropic key, its
-folder of the private configuration and, from M5a, its MCP servers (ADR 0002, 0003).
+folder of the private configuration, its access to its mailboxes and its MCP servers
+(ADR 0002, 0003).
 """
 
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -16,14 +19,23 @@ from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
-from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailSyncActivities
+from apps.worker.mail_sync import (
+    GoogleAccess,
+    ImapAccess,
+    Mailboxes,
+    MailReach,
+    MailSyncActivities,
+)
+from apps.worker.mail_tools import MailTools
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
+from core.domain.tool import ToolDefinition
 from core.llm.models import LLMRequest, LLMResponse
 from core.llm.provider import LLMError, LLMProvider
 from core.memory.embedding import EmbeddingProvider
 from core.orchestration.registry import AgentRegistry
+from core.runtime.ports import ToolExecutor
 from core.tools.registry import ToolRegistry
 from db.engine import create_engine
 from integrations.crypto.envelope import KeyRing
@@ -32,7 +44,9 @@ from integrations.embeddings.models import DEFAULT_MODEL, EmbeddingModel
 from integrations.google.oauth import GoogleOAuth
 from integrations.llm.anthropic.pricing import PRICES
 from integrations.llm.anthropic.provider import AnthropicProvider
-from integrations.mcp_client.client import McpToolExecutor
+from integrations.mail.server import SERVER_NAME, mail_server
+from integrations.mail.tools import READ_TOOLS
+from integrations.mcp_client.client import McpToolExecutor, McpToolServer
 
 # One attempt at a model call, a little under what the workflow allows an attempt.
 LLM_TIMEOUT_S = 280.0
@@ -80,16 +94,19 @@ class LazyEmbeddings:
 
 
 def build_catalog(
-    space: Space, config_dir: Path, specs: tuple[AgentSpec, ...] | None = None
+    space: Space,
+    config_dir: Path,
+    specs: tuple[AgentSpec, ...] | None = None,
+    tools: Iterable[ToolDefinition] = (),
 ) -> Catalog:
-    """The agents and tools of one space. No tool exists yet: the first MCP servers, and
-    with them the first tool definitions, arrive in M5a."""
+    """The agents and tools of one space. `tools` are the definitions of the tools its
+    MCP servers run, once those servers have been checked against them."""
     known = load_agent_specs() if specs is None else specs
     own = tuple(spec for spec in known if space in spec.spaces)
     return Catalog(
         space=space,
         agents=AgentRegistry(space, known, load_agent_permissions(config_dir, space)),
-        tools=ToolRegistry(space, ()),
+        tools=ToolRegistry(space, tools),
         outputs=load_output_models(own),
         prices=PRICES,
     )
@@ -154,20 +171,29 @@ def build_mailbox_auth(
     )
 
 
-def build_mail_sync(
+@dataclass(frozen=True)
+class MailParts:
+    """What reaching this space's mailboxes takes. Built once and shared by the sync and
+    the mail tools, so the worker has one cache of access tokens and one holder of the
+    iCloud password."""
+
+    mailboxes: Mailboxes
+    access: GoogleAccess | None
+    http: httpx.AsyncClient
+    imap: ImapAccess | None
+
+
+def build_mail_parts(
     settings: WorkerSettings, engine: AsyncEngine, http: httpx.AsyncClient
-) -> MailSyncActivities:
-    """What keeps the copies of this space's mailboxes up to date. Without a key or a
-    Google client the worker still starts, and the sync of a Google mailbox ends as
+) -> MailParts:
+    """Without a key or a Google client the worker still starts, and a Google mailbox is
     `not_configured`. The same goes for an iCloud mailbox without its password."""
     config_dir, space = settings.config_dir, settings.space
     keys, google = build_keys(settings), build_google(settings, http)
     access = None
     if keys is not None and google is not None:
         access = GoogleAccess(space=space, engine=engine, keys=keys, google=google)
-    return MailSyncActivities(
-        space=space,
-        engine=engine,
+    return MailParts(
         mailboxes=lambda: load_mailboxes(config_dir, space),
         access=access,
         http=http,
@@ -175,15 +201,69 @@ def build_mail_sync(
     )
 
 
+def build_mail_sync(
+    settings: WorkerSettings,
+    engine: AsyncEngine,
+    http: httpx.AsyncClient,
+    parts: MailParts | None = None,
+) -> MailSyncActivities:
+    """What keeps the copies of this space's mailboxes up to date."""
+    parts = parts or build_mail_parts(settings, engine, http)
+    return MailSyncActivities(
+        space=settings.space,
+        engine=engine,
+        mailboxes=parts.mailboxes,
+        access=parts.access,
+        http=parts.http,
+        imap=parts.imap,
+    )
+
+
+def build_mail_tools(settings: WorkerSettings, engine: AsyncEngine, parts: MailParts) -> MailTools:
+    """What does the work of this space's mail tools, with the same access to its
+    mailboxes as its sync."""
+    reach = MailReach(
+        space=settings.space,
+        engine=engine,
+        mailboxes=parts.mailboxes,
+        access=parts.access,
+        http=parts.http,
+        imap=parts.imap,
+    )
+    return MailTools(space=settings.space, engine=engine, reach=reach)
+
+
+def build_tool_servers(
+    settings: WorkerSettings, engine: AsyncEngine, parts: MailParts
+) -> tuple[McpToolServer, ...]:
+    """This space's MCP servers, not yet checked. The mail server runs inside the worker:
+    it needs the access to the mailboxes that the worker holds for the sync, and a child
+    process would only hold a second copy of it (ADR 0003, amendment of 2026-12-08)."""
+    mail = mail_server(build_mail_tools(settings, engine, parts))
+    return (McpToolServer.in_process(settings.space, SERVER_NAME, READ_TOOLS, mail),)
+
+
+async def open_tools(
+    stack: AsyncExitStack, space: Space, servers: Sequence[McpToolServer]
+) -> McpToolExecutor:
+    """Check each server against the definitions of its tools and return what runs the
+    space's tool calls on them. The servers stay open until `stack` is closed."""
+    opened = [await stack.enter_async_context(server) for server in servers]
+    return McpToolExecutor(space, opened)
+
+
 def build_activities(
-    settings: WorkerSettings, catalog: Catalog, engine: AsyncEngine
+    settings: WorkerSettings,
+    catalog: Catalog,
+    engine: AsyncEngine,
+    tools: ToolExecutor | None = None,
 ) -> RunActivities:
     models_dir = settings.embedding_models_dir
     return RunActivities(
         catalog=catalog,
         engine=engine,
         llm=build_llm(settings),
-        tools=McpToolExecutor(settings.space, []),
+        tools=tools or McpToolExecutor(settings.space, []),
         contexts=ConfigDirContexts(settings.config_dir),
         embedder=LazyEmbeddings(
             DEFAULT_MODEL, lambda: FastembedProvider(DEFAULT_MODEL, models_dir=models_dir)

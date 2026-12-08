@@ -2,7 +2,8 @@
 
 How the system reads a mailbox and keeps a copy of its inbox and sent mail (SPEC 1, 3 and
 5.2, ADR 0001 decision 8, ADR 0006). This is the second and third part of M5a: Gmail, and
-iCloud Mail over IMAP, behind one interface. The mail tools the agents use come after that.
+iCloud Mail over IMAP, behind one interface. The tools an agent reads mail with are in
+[MAIL_TOOLS.md](MAIL_TOOLS.md).
 [MAILBOXES.md](MAILBOXES.md) describes how a mailbox is configured and authorised.
 
 | Part | Where |
@@ -492,8 +493,8 @@ been gone through for it line by line, which is recorded for M7.
 
 - **Mail older than the window is not copied** by the first sync. A message that was copied
   stays on record after it leaves the window.
-- **Labels are Gmail's label IDs**, such as `INBOX` or `Label_12`. Their names come with the
-  mail tools.
+- **Labels are Gmail's label IDs**, such as `INBOX` or `Label_12`. `mail.list_labels` gives
+  their names ([MAIL_TOOLS.md](MAIL_TOOLS.md)).
 - **Text no database could store is taken out of a message**: a NUL character, or half of
   a character pair. A sender can put either into a header, and one such message must not
   stop the sync of a mailbox.

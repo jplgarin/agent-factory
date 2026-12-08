@@ -265,7 +265,8 @@ What an agent may touch in one space, such as its mailbox IDs, is private and is
 spec. It is read from `spaces/<space>/agents.yaml` in the configuration directory.
 
 Today there are two agents, the orchestrator of each space. Neither can delegate yet: the
-first specialist, the email agent, arrives in M5.
+first specialist, the email agent, arrives in M5b. The first tools exist since M5a-4a, the
+mail tools that read ([MAIL_TOOLS.md](MAIL_TOOLS.md)), and no agent declares them yet.
 
 ## One worker per space
 
@@ -277,6 +278,7 @@ A worker process serves one space (ADR 0002). It holds only that space's things:
 | Model | Its own space's Anthropic key | The other space's key |
 | Configuration | Its own space's folder, read-only | The other space's folder |
 | Agents and tools | Its own space's catalog | Any agent or tool of the other space |
+| Mailboxes | Its own space's access to them, for the sync and for the mail tools | The other space's access |
 | Temporal | Its own space's namespace and queue | |
 
 A request for the other space that reaches a worker is refused by every activity, and the

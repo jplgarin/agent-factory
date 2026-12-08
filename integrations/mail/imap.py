@@ -40,6 +40,7 @@ from core.mail.models import (
     MAX_SUBJECT_CHARS,
     Changes,
     Listing,
+    MessageContent,
     MessageMeta,
 )
 from core.mail.provider import (
@@ -48,6 +49,7 @@ from core.mail.provider import (
     MailUnavailableError,
     PageExpiredError,
 )
+from integrations.mail.content import compose, leaves_of_raw
 from integrations.mail.text import cut, split_addresses
 
 IMAPS_PORT = 993
@@ -65,6 +67,9 @@ CONDSTORE = b"CONDSTORE"
 # RFC 7162 asks a server with CONDSTORE to take command lines of 8192 octets.
 MAX_UID_SET_CHARS = 4000
 HEADER_FIELDS = "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID)]"
+# How much of a message is read to find its text. The text comes before the files in
+# nearly every message, and a file is never needed.
+BODY_BYTES = 262_144
 MESSAGE_ITEMS = ("FLAGS", "INTERNALDATE", "RFC822.SIZE", HEADER_FIELDS)
 INBOX = "INBOX"
 INBOX_KEY = "inbox"
@@ -655,6 +660,36 @@ class ImapSession:
             except (KeyError, ValueError, TypeError):
                 raise MailUnavailableError("a message that cannot be read") from None
 
+    def content(self, provider_id: str) -> MessageContent | None:
+        """What a message says, or None if it is no longer there. Its beginning is read
+        with BODY.PEEK, which does not mark it as read."""
+        found = _MESSAGE.fullmatch(provider_id)
+        if found is None:
+            return None
+        key, validity, uid = found.group("key"), int(found["validity"]), int(found["uid"])
+        with self._busy:
+            if key not in self._keys() or self._examine(key) != validity:
+                return None
+            with _talking("no answer"):
+                answer = self._client.fetch([uid], [f"BODY.PEEK[]<0.{BODY_BYTES}>", "RFC822.SIZE"])
+            item = answer.get(uid)
+            if not isinstance(item, dict):
+                return None
+            try:
+                return _content(item)
+            except (ValueError, TypeError):
+                raise MailUnavailableError("a message that cannot be read") from None
+
+
+def _content(item: dict[bytes, Any]) -> MessageContent:
+    raw = next((value for name, value in item.items() if name.upper().startswith(b"BODY[]")), None)
+    if not isinstance(raw, bytes):
+        raise TypeError("not a message")
+    size = item.get(b"RFC822.SIZE")
+    # Without a size, a full measure is taken for a message that goes on.
+    whole = size <= len(raw) if isinstance(size, int) else len(raw) < BODY_BYTES
+    return compose(leaves_of_raw(raw, cut_short=not whole), cut_short=not whole)
+
 
 def _message(key: str, validity: int, uid: int, item: dict[bytes, Any]) -> MessageMeta:
     raw = next(
@@ -738,6 +773,9 @@ class ImapProvider:
 
     async def fetch(self, provider_id: str) -> MessageMeta | None:
         return await asyncio.to_thread(self._session.message, provider_id)
+
+    async def content(self, provider_id: str) -> MessageContent | None:
+        return await asyncio.to_thread(self._session.content, provider_id)
 
     async def changes(self, *, cursor: str, page: str | None) -> Changes:
         if self._known is None:

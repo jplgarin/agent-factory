@@ -1,0 +1,323 @@
+"""What the mail tools do, for one space (SPEC 5.1). It runs inside the space's worker,
+which already holds the space's access to its mailboxes for the sync (ADR 0003, amendment
+of 2026-12-08).
+
+These are the tools that read:
+
+- `mail.search` looks at the copy of a mailbox the sync keeps, and asks the provider
+  nothing.
+- `mail.get_message` takes who, when and what about from the copy, and reads the text of
+  that one message from the provider. Only a message the copy holds can be read.
+- `mail.list_labels` asks Gmail for its labels. A mailbox without labels of its own lists
+  the marks its copied messages carry.
+
+A tool that cannot do its work says why in a fixed sentence. None of these sentences holds
+anything out of a message, an address or a provider's own words. Everything a tool hands
+back that came out of a mailbox is data for the model, and is fenced as such by the runtime.
+"""
+
+import asyncio
+import json
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any
+
+import structlog
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from apps.worker.mail_messages import SyncOutcome
+from apps.worker.mail_sync import MailReach, NoAccessError, raised_at
+from core.domain.mail import Mailbox, MailProviderKind
+from core.domain.space import Space
+from core.mail.models import MessageContent, MessageMeta
+from core.mail.provider import (
+    MailAuthError,
+    MailCredentialRefusedError,
+    MailRateLimitedError,
+    MailUnavailableError,
+)
+from db.mail import MessageFilter, find_messages, get_message, labels_in_use
+from integrations.mail.server import FAILED, ToolAnswer
+from integrations.mail.tools import (
+    GET_MESSAGE_TOOL,
+    LIST_LABELS_TOOL,
+    SEARCH_TOOL,
+    GetMessageInput,
+    ListLabelsInput,
+    SearchInput,
+)
+
+log = structlog.get_logger(__name__)
+
+# The longest a tool waits for a provider. Under the shortest time limit of a tool that
+# asks one, so the tool answers for itself before its caller gives up on it.
+PROVIDER_BUDGET_S = 20.0
+# Room left in an answer for what is added around its list or its text.
+MARGIN_CHARS = 200
+# How much of each field of a found message is shown. A sender can make any of them long.
+SHOWN_SENDER_CHARS = 200
+SHOWN_SUBJECT_CHARS = 300
+SHOWN_PREVIEW_CHARS = 300
+SHOWN_RECIPIENTS = 3
+SHOWN_RECIPIENT_CHARS = 120
+SHOWN_LABELS = 20
+SHOWN_ATTACHMENTS = 20
+SHOWN_FILENAME_CHARS = 120
+MAX_LABELS_LISTED = 500
+
+# Why a tool could not do its work. Each is a whole answer.
+NO_CONFIGURATION = "the mailboxes of this space cannot be read from its configuration right now"
+NO_SUCH_MAILBOX = "this space has no mailbox with this ID"
+NOT_CONNECTED = "the mailbox is not connected: the owner has not given this system access to it"
+ACCESS_REFUSED = (
+    "the provider refuses the access this system holds for the mailbox;"
+    " the owner has to renew it before it can be read"
+)
+REFUSED_FOR_NOW = "the provider refused the request; it may work later"
+RATE_LIMITED = "the provider asks for fewer requests; try again later"
+NO_ANSWER = "the provider did not answer; try again later"
+TOO_SLOW = "the provider took too long to answer; try again later"
+NO_SUCH_MESSAGE = (
+    "the mailbox's copy holds no message with this ID; use mail.search to find messages"
+)
+MESSAGE_GONE = "the message no longer exists in the mailbox"
+
+_REFUSED = frozenset({SyncOutcome.CREDENTIAL_REFUSED, SyncOutcome.CLIENT_REFUSED})
+
+
+def _text(document: Mapping[str, Any]) -> str:
+    # Compact, and with every character as it is: a model reads this, not a browser.
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
+
+
+def _short(value: str, limit: int) -> str:
+    return value if len(value) <= limit else value[:limit]
+
+
+def _found(message: MessageMeta) -> dict[str, Any]:
+    """A message as `mail.search` shows it: enough to choose, cut to a size."""
+    shown: dict[str, Any] = {
+        "id": message.provider_id,
+        "received_at": message.received_at.isoformat(),
+        "from": _short(message.sender, SHOWN_SENDER_CHARS),
+        "to": [_short(r, SHOWN_RECIPIENT_CHARS) for r in message.recipients[:SHOWN_RECIPIENTS]],
+        "subject": _short(message.subject, SHOWN_SUBJECT_CHARS),
+        "preview": _short(message.snippet, SHOWN_PREVIEW_CHARS),
+        "unread": message.unread,
+        "in_inbox": message.in_inbox,
+        "in_sent": message.in_sent,
+        "labels": list(message.labels[:SHOWN_LABELS]),
+    }
+    if len(message.recipients) > SHOWN_RECIPIENTS:
+        shown["to_more"] = len(message.recipients) - SHOWN_RECIPIENTS
+    return shown
+
+
+def _fitting(items: Sequence[dict[str, Any]], room: int) -> list[dict[str, Any]]:
+    """As many of `items`, from the first, as fit into `room` characters of an answer."""
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        room -= len(_text(item)) + 1
+        if room < 0:
+            break
+        kept.append(item)
+    return kept
+
+
+class MailTools:
+    """Does the work of the mail tools for the mailboxes of one space."""
+
+    def __init__(
+        self,
+        *,
+        space: Space,
+        engine: AsyncEngine,
+        reach: MailReach,
+        provider_budget_s: float = PROVIDER_BUDGET_S,
+    ) -> None:
+        self._space = space
+        self._engine = engine
+        self._reach = reach
+        self._provider_budget_s = provider_budget_s
+
+    def _mailbox(self, mailbox_id: str) -> tuple[Mailbox, Sequence[Mailbox]] | str:
+        """The mailbox as the space's configuration names it now, with the others of the
+        space, or the reason there is none. The policy engine has already checked that
+        the agent may name it. This checks that it exists here."""
+        mailboxes = self._reach.configured()
+        if mailboxes is None:
+            return NO_CONFIGURATION
+        mailbox = next((m for m in mailboxes if m.id == mailbox_id), None)
+        if mailbox is None or mailbox.space is not self._space:
+            return NO_SUCH_MAILBOX
+        return mailbox, mailboxes
+
+    async def _guarded(
+        self, tool: str, mailbox_id: str, work: Callable[[], Awaitable[ToolAnswer]]
+    ) -> ToolAnswer:
+        """Do a tool's work and turn every way it can go wrong into an answer."""
+        try:
+            return await work()
+        except NoAccessError as error:
+            reason = ACCESS_REFUSED if error.outcome in _REFUSED else NOT_CONNECTED
+        except MailCredentialRefusedError:
+            reason = ACCESS_REFUSED
+        except MailAuthError:
+            reason = REFUSED_FOR_NOW
+        except MailRateLimitedError:
+            reason = RATE_LIMITED
+        except MailUnavailableError:
+            reason = NO_ANSWER
+        except TimeoutError:
+            reason = TOO_SLOW
+        except Exception as error:
+            # Something this code did not foresee. The log gets the kind of error and
+            # where it was raised, and not what it said: it can quote a message.
+            log.error(
+                "mail_tool_failed",
+                tool=tool,
+                mailbox_id=mailbox_id,
+                error=type(error).__name__,
+                raised_at=raised_at(error),
+            )
+            return ToolAnswer(FAILED, is_error=True)
+        log.warning("mail_tool_refused", tool=tool, mailbox_id=mailbox_id, reason=reason)
+        return ToolAnswer(reason, is_error=True)
+
+    # mail.search
+
+    async def search(self, wanted: SearchInput) -> ToolAnswer:
+        return await self._guarded(
+            SEARCH_TOOL.name, wanted.mailbox_id, lambda: self._search(wanted)
+        )
+
+    async def _search(self, wanted: SearchInput) -> ToolAnswer:
+        found = self._mailbox(wanted.mailbox_id)
+        if isinstance(found, str):
+            return ToolAnswer(found, is_error=True)
+        mailbox, _ = found
+        which = MessageFilter(
+            words=tuple((wanted.text or "").split()),
+            sender=wanted.sender,
+            received_after=wanted.received_after,
+            received_before=wanted.received_before,
+            unread=wanted.unread,
+            in_inbox=True if wanted.folder == "inbox" else None,
+            in_sent=True if wanted.folder == "sent" else None,
+            label=wanted.label,
+        )
+        async with self._engine.connect() as conn:
+            # One more than asked for, to know whether there are more.
+            messages = await find_messages(
+                conn, self._space, mailbox.id, which, limit=wanted.limit + 1
+            )
+        items = [_found(message) for message in messages[: wanted.limit]]
+        room = SEARCH_TOOL.max_output_chars - MARGIN_CHARS
+        shown = _fitting(items, room)
+        return ToolAnswer(
+            _text(
+                {
+                    "mailbox_id": mailbox.id,
+                    "messages": shown,
+                    # More fit the question than are shown: ask for less at a time, or
+                    # for what was received before the last one shown.
+                    "more": len(messages) > len(shown),
+                }
+            )
+        )
+
+    # mail.get_message
+
+    async def get_message(self, wanted: GetMessageInput) -> ToolAnswer:
+        return await self._guarded(
+            GET_MESSAGE_TOOL.name, wanted.mailbox_id, lambda: self._get_message(wanted)
+        )
+
+    async def _get_message(self, wanted: GetMessageInput) -> ToolAnswer:
+        found = self._mailbox(wanted.mailbox_id)
+        if isinstance(found, str):
+            return ToolAnswer(found, is_error=True)
+        mailbox, mailboxes = found
+        async with self._engine.connect() as conn:
+            message = await get_message(conn, self._space, mailbox.id, wanted.message_id)
+        if message is None:
+            # What the sync does not keep, a tool does not read: a draft, spam, a message
+            # of another folder, or an ID that is none.
+            return ToolAnswer(NO_SUCH_MESSAGE, is_error=True)
+        async with self._reach.reading(mailbox, mailboxes) as reader:
+            async with asyncio.timeout(self._provider_budget_s):
+                content = await reader.content(message.provider_id)
+        if content is None:
+            return ToolAnswer(MESSAGE_GONE, is_error=True)
+        return ToolAnswer(self._shown(mailbox, message, content, wanted.max_chars))
+
+    @staticmethod
+    def _shown(mailbox: Mailbox, message: MessageMeta, content: MessageContent, limit: int) -> str:
+        files = [
+            {
+                "name": _short(file.name, SHOWN_FILENAME_CHARS),
+                "type": file.content_type,
+                "size_bytes": file.size_bytes,
+            }
+            for file in content.attachments[:SHOWN_ATTACHMENTS]
+        ]
+        document: dict[str, Any] = {
+            "mailbox_id": mailbox.id,
+            **_found(message),
+            "text": "",
+            # "plain": as the sender wrote it. "html": taken out of a web page.
+            "text_from": content.source.value,
+            "text_cut": False,
+            "attachments": files,
+        }
+        del document["preview"]
+        if len(content.attachments) > len(files):
+            document["attachments_more"] = len(content.attachments) - len(files)
+        if content.partial:
+            document["note"] = (
+                "only the beginning of this message was read:"
+                " text may be missing at the end, and so may attachments"
+            )
+        document["text_cut"] = content.truncated or len(content.text) > limit
+        # What is left for the text once everything else is written down.
+        room = max(0, GET_MESSAGE_TOOL.max_output_chars - MARGIN_CHARS - len(_text(document)))
+        text = content.text[:limit]
+        while True:
+            # A quote or a line break takes two characters once written down, so text can
+            # need up to twice its length.
+            needed = len(json.dumps(text, ensure_ascii=False)) - 2
+            if needed <= room:
+                break
+            text = text[: len(text) * room // needed]
+            document["text_cut"] = True
+        document["text"] = text
+        return _text(document)
+
+    # mail.list_labels
+
+    async def list_labels(self, wanted: ListLabelsInput) -> ToolAnswer:
+        return await self._guarded(
+            LIST_LABELS_TOOL.name, wanted.mailbox_id, lambda: self._list_labels(wanted)
+        )
+
+    async def _list_labels(self, wanted: ListLabelsInput) -> ToolAnswer:
+        found = self._mailbox(wanted.mailbox_id)
+        if isinstance(found, str):
+            return ToolAnswer(found, is_error=True)
+        mailbox, _ = found
+        if mailbox.provider is MailProviderKind.GMAIL:
+            async with asyncio.timeout(self._provider_budget_s):
+                labels = await self._reach.gmail(mailbox).labels()
+            items = [
+                {"id": label.id, "name": label.name, "kind": "system" if label.system else "user"}
+                for label in labels
+            ]
+        else:
+            # No labels of its own. What its messages carry are the server's marks.
+            async with self._engine.connect() as conn:
+                marks = await labels_in_use(conn, self._space, mailbox.id)
+            items = [{"id": mark, "name": mark, "kind": "mark"} for mark in marks]
+        room = LIST_LABELS_TOOL.max_output_chars - MARGIN_CHARS
+        shown = _fitting(items[:MAX_LABELS_LISTED], room)
+        return ToolAnswer(
+            _text({"mailbox_id": mailbox.id, "labels": shown, "more": len(items) > len(shown)})
+        )

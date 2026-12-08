@@ -1,5 +1,6 @@
 import asyncio
 import signal
+from contextlib import AsyncExitStack
 
 import httpx
 import structlog
@@ -20,8 +21,11 @@ from apps.worker.assembly import (
     build_activities,
     build_catalog,
     build_engine,
+    build_mail_parts,
     build_mail_sync,
     build_mailbox_auth,
+    build_tool_servers,
+    open_tools,
 )
 from apps.worker.health_server import HealthServer
 from apps.worker.schedules import set_up_sync_schedules
@@ -43,19 +47,28 @@ async def run(settings: WorkerSettings) -> None:
         # The worker still starts, and reports itself as not ready until this is put
         # right: `docker compose ps` shows it as unhealthy, and `make up` fails.
         log.error("configuration_unusable", problem=problem, hint=CONFIGURATION_HINT)
-    catalog = build_catalog(space, settings.config_dir)
-    worker_catalog.install(catalog)
     engine = build_engine(settings)
+    google_http = httpx.AsyncClient(timeout=GOOGLE_TIMEOUT_S)
+    mail = build_mail_parts(settings, engine, google_http)
+    # A server that does not match this repository's definitions of its tools stops the
+    # worker here, before any run.
+    servers = AsyncExitStack()
+    tools = await open_tools(servers, space, build_tool_servers(settings, engine, mail))
+    catalog = build_catalog(space, settings.config_dir, tools=tools.definitions())
+    worker_catalog.install(catalog)
     client = await Client.connect(
         settings.temporal_address,
         namespace=space.temporal_namespace,
         data_converter=DATA_CONVERTER,
     )
-    google_http = httpx.AsyncClient(timeout=GOOGLE_TIMEOUT_S)
     mailbox_auth = build_mailbox_auth(settings, engine, google_http)
-    mail_sync = build_mail_sync(settings, engine, google_http)
+    mail_sync = build_mail_sync(settings, engine, google_http, mail)
     worker = build_worker(
-        client, space, build_activities(settings, catalog, engine), mailbox_auth, mail_sync
+        client,
+        space,
+        build_activities(settings, catalog, engine, tools),
+        mailbox_auth,
+        mail_sync,
     )
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))
 
@@ -78,6 +91,7 @@ async def run(settings: WorkerSettings) -> None:
         task_queue=space.task_queue,
         health_port=port,
         agents=[agent.id for agent in catalog.agents.instances()],
+        tools=list(catalog.tools.names()),
         model_configured=settings.anthropic_api_key is not None,
         secrets_key_configured=settings.kek is not None,
         google_client_configured=settings.google_client_id is not None,
@@ -98,6 +112,7 @@ async def run(settings: WorkerSettings) -> None:
         if not worker_task.done():
             await worker.shutdown()
         await health.stop()
+        await servers.aclose()
         await google_http.aclose()
         await engine.dispose()
     await worker_task

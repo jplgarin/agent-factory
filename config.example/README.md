@@ -77,7 +77,9 @@ space: `prompts/orchestrator.md`.
 ## Agent permissions
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private
-and so is not in the public spec: for example the mailbox IDs of the email agent (M5).
+and so is not in the public spec. `mailboxes` lists the mailboxes whose mail an agent may
+read with the mail tools (docs/MAIL_TOOLS.md): a tool call that names any other mailbox is
+refused. For the email agent of M5b it will read:
 
 ```yaml
 agents:

@@ -32,7 +32,8 @@ from apps.gateway.runs import TemporalRuns
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
-from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailSyncActivities
+from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailReach, MailSyncActivities
+from apps.worker.mail_tools import MailTools
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from apps.worker.worker import DATA_CONVERTER, build_worker
@@ -314,7 +315,7 @@ class Harness(Bench):
         )
 
 
-async def _environment(time_skipping: bool) -> WorkflowEnvironment:
+async def environment(time_skipping: bool) -> WorkflowEnvironment:
     try:
         if time_skipping:
             return await WorkflowEnvironment.start_time_skipping(data_converter=DATA_CONVERTER)
@@ -395,6 +396,22 @@ class MailAuth:
     sync: MailSyncActivities
     http: httpx.AsyncClient
     gmail_http: httpx.AsyncClient
+    # The worker's access to the IMAP server, and what does the work of its mail tools
+    # with the same access as its sync.
+    reached: ImapAccess
+    tools: MailTools
+
+    def reach(self, **changes: Any) -> MailReach:
+        """How the worker reaches its mailboxes, with something about it changed."""
+        settings: dict[str, Any] = {
+            "space": self.space,
+            "engine": self.engine,
+            "mailboxes": lambda: self.mailboxes,
+            "access": self.access,
+            "http": self.gmail_http,
+            "imap": self.reached,
+        }
+        return MailReach(**(settings | changes))
 
     def add_mailbox(self, provider: MailProviderKind = MailProviderKind.GMAIL) -> str:
         """A mailbox no other test has touched: the tests share one database, and a worker
@@ -457,6 +474,14 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap) -> MailAuth
         http=gmail_http,
         imap=reached,
     )
+    reach = MailReach(
+        space=space,
+        engine=engine,
+        mailboxes=lambda: mailboxes,
+        access=access,
+        http=gmail_http,
+        imap=reached,
+    )
     return MailAuth(
         space,
         engine,
@@ -470,6 +495,8 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap) -> MailAuth
         sync,
         http,
         gmail_http,
+        reached,
+        MailTools(space=space, engine=engine, reach=reach),
     )
 
 
@@ -487,7 +514,7 @@ async def harness(
     request: pytest.FixtureRequest, bench: Bench, mail_auth: MailAuth
 ) -> AsyncIterator[Harness]:
     time_skipping = request.node.get_closest_marker("time_skipping") is not None
-    env = await _environment(time_skipping)
+    env = await environment(time_skipping)
     try:
         async with build_worker(
             env.client, bench.space, bench.activities, mail_auth.activities, mail_auth.sync

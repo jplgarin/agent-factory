@@ -374,6 +374,44 @@ def test_a_worker_is_ready_only_with_a_configuration_it_can_use(space: Space) ->
     assert set(ready["checks"]) == {"database", "temporal", "worker", "configuration"}
 
 
+@pytest.mark.parametrize("space", list(Space))
+def test_each_worker_starts_with_its_mail_tools(space: Space) -> None:
+    """A worker checks its mail server against the tools this repository defines before it
+    takes any work, and says at its start which tools it runs."""
+    logs = subprocess.run(  # noqa: S603
+        ["docker", "compose", "logs", "--no-log-prefix", f"worker-{space.value}"],  # noqa: S607
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    starts = [json.loads(line) for line in logs.stdout.splitlines() if '"worker_starting"' in line]
+    assert starts, "the worker never said that it started"
+    assert starts[-1]["tools"] == ["mail.get_message", "mail.list_labels", "mail.search"]
+
+
+def test_the_read_check_runs_inside_a_workers_container() -> None:
+    """The check the owner runs on a real mailbox (docs/MAIL_TOOLS.md). Here the mailbox of
+    the example configuration has no access and no copy: the search finds nothing, and the
+    labels cannot be asked for. That takes the image, the worker's settings, its database
+    role and its mail server, all for real."""
+    if _env_value("AF_GOOGLE_CLIENT_ID_PERSONAL"):
+        pytest.skip("a Google client is configured; this test checks the stack without one")
+    probe = ["python", "-m", "apps.worker.mail_probe", "personal_gmail", "--count", "2"]
+    checked = subprocess.run(  # noqa: S603
+        ["docker", "compose", "exec", "-T", "worker-personal", *probe],  # noqa: S607
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    lines = checked.stdout.splitlines()
+    assert checked.returncode == 1, checked.stderr
+    assert lines[0].startswith("mail.search: ")
+    assert lines[-1].startswith("mail.list_labels: the mailbox is not connected")
+
+
 def test_no_app_container_receives_the_superuser_password() -> None:
     """ADR 0002: checked against the rendered config, so .env and override files count too."""
     rendered = subprocess.run(

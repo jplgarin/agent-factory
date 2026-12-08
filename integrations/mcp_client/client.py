@@ -1,7 +1,9 @@
 """MCP client layer (SPEC 3, ADR 0003): how the runtime reaches its tools.
 
-Every integration is an MCP server started by one space's worker as a child process and
-spoken to over stdin and stdout. Nothing listens on the network.
+Every integration is an MCP server of one space's worker. It runs either as a child process,
+spoken to over stdin and stdout, or inside the worker itself, which is where a server
+belongs that needs what the worker already holds (ADR 0003, amendment of 2026-12-08).
+Nothing listens on the network.
 
 The server runs the tool; this repository decides everything about it. On start-up the tools
 a server lists are compared with the definitions written next to the integration, and the
@@ -13,11 +15,13 @@ harmless variables such as PATH. The worker's own secrets are not passed on.
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
+import structlog
 from mcp import Client, MCPError, StdioServerParameters, types
+from mcp.server import Server
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from core.audit.chain import canonical_json
@@ -25,6 +29,8 @@ from core.domain.space import Space
 from core.domain.tool import ToolArgumentsError, ToolDefinition
 from core.runtime.ports import ToolOutput, ToolUnavailableError
 from core.runtime.state import CallTool
+
+log = structlog.get_logger(__name__)
 
 ClientFactory = Callable[[], Client]
 
@@ -77,6 +83,8 @@ class McpToolServer:
         name: str,
         tools: Sequence[ToolDefinition],
         connect: ClientFactory,
+        *,
+        per_call: bool = False,
     ) -> None:
         self._space = space
         self._name = name
@@ -84,6 +92,8 @@ class McpToolServer:
         if len(self._tools) != len(tools):
             raise McpStartupError(f"server {name} defines a tool twice")
         self._connect = connect
+        self._per_call = per_call
+        self._checked = False
         self._stack = AsyncExitStack()
         self._client: Client | None = None
 
@@ -92,6 +102,15 @@ class McpToolServer:
         cls, space: Space, config: McpServerConfig, tools: Sequence[ToolDefinition]
     ) -> "McpToolServer":
         return cls(space, config.name, tools, lambda: Client(config.parameters()))
+
+    @classmethod
+    def in_process(
+        cls, space: Space, name: str, tools: Sequence[ToolDefinition], server: Server[Any]
+    ) -> "McpToolServer":
+        """A server that runs inside this process. Each call gets a connection of its own,
+        made and ended by the task that calls. Making one costs next to nothing here, and
+        no connection is left standing that could end between two calls and stay ended."""
+        return cls(space, name, tools, lambda: Client(server), per_call=True)
 
     @property
     def space(self) -> Space:
@@ -106,6 +125,14 @@ class McpToolServer:
         return tuple(self._tools[name] for name in sorted(self._tools))
 
     async def __aenter__(self) -> Self:
+        if self._per_call:
+            async with self._connect() as client:
+                listed = await self._listed(client)
+            # Outside the connection: an error that leaves that block comes out wrapped
+            # in a group by the tasks the connection runs in.
+            self._verify(listed)
+            self._checked = True
+            return self
         try:
             client = await self._stack.enter_async_context(self._connect())
             self._verify(await self._listed(client))
@@ -122,6 +149,7 @@ class McpToolServer:
         traceback: TracebackType | None,
     ) -> None:
         self._client = None
+        self._checked = False
         await self._stack.aclose()
 
     @staticmethod
@@ -159,9 +187,39 @@ class McpToolServer:
     async def call(
         self, tool: str, arguments: Mapping[str, JsonValue], *, timeout_s: float
     ) -> ToolOutput:
-        client = self._client
-        if client is None or tool not in self._tools:
+        if tool not in self._tools:
             raise ToolUnavailableError(tool)
+        if self._per_call:
+            if not self._checked:
+                raise ToolUnavailableError(tool)
+            return await self._call_fresh(tool, arguments, timeout_s)
+        if self._client is None:
+            raise ToolUnavailableError(tool)
+        return await self._call_on(self._client, tool, arguments, timeout_s)
+
+    async def _call_fresh(
+        self, tool: str, arguments: Mapping[str, JsonValue], timeout_s: float
+    ) -> ToolOutput:
+        """One call on a connection of its own, made and ended here."""
+        output: ToolOutput | None = None
+        try:
+            async with self._connect() as client:
+                # A tool that cannot be reached is said below. An error that leaves this
+                # block comes out wrapped in a group by the tasks the connection runs in.
+                with suppress(ToolUnavailableError):
+                    output = await self._call_on(client, tool, arguments, timeout_s)
+        except (MCPError, ExceptionGroup) as error:
+            # Not from the call, which answers for itself: the connection could not be
+            # made, or did not end cleanly. An answer that was already given stands.
+            log.error("mcp_connection_failed", server=self._name, error=type(error).__name__)
+        if output is None:
+            raise ToolUnavailableError(tool)
+        return output
+
+    @staticmethod
+    async def _call_on(
+        client: Client, tool: str, arguments: Mapping[str, JsonValue], timeout_s: float
+    ) -> ToolOutput:
         try:
             result = await client.call_tool(tool, dict(arguments), read_timeout_seconds=timeout_s)
         except MCPError as error:
