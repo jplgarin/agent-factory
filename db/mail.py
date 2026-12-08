@@ -188,6 +188,16 @@ async def message_counts(conn: AsyncConnection, space: Space) -> dict[str, int]:
     return {mailbox_id: count for mailbox_id, count in rows}
 
 
+async def present_ids(conn: AsyncConnection, space: Space, mailbox_id: str) -> list[str]:
+    """The provider's IDs of the mailbox's messages that are kept and not gone."""
+    rows = await conn.execute(
+        select(MailMessageRow.provider_id).where(
+            _own(space, mailbox_id), MailMessageRow.gone_at.is_(None)
+        )
+    )
+    return list(rows.scalars())
+
+
 async def seen_since(
     conn: AsyncConnection, space: Space, mailbox_id: str, ids: Collection[str], since: datetime
 ) -> set[str]:
@@ -358,6 +368,10 @@ class MailStore:
     async def is_refused(self) -> bool:
         async with self._engine.connect() as conn:
             return await is_refused(conn, self._space, self._mailbox_id)
+
+    async def present_ids(self) -> list[str]:
+        async with self._engine.connect() as conn:
+            return await present_ids(conn, self._space, self._mailbox_id)
 
     async def mark_unseen_gone(
         self, *, received_since: datetime | None, seen_before: datetime, now: datetime

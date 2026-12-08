@@ -1,9 +1,11 @@
 """A mailbox on an IMAP server, as a `MailProvider` (SPEC 1, ADR 0006). iCloud Mail is the
 first to use it.
 
-IMAP has no record of changes that every server keeps. The copy is therefore kept up to
-date by passes over the window: the listing says which flags each message carries, and
-only a message that is new or flagged differently is fetched.
+There are two ways to keep the copy up to date, and the server decides which. A server
+with CONDSTORE (RFC 7162) keeps a number for every change, and the sync follows that
+record: it asks what changed since the number it stopped at. A server without it is kept
+up to date by passes over the window: the listing says which flags each message carries,
+and only a message that is new or flagged differently is fetched.
 
 Nothing here changes the mailbox. A folder is opened with EXAMINE, which is read-only, a
 header is read with BODY.PEEK, which does not mark the message as read, and no command
@@ -21,9 +23,9 @@ import re
 import socket
 import ssl
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
@@ -41,6 +43,7 @@ from core.mail.models import (
     MessageMeta,
 )
 from core.mail.provider import (
+    CursorExpiredError,
     MailCredentialRefusedError,
     MailUnavailableError,
     PageExpiredError,
@@ -54,6 +57,13 @@ READ_TIMEOUT_S = 30.0
 LOGOUT_TIMEOUT_S = 5.0
 # Messages of one page of a listing. Their flags come in one answer.
 LIST_PAGE_SIZE = 100
+# Changed messages of one page of what changed. Each is then fetched.
+CHANGES_PAGE_SIZE = 50
+# What is asked about a folder to follow its changes. HIGHESTMODSEQ is CONDSTORE's.
+STATUS_ITEMS = ("UIDVALIDITY", "UIDNEXT", "MESSAGES", "HIGHESTMODSEQ")
+CONDSTORE = b"CONDSTORE"
+# RFC 7162 asks a server with CONDSTORE to take command lines of 8192 octets.
+MAX_UID_SET_CHARS = 4000
 HEADER_FIELDS = "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID)]"
 MESSAGE_ITEMS = ("FLAGS", "INTERNALDATE", "RFC822.SIZE", HEADER_FIELDS)
 INBOX = "INBOX"
@@ -77,6 +87,11 @@ _MESSAGE = re.compile(
     rf"(?P<key>{INBOX_KEY}|{_SENT_KEY})\.(?P<validity>\d{{1,10}})\.(?P<uid>\d{{1,10}})"
 )
 _PAGE = re.compile(rf"(?P<key>{INBOX_KEY}|{_SENT_KEY}):(?P<below>\d{{0,10}})")
+_CHANGES_PAGE = re.compile(rf"(?P<key>{INBOX_KEY}|{_SENT_KEY}):(?P<above>\d{{0,10}})")
+_FOLLOWED = re.compile(
+    rf"(?P<key>{INBOX_KEY}|{_SENT_KEY})\.(?P<validity>\d{{1,10}})\.(?P<modseq>\d{{1,20}})"
+    r"\.(?P<uidnext>\d{1,10})\.(?P<exists>\d{1,10})"
+)
 
 
 @dataclass(frozen=True)
@@ -111,6 +126,36 @@ class ServerFacts:
     # The folders there are, given only when the one for sent mail is missing, so that
     # the owner can name it.
     folders: tuple[str, ...] = ()
+    # The server keeps a record of changes for both folders, which the sync can follow.
+    follows: bool = False
+
+
+@dataclass(frozen=True)
+class FolderStatus:
+    """Where a folder stands, for a server that numbers every change (RFC 7162)."""
+
+    validity: int
+    # The number of the last change. Everything that changes gets a higher one.
+    modseq: int
+    uidnext: int
+    exists: int
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """The part of what changed that one call looks at."""
+
+    key: str
+    # Report the changed messages with a UID above this one.
+    above: int | None
+    # Where the folder stood at the cursor.
+    old: FolderStatus
+    # The folder to go on with after this one.
+    then: str | None
+
+
+# What the copy of the mailbox holds now: the IDs of its messages that are not gone.
+Known = Callable[[], Awaitable[Collection[str]]]
 
 
 Connect = Callable[[ImapAccount], Any]
@@ -190,6 +235,50 @@ def parse_headers(raw: bytes) -> tuple[str | None, str, tuple[str, ...], str]:
     )
 
 
+def followed_cursor(statuses: dict[str, FolderStatus]) -> str:
+    """Where both folders stand, in one word that fits a cursor."""
+    return ";".join(
+        f"{key}.{at.validity}.{at.modseq}.{at.uidnext}.{at.exists}" for key, at in statuses.items()
+    )
+
+
+def parse_followed(cursor: str) -> dict[str, FolderStatus] | None:
+    """The reverse of `followed_cursor`, or None for any other word, such as the cursor of
+    a mailbox that was kept up to date by passes."""
+    statuses: dict[str, FolderStatus] = {}
+    for part in cursor.split(";"):
+        found = _FOLLOWED.fullmatch(part)
+        if found is None:
+            return None
+        statuses[found["key"]] = FolderStatus(
+            int(found["validity"]),
+            int(found["modseq"]),
+            int(found["uidnext"]),
+            int(found["exists"]),
+        )
+    return statuses
+
+
+def uid_sets(uids: Sequence[int]) -> Iterator[str]:
+    """Sorted UIDs as IMAP sets such as `3:9,12`, each short enough for one command."""
+    parts: list[str] = []
+    length, start, last = 0, None, None
+    for uid in [*uids, None]:
+        if uid is not None and last is not None and uid == last + 1:
+            last = uid
+            continue
+        if start is not None and last is not None:
+            part = str(start) if start == last else f"{start}:{last}"
+            if parts and length + len(part) + 1 > MAX_UID_SET_CHARS:
+                yield ",".join(parts)
+                parts, length = [], 0
+            parts.append(part)
+            length += len(part) + 1
+        start = last = uid
+    if parts:
+        yield ",".join(parts)
+
+
 def _refusal_code(text: str) -> str | None:
     found = _RESPONSE_CODE.search(text)
     return found.group(1) if found else None
@@ -219,8 +308,13 @@ class ImapSession:
         self._closed = False
         self._sent: str | None = None
         self._facts: ServerFacts | None = None
-        # The folder that is open, by its key, and its UIDVALIDITY.
-        self._open_folder: tuple[str, int] | None = None
+        # Where both folders stood at the login, if the server numbers every change.
+        self._statuses: dict[str, FolderStatus] | None = None
+        # The server announced a record of changes and then refused to be asked for it.
+        self.gave_up_following = False
+        # The folder that is open, by its key, with its UIDVALIDITY and how many
+        # messages it held when it was opened.
+        self._open_folder: tuple[str, int, int] | None = None
         self._windows: dict[tuple[str, date], list[int]] = {}
 
     def __repr__(self) -> str:
@@ -270,6 +364,31 @@ class ImapSession:
         shown = tuple(cut(name, MAX_FOLDER_CHARS) for name in names[:MAX_FOLDERS_SHOWN])
         return ServerFacts(capabilities, "missing", shown), None
 
+    def _read_statuses(self, client: Any) -> dict[str, FolderStatus] | None:
+        """Where both folders stand, or None if the server keeps no record of changes
+        that could be followed. Then the mailbox is kept up to date by passes."""
+        if self._sent is None or CONDSTORE not in client.capabilities():
+            return None
+        statuses: dict[str, FolderStatus] = {}
+        for key, name in ((INBOX_KEY, INBOX), (sent_key(self._sent), self._sent)):
+            try:
+                answer = client.folder_status(name, STATUS_ITEMS)
+            except IMAPClientAbortError:
+                raise
+            except IMAPClientError:
+                # It announces the record and does not answer for it. The passes need
+                # nothing of it.
+                return None
+            numbers = [answer.get(item.encode()) for item in STATUS_ITEMS]
+            if not all(isinstance(number, int) and number >= 0 for number in numbers):
+                return None
+            validity, uidnext, exists, modseq = numbers
+            if modseq == 0:
+                # RFC 7162: this folder has no numbers for its changes.
+                return None
+            statuses[key] = FolderStatus(validity, modseq, uidnext, exists)
+        return statuses
+
     def _drop(self) -> None:
         client, self._client = self._client, None
         self._logged_in = False
@@ -294,7 +413,9 @@ class ImapSession:
             try:
                 with _talking("no answer"):
                     self._login(self._client)
-                    self._facts, self._sent = self._find_sent(self._client)
+                    facts, self._sent = self._find_sent(self._client)
+                    self._statuses = self._read_statuses(self._client)
+                    self._facts = replace(facts, follows=self._statuses is not None)
             except BaseException:
                 self._drop()
                 raise
@@ -340,28 +461,124 @@ class ImapSession:
             raise MailUnavailableError("no sent folder")
         return INBOX_KEY, sent_key(self._sent)
 
-    def _examine(self, key: str) -> int:
+    def _examine(self, key: str, *, again: bool = False) -> int:
         """Open a folder read-only, if it is not the one that is open, and return its
-        UIDVALIDITY."""
-        if self._open_folder is not None and self._open_folder[0] == key:
+        UIDVALIDITY. With `again`, also if it is: to see how it stands now."""
+        if not again and self._open_folder is not None and self._open_folder[0] == key:
             return self._open_folder[1]
         name = INBOX if key == INBOX_KEY else self._sent
         with _talking("no answer"):
             answer = self._client.select_folder(name, readonly=True)
-        validity = answer.get(b"UIDVALIDITY")
+        validity, exists = answer.get(b"UIDVALIDITY"), answer.get(b"EXISTS")
         if not isinstance(validity, int) or validity < 0:
             raise MailUnavailableError("no UIDVALIDITY")
-        self._open_folder = (key, validity)
+        self._open_folder = (key, validity, exists if isinstance(exists, int) else 0)
         return validity
 
-    def cursor(self) -> str:
-        """Both folders' UIDVALIDITY in one word. While it stays the same, a UID means
+    @property
+    def follows(self) -> bool:
+        """Whether the server keeps a record of changes for both folders that can be
+        followed. Known once the connection is open."""
+        return self._statuses is not None and not self.gave_up_following
+
+    def cursor(self, following: bool) -> str:
+        """Where the mailbox stands, in one word. For a mailbox whose changes are followed:
+        each folder's UIDVALIDITY and the number of its last change, as they were at the
+        login. Otherwise both folders' UIDVALIDITY: while it stays the same, a UID means
         the message it meant before."""
         with self._busy:
             inbox, sent = self._keys()
+            if following and self._statuses is not None:
+                return followed_cursor(self._statuses)
             # Sent mail first: the listing that follows begins with the inbox.
             sent_validity = self._examine(sent)
             return f"{inbox}.{self._examine(inbox)};{sent}.{sent_validity}"
+
+    def plan(self, cursor: str, page: str | None) -> tuple[str, _Plan | None]:
+        """What a call for the changes since `cursor` has to look at, and the cursor to
+        store once all of it is reported. No plan: nothing has changed at all, which costs
+        no command beyond the ones of the login."""
+        with self._busy:
+            keys = self._keys()
+            now, old = self._statuses, parse_followed(cursor)
+            if now is None or self.gave_up_following:
+                raise CursorExpiredError("no record of changes")
+            if old is None or tuple(old) != keys:
+                # The cursor of a mailbox kept up to date by passes, or of a time when
+                # another folder held sent mail. Everything is looked at once more.
+                raise CursorExpiredError("not a cursor of this record")
+            target, start, above = now, None, None
+            if page is not None:
+                where, _, goal = page.partition("|")
+                found, then = _CHANGES_PAGE.fullmatch(where), parse_followed(goal)
+                if found is None or then is None or tuple(then) != keys:
+                    raise PageExpiredError("not a page of these changes")
+                target, start = then, found["key"]
+                above = int(found["above"]) if found["above"] else None
+            if any(at[key].validity != old[key].validity for at in (now, target) for key in keys):
+                # RFC 3501: the folder was numbered anew, and no old UID means anything.
+                raise CursorExpiredError("numbering changed")
+            changed = [key for key in keys if target[key] != old[key]]
+            if start is None:
+                if not changed:
+                    return followed_cursor(target), None
+                start = changed[0]
+            later = [key for key in changed if keys.index(key) > keys.index(start)]
+            plan = _Plan(start, above, old[start], later[0] if later else None)
+            return followed_cursor(target), plan
+
+    def changed(self, plan: _Plan, target: str, known: Collection[str], size: int) -> Changes:
+        """A page of what changed in one folder since the cursor: messages that are new,
+        kept messages whose flags changed, and kept messages that are no longer there."""
+        with self._busy:
+            self._keys()
+            validity = self._examine(plan.key, again=True)
+            exists = self._open_folder[2] if self._open_folder is not None else 0
+            if validity != plan.old.validity:
+                raise CursorExpiredError("numbering changed")
+            try:
+                # RFC 7162: every message whose number of change is this one or higher.
+                # A message that arrived has one, and so has one whose flags changed.
+                found = self._client.search(f"MODSEQ {plan.old.modseq + 1}")
+            except (OSError, IMAPClientAbortError):
+                raise MailUnavailableError("no answer") from None
+            except IMAPClientError:
+                # The server announced a record of changes and refuses to be asked for
+                # it. The mailbox is looked at in full, and kept up to date by passes.
+                self.gave_up_following = True
+                raise CursorExpiredError("no record of changes after all") from None
+            touched = sorted(int(uid) for uid in found)
+            new = [uid for uid in touched if uid >= plan.old.uidnext]
+            kept = {
+                int(known_id["uid"])
+                for known_id in map(_MESSAGE.fullmatch, known)
+                if known_id is not None
+                and known_id["key"] == plan.key
+                and int(known_id["validity"]) == validity
+            }
+            # An old message that was never copied is not copied because it was touched.
+            changed = sorted(set(new) | (set(touched) & kept))
+            removed: list[int] = []
+            # A message that left the folder got no number for it that a search would
+            # find. That one did shows in the count: fewer than there were, plus the new.
+            if plan.above is None and kept and plan.old.exists != exists - len(new):
+                present: set[int] = set()
+                for uid_set in uid_sets(sorted(kept)):
+                    with _talking("no answer"):
+                        present.update(int(uid) for uid in self._client.search(f"UID {uid_set}"))
+                removed = sorted(kept - present)
+            rest = [uid for uid in changed if plan.above is None or uid > plan.above]
+            chunk = rest[:size]
+            if len(rest) > len(chunk):
+                next_page = f"{plan.key}:{chunk[-1]}|{target}"
+            else:
+                next_page = f"{plan.then}:|{target}" if plan.then is not None else None
+            return Changes(
+                changed=tuple(f"{plan.key}.{validity}.{uid}" for uid in chunk),
+                removed=tuple(f"{plan.key}.{validity}.{uid}" for uid in removed),
+                next_page=next_page,
+                cursor=target if next_page is None else None,
+            )
 
     def listing(self, since: date, page: str | None, size: int) -> Listing:
         """A page of the messages since a day, newest first: the inbox, then sent mail.
@@ -458,15 +675,39 @@ def _message(key: str, validity: int, uid: int, item: dict[bytes, Any]) -> Messa
 
 
 class ImapProvider:
-    """Implements `MailProvider` over one `ImapSession`. Close it when the run is over."""
+    """Implements `MailProvider` over one `ImapSession`. Call `prepare` before handing it
+    to a sync, and close it when the run is over."""
 
-    # IMAP itself has no record of changes. The extensions that add one are not on
-    # every server.
-    follows_changes = False
+    # A folder can be numbered anew, and then every ID of its messages is a new one.
+    ids_last = False
 
-    def __init__(self, session: ImapSession, *, page_size: int = LIST_PAGE_SIZE) -> None:
+    def __init__(
+        self,
+        session: ImapSession,
+        *,
+        known: Known | None = None,
+        page_size: int = LIST_PAGE_SIZE,
+        changes_size: int = CHANGES_PAGE_SIZE,
+    ) -> None:
         self._session = session
+        self._known = known
         self._page_size = page_size
+        self._changes_size = changes_size
+
+    @property
+    def follows_changes(self) -> bool:
+        """Whether this mailbox is kept up to date by following the server's record of
+        changes. It takes a server that keeps one, which is known after `prepare`, and a
+        way to ask what the copy holds. Without either, by passes."""
+        return self._known is not None and self._session.follows
+
+    @property
+    def gave_up_following(self) -> bool:
+        return self._session.gave_up_following
+
+    async def prepare(self) -> None:
+        """Log in. After this, `follows_changes` says how the mailbox is kept up to date."""
+        await asyncio.to_thread(self._session.facts)
 
     async def close(self) -> None:
         # Not given up when the caller is: a connection must not stay open because a
@@ -477,7 +718,7 @@ class ImapProvider:
         return await asyncio.to_thread(self._session.facts)
 
     async def current_cursor(self) -> str:
-        return await asyncio.to_thread(self._session.cursor)
+        return await asyncio.to_thread(self._session.cursor, self.follows_changes)
 
     async def list_recent(self, *, since: datetime, page: str | None) -> Listing:
         day = since.astimezone(UTC).date()
@@ -487,4 +728,14 @@ class ImapProvider:
         return await asyncio.to_thread(self._session.message, provider_id)
 
     async def changes(self, *, cursor: str, page: str | None) -> Changes:
-        raise MailUnavailableError("no record of changes")
+        if self._known is None:
+            raise MailUnavailableError("no record of changes")
+        target, plan = await asyncio.to_thread(self._session.plan, cursor, page)
+        if plan is None:
+            return Changes(cursor=target)
+        # Asked only when something changed: what the copy holds decides which touched
+        # messages matter, and which of them to look for when one has left.
+        known = await self._known()
+        return await asyncio.to_thread(
+            self._session.changed, plan, target, known, self._changes_size
+        )

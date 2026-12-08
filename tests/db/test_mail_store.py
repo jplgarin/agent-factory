@@ -484,7 +484,7 @@ async def test_a_first_sync_and_what_follows_it_are_kept_in_the_database(
 async def test_passes_over_a_mailbox_without_a_record_of_changes_are_kept_in_the_database(
     worker: asyncpg.Connection, store: MailStore, box: str
 ) -> None:
-    mailbox = FakeMailbox(follows_changes=False)
+    mailbox = FakeMailbox(follows_changes=False, ids_last=False)
     for n in range(5):
         mailbox.deliver(message(f"m{n}", days_old=n + 1))
     report = await run(mailbox, store)

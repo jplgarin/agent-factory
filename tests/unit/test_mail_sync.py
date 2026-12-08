@@ -427,6 +427,7 @@ class RefusesEveryPage:
     """A provider that says a page token is refused although none was sent."""
 
     follows_changes = True
+    ids_last = True
 
     async def current_cursor(self) -> str:
         return "1"
@@ -455,14 +456,14 @@ async def test_a_refusal_of_a_first_page_is_not_answered_by_asking_the_same_agai
 
 def plain_mailbox(count: int = 5, page_size: int = 2) -> FakeMailbox:
     """A mailbox like an IMAP folder: it can be listed, and it cannot say what changed."""
-    box = FakeMailbox(page_size=page_size, follows_changes=False)
+    box = FakeMailbox(page_size=page_size, follows_changes=False, ids_last=False)
     for n in range(count):
         box.deliver(message(f"m{n}", days_old=n + 1))
     return box
 
 
 async def test_the_first_pass_copies_the_window_and_asks_for_no_record_of_changes() -> None:
-    box = FakeMailbox(page_size=3, follows_changes=False)
+    box = FakeMailbox(page_size=3, follows_changes=False, ids_last=False)
     box.deliver(message("inbox-new", days_old=1))
     box.deliver(message("sent-new", days_old=2, inbox=False, sent=True))
     box.deliver(message("inbox-old", days_old=31))
@@ -636,6 +637,28 @@ async def test_a_pass_under_way_goes_on_where_it_stood_while_the_naming_holds() 
     rest = await run(box, store, now=LATER + timedelta(minutes=1))
     assert (rest.resynced, rest.fetched, rest.more) == (False, 0, False)
     assert box.listed == ["0:4", "0:6"]
+
+
+async def test_a_resync_where_ids_do_not_last_leaves_nothing_older_in_the_copy() -> None:
+    """A provider that keeps a record of changes and can still name its messages anew: an
+    IMAP server with CONDSTORE. After that, a kept message from before the window names
+    nothing any more. Where IDs last, as with Gmail, the same message stays."""
+    for ids_last, left in ((False, {"m0*", "new*"}), (True, {"m0", "m1", "new"})):
+        box = FakeMailbox(ids_last=ids_last)
+        for n in range(2):
+            box.deliver(message(f"m{n}", days_old=n + 1))
+        store = MemoryStore()
+        await run(box, store, window=timedelta(days=30))
+        box.deliver(message("new", days_old=0))
+        if ids_last:
+            box.forget_history()
+        else:
+            box.rename_all()
+        # A narrower window now: the older message is not listed.
+        report = await run(box, store, now=LATER, window=timedelta(days=1, hours=12))
+        assert report.resynced is True
+        assert store.present() == left, ids_last
+        assert report.state.phase is SyncPhase.INCREMENTAL
 
 
 async def test_a_provider_with_a_record_of_changes_is_never_asked_to_pass_again() -> None:

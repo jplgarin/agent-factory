@@ -229,6 +229,10 @@ def _check_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
             f"sent mail: the folder {found}",
             "Its sync starts with the next run, within five minutes.",
         ]
+    if answer.get("follows_changes"):
+        lines.append("changes: the server keeps a record of them, and the sync follows it")
+    else:
+        lines.append("changes: no record of them, so the last 30 days are looked at each time")
     lines.append(f"the server says it can: {' '.join(answer['capabilities']) or '?'}")
     return lines
 
