@@ -1,0 +1,147 @@
+# Running it on your own machine for the first time
+
+What it takes to get from a fresh clone to a mailbox that is being copied, with what went
+wrong the first time it was done (2026-12-08, Windows with WSL 2 and Docker Desktop) and how
+each thing shows itself. The short version is in the [README](../README.md#quick-start).
+[MAILBOXES.md](MAILBOXES.md) and [MAIL_SYNC.md](MAIL_SYNC.md) describe what happens inside.
+
+## What you need
+
+| Thing | How to check | If it is missing |
+| --- | --- | --- |
+| Docker with Compose 2.20 or later | `docker compose version` | Install Docker Desktop. On WSL, see below. |
+| uv | `uv --version` | `curl -LsSf https://astral.sh/uv/install.sh \| sh`, then open a new terminal. |
+| GNU make | `make --version` | It comes with the usual build tools of your system. |
+
+`make setup` fails with `make: uv: No such file or directory` when uv is missing.
+
+### Docker inside WSL
+
+In a WSL terminal, `docker` only exists when Docker Desktop shares it with that
+distribution. Without that, the terminal says
+`The command 'docker' could not be found in this WSL 2 distro`.
+
+1. Open Docker Desktop in Windows.
+2. Settings, Resources, WSL integration: turn it on for your distribution.
+3. Apply and restart, then open a new WSL terminal.
+
+The repository works from a folder of Windows (`/mnt/c/...`). It is slower there than in the
+home folder of the distribution.
+
+## The private configuration
+
+The stack reads your profile, preferences, prompts and mailboxes from a folder outside this
+repository. `AF_CONFIG_DIR_HOST` in `.env` names it. Until you set it, the stack uses
+`config.example`, with its made-up mailboxes.
+
+```
+AF_CONFIG_DIR_HOST=/full/path/to/your/configuration
+```
+
+**Use the full path.** A relative one is read from the folder of this repository, and one
+wrong character is enough: Docker makes an empty folder for a path that does not exist and
+says nothing. The first time, the path began with `./` where it needed `../`.
+
+How a wrong path shows itself:
+
+- The space's worker reports itself as not ready, so after about two minutes `make up` ends
+  with that worker as unhealthy, and `docker compose ps` shows it so.
+- `docker compose logs worker-personal` has a line `configuration_unusable`, which names the
+  file it did not find.
+
+Correct the path in `.env` and run `make up` again: the worker is made again with the right
+folder. Before this check existed, the worker started as if the space had no mailboxes, and
+`af mailbox auth` answered `unknown_mailbox`.
+
+## A port that is taken
+
+The stack publishes five ports on `127.0.0.1`. If one is in use, `make up` ends with
+`ports are not available: exposing port TCP 127.0.0.1:5432`. Give the stack another one in
+`.env`:
+
+| Port | What | Setting |
+| --- | --- | --- |
+| 5432 | Postgres | `AF_POSTGRES_PORT` |
+| 6379 | Redis | `AF_REDIS_PORT` |
+| 7233 | Temporal | `AF_TEMPORAL_PORT` |
+| 8080 | Temporal's web page | `AF_TEMPORAL_UI_PORT` |
+| 8000 | The gateway | `AF_GATEWAY_PORT` |
+
+This only changes where a service can be reached from your machine. Inside the stack nothing
+changes. If you move the gateway, tell `af` with `AF_GATEWAY_URL=http://127.0.0.1:<port>`.
+
+## Authorising a mailbox
+
+Create the Google Cloud project as [GOOGLE_OAUTH.md](GOOGLE_OAUTH.md#setting-it-up)
+describes, put its client ID and secret into `.env`, and start the stack again. Then:
+
+```sh
+export AF_GATEWAY_TOKEN_PERSONAL=$(grep '^AF_GATEWAY_TOKEN_PERSONAL=' .env | cut -d= -f2-)
+uv run af --space personal mailboxes
+uv run af --space personal mailbox auth personal_gmail --wait 600
+```
+
+The first command should list your mailboxes as `not authorised`. If it says
+`this space has no mailboxes`, the worker is not reading your configuration (see above).
+
+### Authorising from WSL
+
+WSL has no browser of its own, so `af` prints the address and waits. Paste the address into
+the browser of Windows and give consent with the account of the mailbox. Google then sends
+the browser to `http://127.0.0.1:<port>/...`, which reaches the waiting command inside WSL.
+The first time this worked at the first try.
+
+If the browser cannot connect to that address: replace `127.0.0.1` with `localhost` in the
+address bar and keep the rest. If that fails too, copy the whole address, open a second WSL
+terminal and run `curl '<the address>'`.
+
+The address Google sends you back to holds a code that works once. Do not paste it anywhere
+else.
+
+## Watching the first copy
+
+```sh
+uv run af --space personal mailboxes
+```
+
+```
+personal_gmail  gmail  authorised  200 messages  full sync under way  last run 2026-12-08T15:31:26Z: more
+```
+
+- The copy starts at the next 5 minute mark after the authorisation. Until then the line
+  still shows the run before it, as `not_authorised`.
+- `more` means a run did what one run may do. It is not a problem.
+- It is finished when the line says `ok` and no longer `full sync under way`.
+- [MAIL_SYNC.md](MAIL_SYNC.md#how-a-run-ends) lists every other word and what to do.
+
+### When the machine sleeps
+
+**Nothing is copied while the machine is suspended.** A sync that was due in that time is
+not made up for. It goes on at the next 5 minute mark after waking, from where it stood. If
+`last run` shows an old time, compare it with the time the machine woke up before looking
+for a fault. To see what Temporal did:
+
+```sh
+docker compose run --rm --entrypoint temporal temporal-namespaces \
+  schedule describe -n af-personal --schedule-id mail-sync-personal_gmail \
+  --address temporal:7233 -o json
+```
+
+`missedCatchupWindow` counts the starts that fell into a suspension. `recentActions` lists
+the ones that were made, and how each ended.
+
+## What the logs are safe to show
+
+The lines the sync writes hold a mailbox's ID, numbers, an outcome and a time, and nothing
+out of a message:
+
+```sh
+docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_credential_refused|mailboxes_unreadable|sync_schedules_ready|configuration_unusable'
+```
+
+`.env` holds secrets. Never copy its contents anywhere. To see whether a value is set
+without showing it:
+
+```sh
+grep -E '^AF_GOOGLE_CLIENT_(ID|SECRET)_PERSONAL=' .env | sed 's/=.\+/=(set)/'
+```

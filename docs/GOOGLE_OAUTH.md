@@ -60,13 +60,16 @@ never retries a refused token in a loop.
   tested with synthetic mailboxes, so connecting it later is a line in the configuration, a
   project and one authorisation.
 
+## Verified (2026-12-08)
+
+- **`gmail.modify` works in Personal mode.** The first real authorisation of a personal
+  mailbox, with a Desktop client of a Personal project, came back with a refresh token and
+  exactly that scope. The mailbox was then read with it. Before that, the only report was a
+  third party's, for `gmail.readonly`
+  ([pull request](https://github.com/openclaw/gogcli/pull/1360)).
+
 ## Not verified
 
-- **`gmail.modify` in Personal mode has not been tried.** The pages set no scope limit for a
-  consumer account in Personal mode. A third party reports authorising `gmail.readonly`, a
-  scope of the same restricted class, with a Desktop client in Personal mode on 2026-11-28
-  ([pull request](https://github.com/openclaw/gogcli/pull/1360)). The first real authorisation
-  of `personal_gmail` settles it.
 - **How long a Personal mode token really lasts.** The pages say the 7 day rule does not
   apply. Nobody here has held one for more than 7 days yet.
 - **Whether the Workspace organisation needs the Internal app marked as trusted.** That

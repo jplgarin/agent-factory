@@ -335,6 +335,30 @@ def _env_value(key: str) -> str:
     raise KeyError(key)
 
 
+@pytest.mark.parametrize("space", list(Space))
+def test_a_worker_is_ready_only_with_a_configuration_it_can_use(space: Space) -> None:
+    """Each worker's readiness, asked inside its own container, includes its space's folder
+    of the configuration. A worker whose folder is empty reports itself as not ready, which
+    is how a wrong path in `AF_CONFIG_DIR_HOST` shows itself."""
+    ask = (
+        "import json, urllib.request as u;"
+        "print(json.dumps(json.load(u.urlopen('http://127.0.0.1:8081/readyz', timeout=5))))"
+    )
+    # The service name is made from the enum, not from anything a caller supplies.
+    answered = subprocess.run(  # noqa: S603
+        ["docker", "compose", "exec", "-T", f"worker-{space.value}", "python", "-c", ask],  # noqa: S607
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    ready = json.loads(answered.stdout)
+    assert ready["status"] == "ready"
+    assert ready["checks"]["configuration"] == "ok"
+    assert set(ready["checks"]) == {"database", "temporal", "worker", "configuration"}
+
+
 def test_no_app_container_receives_the_superuser_password() -> None:
     """ADR 0002: checked against the rendered config, so .env and override files count too."""
     rendered = subprocess.run(

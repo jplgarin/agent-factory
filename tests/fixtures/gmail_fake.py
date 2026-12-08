@@ -247,3 +247,10 @@ def too_many_requests() -> httpx.Response:
 
 def not_enabled() -> httpx.Response:
     return _error(403, "accessNotConfigured", "Gmail API has not been used in project 1 before")
+
+
+def stale_page() -> httpx.Response:
+    """A refused request that carried a page token. Google does not document whether a page
+    token can stop working, or what it answers when one has. This is the shape of its other
+    400 answers, and nothing in the adapter depends on more than the status."""
+    return _error(400, "invalidArgument", "Invalid pageToken")

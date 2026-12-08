@@ -15,7 +15,12 @@ from datetime import datetime, timedelta
 from typing import Protocol
 
 from core.mail.models import MessageMeta, SyncPhase, SyncState
-from core.mail.provider import CursorExpiredError, MailProvider
+from core.mail.provider import (
+    CursorExpiredError,
+    MailProvider,
+    MailUnavailableError,
+    PageExpiredError,
+)
 
 
 @dataclass(frozen=True)
@@ -65,6 +70,8 @@ class SyncReport:
     gone: int = 0
     # The provider had lost track of changes, and a full sync was started again.
     resynced: bool = False
+    # Times a listing was started again because the provider no longer took its page token.
+    relisted: int = 0
     # There is more to do than one run may do. The next run continues.
     more: bool = False
 
@@ -161,16 +168,28 @@ async def sync_mailbox(
             report.more = True
             break
         pages += 1
-        if state.phase is SyncPhase.FULL:
-            state = await _full_page(provider, store, state, report, now, limits)
-            caught_up = False
-        else:
-            try:
+        try:
+            if state.phase is SyncPhase.FULL:
+                state = await _full_page(provider, store, state, report, now, limits)
+                caught_up = False
+            else:
                 state, caught_up = await _incremental_page(provider, store, state, report, now)
-            except CursorExpiredError:
-                # The safe resync: start over from a fresh cursor and look at everything.
-                state, caught_up = SyncState(), False
-                report.resynced = True
+        except CursorExpiredError:
+            # The safe resync: start over from a fresh cursor and look at everything.
+            state, caught_up = SyncState(), False
+            report.resynced = True
+        except PageExpiredError:
+            if state.page is None:
+                # There was no page token to refuse. Starting again would ask the same.
+                raise MailUnavailableError("a first page was refused") from None
+            if report.relisted:
+                # A token handed out since the listing was started again is refused too.
+                # Starting again and again would look like work and never end.
+                raise MailUnavailableError("page tokens keep being refused") from None
+            # The listing starts again from its first page. A full sync keeps its start
+            # time, so what it has already seen is not fetched a second time.
+            state, caught_up = state.model_copy(update={"page": None}), False
+            report.relisted += 1
         await store.save_state(state)
         report.state = state
         if caught_up:

@@ -59,14 +59,21 @@ class _Message(BaseModel):
 PAUSE_BETWEEN_RUNS_S = 30.0
 # Then the workflow ends, and the schedule starts the next one.
 MAX_RUNS = 6
+# No new run begins once this much of a start has passed. It is less than the time between
+# two starts of the schedule, so that a start has ended when the next one is due. A start
+# that is still going is not interrupted: the schedule leaves the next one out, which
+# halves the pace. The first real sync did exactly that with six runs in 5 min 6 s.
+RUNS_WITHIN_S = 240.0
 
 
 class SyncMailbox(_Message):
     space: Space
     mailbox_id: str = Field(pattern=MAILBOX_ID_PATTERN)
-    # How many runs one start of the schedule may make, and the pause between them.
+    # How many runs one start of the schedule may make, the pause between them, and how
+    # long after the start a new one may still begin.
     max_runs: int = Field(default=MAX_RUNS, ge=1, le=20)
     pause_s: float = Field(default=PAUSE_BETWEEN_RUNS_S, ge=0, le=300)
+    runs_within_s: float = Field(default=RUNS_WITHIN_S, ge=0, le=900)
 
 
 class MailboxSynced(_Message):

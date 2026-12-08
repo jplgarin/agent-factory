@@ -18,10 +18,11 @@ consent page in your browser and waits on this machine for the answer (ADR 0007)
 import argparse
 import json
 import os
+import platform
 import sys
 import uuid
 import webbrowser
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -220,6 +221,7 @@ def _authorise(
     headers: dict[str, str],
     out: Printer,
     open_browser: Callable[[str], object],
+    inside_wsl: Callable[[], bool],
 ) -> httpx.Response:
     """Authorise a Google mailbox: open the consent page, wait here for Google's answer and
     hand the code to the gateway. The token itself never passes through this machine."""
@@ -236,7 +238,10 @@ def _authorise(
         flow = started.json()
         out(f"Open this address in a browser on this machine to authorise {args.mailbox_id}:")
         out(flow["authorization_url"])
-        if not args.no_browser:
+        if inside_wsl():
+            out("This terminal runs inside Windows and cannot open a browser itself.")
+            out("Paste the address into your browser in Windows. The answer comes back here.")
+        elif not args.no_browser:
             open_browser(flow["authorization_url"])
         answer = listener.wait(args.wait)
     finally:
@@ -256,6 +261,15 @@ def _authorise(
     )
 
 
+def _inside_wsl(release: str | None = None, environ: Mapping[str, str] | None = None) -> bool:
+    """Whether this is Linux running inside Windows (WSL). It has no browser of its own:
+    trying to open one only prints a failure. The address is copied into the browser of
+    Windows instead, and the answer finds its way back here."""
+    release = platform.uname().release if release is None else release
+    environ = os.environ if environ is None else environ
+    return "microsoft" in release.lower() or "WSL_DISTRO_NAME" in environ
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -263,6 +277,7 @@ def main(
     out: Printer = print,
     err: Printer = lambda line: print(line, file=sys.stderr),
     open_browser: Callable[[str], object] = webbrowser.open,
+    inside_wsl: Callable[[], bool] = _inside_wsl,
 ) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -271,7 +286,7 @@ def main(
         headers = {"Authorization": f"Bearer {_token(args.space)}"}
         with client or httpx.Client(base_url=args.url, timeout=TIMEOUT_S) as http:
             if args.command == "mailbox":
-                response = _authorise(args, http, headers, out, open_browser)
+                response = _authorise(args, http, headers, out, open_browser, inside_wsl)
             else:
                 method, path, body = _request(args)
                 response = http.request(method, path, json=body, headers=headers)

@@ -148,13 +148,28 @@ are authorised and how each sync is doing. If Google later refuses the stored to
 mailbox is shown as needing authorisation, and nothing is tried until you run
 `af mailbox auth` again ([MAIL_SYNC.md](MAIL_SYNC.md#when-google-refuses-the-stored-token)).
 
+## What the first real authorisation showed (2026-12-08)
+
+A personal Gmail mailbox was authorised with a project in Personal mode, from a terminal in
+WSL on Windows, with the stack running in Docker on the same machine.
+
+- **Google issued a refresh token for `gmail.modify` in Personal mode**, with exactly that
+  scope and for the mailbox's own account. This was the open question of
+  [GOOGLE_OAUTH.md](GOOGLE_OAUTH.md).
+- **The code was exchanged by the worker, in a container**, and not by the process with the
+  listener. Both were on one machine, so this does not yet show the same across two
+  machines (ADR 0007).
+- **The answer reached the listener at the first try**, from the browser of Windows to the
+  listener inside WSL at `127.0.0.1`. Whether Google sent it in the query or in the
+  fragment was not looked at: the listener takes both.
+- WSL has no browser of its own. `af` now says so and does not try to open one
+  ([FIRST_RUN.md](FIRST_RUN.md#authorising-from-wsl)).
+
 ## Not verified
 
-- **No real authorisation has been done.** Every test uses a fake of Google's endpoints that
-  checks what Google checks: the code, the client, the redirect and the verifier.
-- That Google accepts the code exchange from another host than the one with the listener
-  (ADR 0007). Nothing in Google's guide ties the two, and it has not been tried.
-- `gmail.modify` in Personal mode ([GOOGLE_OAUTH.md](GOOGLE_OAUTH.md#not-verified)).
+- **The code exchange from another machine** than the one with the listener, as it will be
+  with a server (ADR 0007). Nothing in Google's guide ties the two.
+- **How long a Personal mode token really lasts** ([GOOGLE_OAUTH.md](GOOGLE_OAUTH.md#not-verified)).
 
 ## Tests
 

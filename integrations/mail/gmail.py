@@ -31,6 +31,7 @@ from core.mail.provider import (
     MailAuthError,
     MailRateLimitedError,
     MailUnavailableError,
+    PageExpiredError,
 )
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -150,6 +151,11 @@ class GmailProvider:
         if status in (httpx.codes.OK, httpx.codes.NOT_FOUND):
             return response
         reason = _reason(response)
+        if status == httpx.codes.BAD_REQUEST and "pageToken" in params:
+            # Google does not say whether a page token can stop working, or what it
+            # answers when one has. Whatever the cause of a refused request that carried
+            # one, the listing can always be started again from its first page.
+            raise PageExpiredError(reason)
         if status == httpx.codes.UNAUTHORIZED:
             raise MailAuthError(reason)
         if status == httpx.codes.TOO_MANY_REQUESTS or reason in RATE_LIMIT_REASONS:
@@ -185,6 +191,8 @@ class GmailProvider:
             params["pageToken"] = page
         response = await self._get("/messages", params)
         if response.status_code != httpx.codes.OK:
+            if page is not None:
+                raise PageExpiredError("listing not found")
             raise MailUnavailableError("listing not found")
         body = self._body(response)
         ids = [

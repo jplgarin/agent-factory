@@ -74,7 +74,7 @@ M5a built the flow ([MAILBOXES.md](../MAILBOXES.md#authorising-a-google-mailbox)
 
 ## Unverified, checked in M5a
 
-- That Google accepts the code exchange from a different host (the VPS) than the one running the loopback listener, with the same `redirect_uri` and the verifier. It is a server-to-server POST and nothing in the guide ties it to the listener's host, but it has not been tried. Fallback if refused: the CLI performs the exchange and sends the refresh token over the tailnet straight into the `MailboxAuthWorkflow` (the gateway forwards it without storing it), and the token is held only in memory on your machine.
+- That Google accepts the code exchange from a different host (the VPS) than the one running the loopback listener, with the same `redirect_uri` and the verifier. It is a server-to-server POST and nothing in the guide ties it to the listener's host. On 2026-12-08 the exchange was done by the worker in a container while the listener ran in another process of the same machine, and Google accepted it. Across two machines it has not been tried. Fallback if refused: the CLI performs the exchange and sends the refresh token over the tailnet straight into the `MailboxAuthWorkflow` (the gateway forwards it without storing it), and the token is held only in memory on your machine.
 
 ## How it will be verified
 

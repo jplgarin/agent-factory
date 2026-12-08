@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from core.mail.models import Changes, Listing, MessageMeta, SyncState
-from core.mail.provider import CursorExpiredError, MailError
+from core.mail.provider import CursorExpiredError, MailError, PageExpiredError
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
 
@@ -54,6 +54,11 @@ class FakeMailbox:
     # Raise this at the given fetch, counted from 1.
     fail_at_fetch: int | None = None
     failure: MailError | None = None
+    # A page token is "<generation>:<offset>". `expire_pages` starts a new generation, and
+    # a token of an older one is refused from then on.
+    generation: int = 0
+    # Refuse every page token, also the ones just handed out.
+    refuse_all_pages: bool = False
 
     def _record(self, provider_id: str, *, deleted: bool = False) -> None:
         self.sequence += 1
@@ -74,6 +79,21 @@ class FakeMailbox:
     def forget_history(self) -> None:
         self.forgotten = self.sequence
 
+    def expire_pages(self) -> None:
+        """Every page token handed out so far stops working. New ones work."""
+        self.generation += 1
+
+    def _page(self, page: str | None) -> int:
+        if page is None:
+            return 0
+        generation, _, offset = page.partition(":")
+        if self.refuse_all_pages or int(generation) != self.generation:
+            raise PageExpiredError("page token refused")
+        return int(offset)
+
+    def _next(self, rest: int, total: int) -> str | None:
+        return f"{self.generation}:{rest}" if rest < total else None
+
     async def current_cursor(self) -> str:
         return str(self.sequence)
 
@@ -88,11 +108,11 @@ class FakeMailbox:
             key=lambda m: m.received_at,
             reverse=True,
         )
-        start = int(page or 0)
+        start = self._page(page)
         rest = start + self.page_size
         return Listing(
             ids=tuple(m.provider_id for m in recent[start:rest]),
-            next_page=str(rest) if rest < len(recent) else None,
+            next_page=self._next(rest, len(recent)),
         )
 
     async def fetch(self, provider_id: str) -> MessageMeta | None:
@@ -106,7 +126,7 @@ class FakeMailbox:
         if int(cursor) < self.forgotten:
             raise CursorExpiredError("history is gone")
         records = [record for record in self.history if record[0] > int(cursor)]
-        start = int(page or 0)
+        start = self._page(page)
         rest = start + self.page_size
         chunk = records[start:rest]
         changed = tuple(dict.fromkeys(pid for _, pid, deleted in chunk if not deleted))
@@ -115,7 +135,7 @@ class FakeMailbox:
         return Changes(
             changed=changed,
             removed=removed,
-            next_page=None if last else str(rest),
+            next_page=self._next(rest, len(records)),
             cursor=str(self.sequence) if last else None,
         )
 

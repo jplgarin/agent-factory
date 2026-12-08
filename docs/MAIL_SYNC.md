@@ -97,6 +97,13 @@ Checked against Google's Gmail API reference and guides on 2026-12-07.
 - A user may spend 6,000 units a minute. A run of a full sync fetches at most 149 messages
   (the limit of 100 plus the rest of the page it was reached on), about 3,000 units, and runs
   of one mailbox are at least 30 seconds apart.
+- **A page token that is refused starts its listing again.** A first sync stores the token
+  of its next page between runs, and a machine can sleep for hours in between. Google does
+  not say whether such a token can stop working, or what it answers when one has. So the
+  rule does not depend on it: when a request that carried a page token is refused as a bad
+  request, the listing starts again from its first page. What was already copied is not
+  fetched again. If a token handed out after that is refused too, the run ends as
+  `unavailable`, so that it shows and does not go round in circles.
 
 How Gmail's refusals are read:
 
@@ -144,9 +151,14 @@ named `mail-sync-<mailbox id>`, in its own namespace.
 
 - **Every 5 minutes.** A new schedule also starts its first sync at once.
 - **Never two at once.** While a sync of a mailbox is going, the next start is skipped.
-- **One start makes up to 6 runs**, 30 seconds apart, while there is more to do. That is
-  about 600 messages per 5 minutes during a first sync. A run that did not do its work is
-  not repeated at once: the next try comes with the schedule.
+- **One start makes several runs**, 30 seconds apart, while there is more to do: at most 6,
+  and none that would begin later than 4 minutes after the start. A start has then ended
+  when the next one is due. That is about 500 messages per 5 minutes during a first sync.
+  A run that did not do its work is not repeated at once: the next try comes with the
+  schedule.
+- **Only while the machine is awake.** A start that was due while the machine was suspended
+  or switched off is not made up for afterwards. The sync goes on at the next 5 minute
+  mark, from where it stood.
 - **The schedules follow the configuration.** A mailbox added to `mailboxes.yaml` gets a
   schedule at the next start of the worker, and the schedule of a mailbox no longer there is
   removed. If the file cannot be read, no schedule is touched.
@@ -257,17 +269,39 @@ been gone through for it line by line, which is recorded for M7.
   digest of M5b will name such a mailbox.
 - **A new mailbox in the configuration is picked up when the worker starts**, not while it
   runs.
+- **A first sync that takes longer than Gmail keeps its record of changes would start
+  again.** The cursor for following changes is taken when a first sync begins. On a machine
+  that is asleep most of the time, a first sync could take more than the week or so Gmail
+  keeps that record, and the sync after it would find the cursor too old and look at
+  everything again. On a server that is always on this does not arise.
+
+## What the first real sync showed (2026-12-08)
+
+A personal Gmail mailbox was authorised and synced on the owner's own machine.
+
+- **Listing the window and reading messages works against the real API.** Hundreds of real
+  messages were listed, read and stored, 100 per run, with no failed run. So the fake Gmail
+  of the tests agrees with the real one for `getProfile`, `messages.list` and
+  `messages.get`.
+- **No request was refused for rate.** A run of 100 messages took about half a minute.
+- **Six runs took 5 minutes and 6 seconds**, so the first start ran into the second, which
+  the schedule left out. The pace was half of what this page said. A start is now bounded
+  by time as well as by a number of runs (see Schedules).
+- **The machine was suspended in the middle of the first sync**, for almost two hours.
+  Temporal counted the starts that fell into that time as missed and dropped them, the
+  sync went on at the next 5 minute mark, and nothing was lost. The stored page token was
+  still taken after that time.
 
 ## Not verified
 
-- **No real mailbox has been synced.** The Gmail in the tests is a fake that answers the four
-  API methods in the shape of Google's reference. Its answers were written from the
-  reference, not recorded from a mailbox. The first real sync will show whether the two
-  agree.
+- **Following changes with a real mailbox.** When this was written the first sync was still
+  copying. `history.list` has only been answered by the fake.
+- **The fake Gmail was written from Google's reference**, not recorded from a mailbox. The
+  first real sync agrees with it for three of the four methods, as said above.
 - **The quota figures and the 404 for an old `historyId`** are from Google's pages, read on
   2026-12-07. Neither has been provoked against the real API.
-- **The schedules on the stack's Temporal server** ran for the first time in the stack job
-  of this change. The other tests use Temporal's development server.
+- **Whether a page token can stop working.** Google does not say. One survived a suspension
+  of almost two hours. The rule for a refused one has only been tried against the fake.
 
 ## Tests
 
