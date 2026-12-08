@@ -61,3 +61,25 @@ above:
   the first login with a real password. They are to be recorded here and in
   [MAIL_SYNC.md](../MAIL_SYNC.md#not-verified). `PERMANENTFLAGS` is not among them: a
   server answers it for a folder opened for writing, which the sync never does.
+
+## Amendment 2026-12-08: what Apple's server can do
+
+Measured at the first real login, with `af mailbox check`. After a login the server
+announces:
+
+`XAPPLEPUSHSERVICE IMAP4 IMAP4rev1 CONDSTORE ENABLE QRESYNC QUOTA XAPPLELITERAL NAMESPACE UIDPLUS UNSELECT SORT ESEARCH ESORT CONTEXT=SORT WITHIN SASL-IR ID IDLE X-APPLE-REMOTE-LINKS LIST-STATUS`
+
+What follows for the items above:
+
+- **Item 3, archive.** There is no `MOVE`. There is `UIDPLUS`. So `archive` on iCloud is
+  `COPY`, then `\Deleted` on that message, then `UID EXPUNGE` of that one UID.
+- **Item 4.** With `UIDPLUS` a plain `EXPUNGE` is never needed, and the fallback of
+  recording an archive without doing it is not needed either.
+- **Item 2, keywords.** Still open. `PERMANENTFLAGS` is answered for a folder opened for
+  writing, which the sync never does. It is measured when the mail tools are built.
+- **Item 1, sync.** The server has `CONDSTORE` and `QRESYNC`, so it keeps a record of
+  changes. M5a-3 was built before that was known and does not use it: it looks at the
+  last 30 days again at each sync. Whether to build on the server's record is in
+  [PLAN.md](../PLAN.md) as a decision for the owner.
+- The folder of sent mail carries the `\Sent` mark in a plain `LIST`, although
+  `SPECIAL-USE` is not among the capabilities.
