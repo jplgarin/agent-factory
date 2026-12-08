@@ -108,6 +108,12 @@ def headers_read(commands: list[str]) -> int:
     return sum(1 for command in commands if "BODY" in command)
 
 
+def looked_for_kept(commands: list[str]) -> list[str]:
+    """The searches for kept messages by their UIDs, which are made when one has left. The
+    search for what arrived is by UID too, and ends with `:*`."""
+    return [c for c in commands if c.startswith("UID SEARCH UID") and not c.endswith(":*")]
+
+
 # Which way a mailbox is kept up to date
 
 
@@ -385,7 +391,47 @@ async def test_what_the_copy_holds_is_asked_only_when_something_changed(fake: Fa
         await sync_mailbox(provider, store, store.states[-1], now=NOW)
         assert asked.times == 1
     # Mail arrived and none left: the kept messages are not looked for.
-    assert not any(command.startswith("UID SEARCH UID") for command in since(fake, mark))
+    assert looked_for_kept(since(fake, mark)) == []
+
+
+async def test_new_mail_is_found_by_its_uid_and_not_by_the_record_of_changes(
+    fake: FakeImap,
+) -> None:
+    """Finding new mail is not left to an extension. A server whose record of changes
+    misses an arrival, against RFC 7162, still hands the message over: the next UID and
+    the count come from plain IMAP, and so does the search that finds it."""
+    fake.deliver(days_old=1)
+    store = MemoryStore()
+    await run(fake, store)
+    inbox = fake.folders["INBOX"]
+    last_change = inbox.modseq
+    arrived = fake.deliver(days_old=0.01)
+    # The record knows nothing of it: no new number of change, and none on the message.
+    inbox.modseq = last_change
+    inbox.messages[arrived].modseq = 1
+    mark = len(fake.commands)
+    report = await run(fake, store, now=NOW + timedelta(minutes=5))
+    assert (report.fetched, report.stored, report.resynced) == (1, 1, False)
+    assert f"inbox.7.{arrived}" in store.present()
+    assert f"UID SEARCH UID {arrived}:*" in since(fake, mark)
+
+
+async def test_a_message_that_left_is_found_without_the_record_of_changes(
+    fake: FakeImap,
+) -> None:
+    """Nor is finding a message that left: the count says that one did, and a search by
+    UID says which."""
+    left = fake.deliver(days_old=2)
+    fake.deliver(days_old=1)
+    store = MemoryStore()
+    await run(fake, store)
+    inbox = fake.folders["INBOX"]
+    last_change = inbox.modseq
+    fake.remove("INBOX", left)
+    inbox.modseq = last_change
+    report = await run(fake, store, now=NOW + timedelta(minutes=5))
+    assert (report.fetched, report.gone, report.resynced) == (0, 1, False)
+    assert store.gone() == {f"inbox.7.{left}"}
 
 
 async def test_an_id_from_an_older_numbering_names_no_message_of_the_folder_as_it_is(
@@ -413,7 +459,7 @@ async def test_an_id_from_an_older_numbering_names_no_message_of_the_folder_as_i
     finally:
         await provider.close()
     assert (changes.changed, changes.removed) == ((), ())
-    assert not any(command.startswith("UID SEARCH UID") for command in since(fake, mark))
+    assert looked_for_kept(since(fake, mark)) == []
 
 
 async def test_two_folders_with_the_same_numbering_are_not_mixed_up() -> None:

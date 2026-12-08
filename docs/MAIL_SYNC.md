@@ -172,7 +172,8 @@ is `imapclient` (ADR 0006). A real iCloud mailbox was first connected on 2026-12
 | List the window of a folder | `UID SEARCH SINCE <day>`, once per connection |
 | The flags of a page of messages, 100 per page | `UID FETCH <uids> (FLAGS)` |
 | Fetch a message | `UID FETCH <uid> (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID)])` |
-| What changed since a number of change | `UID SEARCH MODSEQ <number>` |
+| What arrived since a UID | `UID SEARCH UID <uid>:*` |
+| Whose flags changed since a number of change | `UID SEARCH MODSEQ <number>` |
 | Which of the kept messages are still there | `UID SEARCH UID <uids>` |
 | Leave | `LOGOUT` |
 
@@ -222,14 +223,14 @@ its last change, its next UID and how many messages it holds. All four come from
 **A run that finds the same four numbers again is done.** It has sent the login, the list
 of folders and two `STATUS` commands, and nothing else.
 
-**When they differ**, the folder is opened and asked for every message with a higher number
-of change than the cursor's:
+**When they differ**, the folder is opened and asked two things:
 
-- A message with a UID at or above the cursor's next UID is new. It is read and stored.
-- A message the copy holds was flagged or unflagged. It is read again.
-- A message the copy does not hold, an old one that somebody touched, is left alone. The
-  copy holds the 30 days before the first sync and everything that arrived since, and
-  does not grow backwards.
+- **Which messages have a UID at or above the cursor's next UID.** Those are new. Each is
+  read and stored.
+- **Which messages have a higher number of change than the cursor's.** One that the copy
+  holds was flagged or unflagged, and is read again. One that the copy does not hold, an
+  old one that somebody touched, is left alone. The copy holds the 30 days before the
+  first sync and everything that arrived since, and does not grow backwards.
 
 **A message that left the folder**, deleted or moved elsewhere, has no number that this
 search would find. That one left shows in the count: the folder holds fewer messages than
@@ -237,6 +238,19 @@ it did, with the new ones counted in. Only then, the server is asked which of th
 messages are still there, by their UIDs, and the missing ones are marked as gone. This
 does not depend on whether a server numbers a removal. A message that leaves during the
 seconds a run takes is found by the next run.
+
+What each finding rests on:
+
+| What | How it is found | Needs the record of changes |
+| --- | --- | --- |
+| A new message | The folder's next UID moved. A search by UID says which arrived. | No |
+| A message that left | The folder's count. A search by UID says which is missing. | No |
+| A kept message that was flagged or unflagged | Its number of change | Yes |
+
+New mail and mail that left are found with commands every IMAP server has. Only the flags
+of a kept message rest on the numbers of change. If Apple's numbers turn out to behave
+differently from RFC 7162 in a way that no test here foresaw, the worst is a kept message
+that shows old flags.
 
 What this changes compared with the passes:
 
@@ -255,7 +269,7 @@ When following is used, and when it is not:
 | announces `CONDSTORE` and answers `STATUS` with a number of change for both folders | followed |
 | does not announce `CONDSTORE` | kept up to date by passes |
 | announces it, and refuses the `STATUS`, or answers 0 for a folder (RFC 7162: no numbers there) | kept up to date by passes |
-| announces it, answers the `STATUS`, and refuses the search for what changed | looked at in full in that same run, by a pass. The worker's log has a line `mailbox_record_refused`. |
+| announces it, answers the `STATUS`, and refuses the search for what changed | looked at in full in that same run, by a pass. The worker's log has a line `mailbox_record_refused`. Nothing remembers the refusal: the next run asks again, so the log of such a mailbox says `resynced` at every run that finds a change. |
 
 The last row is there because none of this could be tried against Apple's server while it
 was written. Whatever Apple answers, the copy stays as right as the passes keep it.
@@ -575,8 +589,10 @@ above. Still open:
   the first connection, from RFC 7162, and is tested against the project's own IMAP
   server. Not seen for real: that Apple answers `STATUS` with a number of change, that it
   answers the search for what changed, and that its count of messages falls when one
-  leaves. The first `af mailboxes` after installing it will show the first two. If Apple
-  refuses either, the mailbox is kept up to date by passes, as before.
+  leaves. `af mailbox check` shows the first: its line `changes:` says which way the
+  mailbox is kept. The second shows once something changes in the mailbox: the worker's
+  log then has no line `mailbox_record_refused`. If Apple refuses either, the mailbox is
+  kept up to date by passes, as before.
 - **That a message read on a phone arrives in the copy, and that a deleted one is marked
   as gone.** Seen only against the project's own IMAP server, for the passes and for the
   following.

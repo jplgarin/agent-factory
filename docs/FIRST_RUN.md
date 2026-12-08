@@ -192,7 +192,7 @@ The lines the sync writes hold a mailbox's ID, numbers, an outcome and a time, a
 out of a message:
 
 ```sh
-docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_credential_refused|mailbox_checked|mailboxes_unreadable|sync_schedules_ready|configuration_unusable'
+docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_record_refused|mailbox_credential_refused|mailbox_checked|mailboxes_unreadable|sync_schedules_ready|configuration_unusable'
 ```
 
 `.env` holds secrets. Never copy its contents anywhere. To see whether a value is set

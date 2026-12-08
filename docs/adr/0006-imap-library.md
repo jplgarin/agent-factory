@@ -92,6 +92,8 @@ change (`HIGHESTMODSEQ`), the next UID and the count of messages, and ask for wh
 higher number of change (`UID SEARCH MODSEQ`). Flag changes come from there, and not
 from fetching flags for a window.
 
+- **A new message** is asked for by its UID (`UID SEARCH UID <next>:*`), although it has
+  a number of change too. Finding new mail then needs nothing beyond RFC 3501.
 - **A message that left** has no number such a search finds. It is found by the folder's
   count, and then by asking which of the kept UIDs still exist (`UID SEARCH UID`).
   `QRESYNC` would report it directly (`VANISHED`). It is not used: `imapclient` has no

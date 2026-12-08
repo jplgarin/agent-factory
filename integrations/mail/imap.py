@@ -537,14 +537,14 @@ class ImapSession:
         with self._busy:
             self._keys()
             # `exists` is how many it held when this connection opened it, moments ago.
-            # One that left since then is found by the next run, which starts from a
-            # count taken before this one's.
+            # A message that leaves after that is found by the next run: the cursor that
+            # gets stored carries the count from the login, which is older still.
             _, validity, exists = self._open(plan.key)
             if validity != plan.old.validity:
                 raise CursorExpiredError("numbering changed")
             try:
                 # RFC 7162: every message whose number of change is this one or higher.
-                # A message that arrived has one, and so has one whose flags changed.
+                # A message whose flags changed has one.
                 found = self._client.search(f"MODSEQ {plan.old.modseq + 1}")
             except (OSError, IMAPClientAbortError):
                 raise MailUnavailableError("no answer") from None
@@ -553,8 +553,14 @@ class ImapSession:
                 # it. The mailbox is looked at in full, and kept up to date by passes.
                 self.gave_up_following = True
                 raise CursorExpiredError("no record of changes after all") from None
-            touched = sorted(int(uid) for uid in found)
-            new = [uid for uid in touched if uid >= plan.old.uidnext]
+            touched = {int(uid) for uid in found}
+            # What arrived is asked for by its UID, which every IMAP server answers. A
+            # new message has a number of change too, but finding new mail is not left
+            # to an extension. RFC 3501: `n:*` also names the last message when its UID
+            # is below n, hence the comparison.
+            with _talking("no answer"):
+                latest = self._client.search(f"UID {plan.old.uidnext}:*")
+            new = sorted(uid for uid in map(int, latest) if uid >= plan.old.uidnext)
             kept = {
                 int(known_id["uid"])
                 for known_id in map(_MESSAGE.fullmatch, known)
@@ -563,7 +569,7 @@ class ImapSession:
                 and int(known_id["validity"]) == validity
             }
             # An old message that was never copied is not copied because it was touched.
-            changed = sorted(set(new) | (set(touched) & kept))
+            changed = sorted(set(new) | (touched & kept))
             removed: list[int] = []
             # A message that left the folder got no number for it that a search would
             # find. That one did shows in the count: fewer than there were, plus the new.
