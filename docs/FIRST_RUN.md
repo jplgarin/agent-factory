@@ -195,6 +195,10 @@ out of a message:
 docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_record_refused|mailbox_credential_refused|mailbox_checked|mailboxes_unreadable|sync_schedules_ready|configuration_unusable'
 ```
 
+After `make up` has replaced a container, its log begins empty: the lines from before went
+with the old container. The first line `mailbox_synced` comes with the next start of the
+schedule, up to five minutes later.
+
 `.env` holds secrets. Never copy its contents anywhere. To see whether a value is set
 without showing it:
 

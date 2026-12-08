@@ -105,4 +105,8 @@ from fetching flags for a window.
 - **A changed `UIDVALIDITY` resets the copy to the last 30 days**, whichever way the
   mailbox is kept. Matching the old rows to the new ones by `Message-ID` is left to the
   parts that refer to a message.
-- Not tried against Apple's server when it was written.
+- Not tried against Apple's server when it was written. Tried the same evening on the
+  owner's machine: Apple answers the `STATUS` and the search, a copy made by passes was
+  taken over, and new mail and mail that left were found. A kept message read again
+  because its flags changed has not been seen yet
+  ([MAIL_SYNC.md](../MAIL_SYNC.md#what-following-apples-record-showed-2026-12-08)).
