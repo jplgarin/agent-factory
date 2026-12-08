@@ -54,6 +54,16 @@ class MailProvider(Protocol):
         `changes` is never called."""
         ...
 
+    @property
+    def ids_last(self) -> bool:
+        """Whether a message keeps its ID for as long as it exists. Gmail's do. On an IMAP
+        server a folder can be numbered anew, and then every ID is a new one.
+
+        It decides what a look at the whole window leaves in the copy. Where IDs last, a
+        stored message outside the window still names a real message, and stays. Where
+        they do not, it may name nothing any more, and leaves the copy."""
+        ...
+
     async def current_cursor(self) -> str:
         """A cursor for the mailbox as it is now. With a record of changes, the changes
         after it can be asked for. Without one, it only tells whether the provider still

@@ -83,3 +83,26 @@ What follows for the items above:
   [PLAN.md](../PLAN.md) as a decision for the owner.
 - The folder of sent mail carries the `\Sent` mark in a plain `LIST`, although
   `SPECIAL-USE` is not among the capabilities.
+
+## Amendment 2026-12-08: following the server's record of changes
+
+The owner decided to build on `CONDSTORE`, as SPEC 3 asks where a server has it. Item 1
+now reads, for such a server: store, per folder, `UIDVALIDITY`, the number of the last
+change (`HIGHESTMODSEQ`), the next UID and the count of messages, and ask for what has a
+higher number of change (`UID SEARCH MODSEQ`). Flag changes come from there, and not
+from fetching flags for a window.
+
+- **A new message** is asked for by its UID (`UID SEARCH UID <next>:*`), although it has
+  a number of change too. Finding new mail then needs nothing beyond RFC 3501.
+- **A message that left** has no number such a search finds. It is found by the folder's
+  count, and then by asking which of the kept UIDs still exist (`UID SEARCH UID`).
+  `QRESYNC` would report it directly (`VANISHED`). It is not used: `imapclient` has no
+  way to read that answer short of reaching into its internals, and the count needs no
+  extension at all.
+- **The passes of the first amendment stay**, for a server without `CONDSTORE`, for a
+  folder without numbers of change, and for a server that announces the record and
+  refuses to be asked for it.
+- **A changed `UIDVALIDITY` resets the copy to the last 30 days**, whichever way the
+  mailbox is kept. Matching the old rows to the new ones by `Message-ID` is left to the
+  parts that refer to a message.
+- Not tried against Apple's server when it was written.

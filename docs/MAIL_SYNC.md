@@ -34,9 +34,9 @@ tools.
   Nothing is deleted from the table: removing old rows is the retention job's work in M7.
 - What a tool should treat as "in the mailbox now" is `gone_at IS NULL` together with
   `in_inbox` or `in_sent`.
-- **An iCloud mailbox is kept a little differently**, because IMAP offers less: its copy
-  holds the last 30 days and nothing older, a message has no thread and no snippet, and
-  its labels are its IMAP flags. See [iCloud Mail](#icloud-mail-imap).
+- **An iCloud mailbox is kept a little differently**, because IMAP offers less: a message
+  has no thread and no snippet, and its labels are its IMAP flags. See
+  [iCloud Mail](#icloud-mail-imap).
 
 ## How a sync works
 
@@ -66,9 +66,13 @@ as it is now and store it. Mark the deleted ones. Store the new cursor.
 
 ### Passes, for a mailbox without a record of changes
 
-Gmail keeps a record of what changed. Plain IMAP does not, so a mailbox read over IMAP has
-no incremental phase to speak of. It is kept up to date by looking at the window again,
-one pass after the other, every time its schedule starts it.
+Gmail keeps a record of what changed. So does Apple's mail server, and an iCloud mailbox
+is followed the same way: see
+[Following Apple's record of changes](#following-apples-record-of-changes). Plain IMAP
+keeps none. A mailbox on a server like that has no incremental phase to speak of. It is
+kept up to date by looking at the window again, one pass after the other, every time its
+schedule starts it. The passes are also the way out when a server announces a record and
+then refuses to be asked for it.
 
 1. Ask the provider how it numbers its messages now, and store that as the cursor. If it
    differs from the cursor of the pass before, every message has a new number: the pass
@@ -164,9 +168,13 @@ is `imapclient` (ADR 0006). A real iCloud mailbox was first connected on 2026-12
 | Log in | `LOGIN`, over TLS from the first byte, with the server's certificate checked |
 | Find the two folders | `LIST "" "*"` |
 | How a folder numbers its messages | `EXAMINE`, which answers `UIDVALIDITY` |
+| Where a folder stands in the record of changes | `STATUS <folder> (UIDVALIDITY UIDNEXT MESSAGES HIGHESTMODSEQ)` |
 | List the window of a folder | `UID SEARCH SINCE <day>`, once per connection |
 | The flags of a page of messages, 100 per page | `UID FETCH <uids> (FLAGS)` |
 | Fetch a message | `UID FETCH <uid> (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID)])` |
+| What arrived since a UID | `UID SEARCH UID <uid>:*` |
+| Whose flags changed since a number of change | `UID SEARCH MODSEQ <number>` |
+| Which of the kept messages are still there | `UID SEARCH UID <uids>` |
 | Leave | `LOGOUT` |
 
 - **These are all the commands there are.** A folder is opened with `EXAMINE`, which is
@@ -183,9 +191,11 @@ is `imapclient` (ADR 0006). A real iCloud mailbox was first connected on 2026-12
   as `inbox.1700000000.4127`. For sent mail the first part carries a short hash of the
   folder's name, so that naming another folder never mixes two folders' numbers.
 - **When a server numbers a folder anew** it changes `UIDVALIDITY` (RFC 3501). Every ID of
-  that folder is then new: the next pass copies the folder again, the rows under the old
-  numbers are marked as gone, and the run says `resynced`. The `Message-ID` header is what
-  stays the same, and is what later parts match messages by (ADR 0006).
+  that folder is then new: the mailbox is looked at in full again, the rows under the old
+  numbers are marked as gone, and the run says `resynced`. That resets the copy to the
+  last 30 days, also for a mailbox that is followed: an older row has a name that means
+  nothing any more. The `Message-ID` header is what stays the same, and is what later
+  parts match messages by (ADR 0006).
 - **The stamp of a message is a hash of its flags.** A message on an IMAP server never
   changes apart from them. The `\Recent` flag is left out: a server sets it for one
   session.
@@ -198,6 +208,80 @@ is `imapclient` (ADR 0006). A real iCloud mailbox was first connected on 2026-12
 - Everything that goes wrong in an exchange with the server ends the run as `unavailable`
   with a fixed word of this code, such as `no answer`. What the library's error says is
   dropped, because it can quote the server's answer, and that can quote a message.
+
+### Following Apple's record of changes
+
+Apple's server numbers every change in a folder (`CONDSTORE`, RFC 7162): a message that
+arrives, and a message whose flags change, takes the next number. SPEC 3 asks for the sync
+to use such a record where a server keeps one. An iCloud mailbox is therefore copied once,
+like a Gmail one, and after that asked what changed.
+
+**Where the sync stands** is, for each of the two folders: its `UIDVALIDITY`, the number of
+its last change, its next UID and how many messages it holds. All four come from one
+`STATUS` per folder, asked right after the login. Together they are the cursor.
+
+**A run that finds the same four numbers again is done.** It has sent the login, the list
+of folders and two `STATUS` commands, and nothing else.
+
+**When they differ**, the folder is opened and asked two things:
+
+- **Which messages have a UID at or above the cursor's next UID.** Those are new. Each is
+  read and stored.
+- **Which messages have a higher number of change than the cursor's.** One that the copy
+  holds was flagged or unflagged, and is read again. One that the copy does not hold, an
+  old one that somebody touched, is left alone. The copy holds the 30 days before the
+  first sync and everything that arrived since, and does not grow backwards.
+
+**A message that left the folder**, deleted or moved elsewhere, has no number that this
+search would find. That one left shows in the count: the folder holds fewer messages than
+it did, with the new ones counted in. Only then, the server is asked which of the kept
+messages are still there, by their UIDs, and the missing ones are marked as gone. This
+does not depend on whether a server numbers a removal. A message that leaves during the
+seconds a run takes is found by the next run.
+
+What each finding rests on:
+
+| What | How it is found | Needs the record of changes |
+| --- | --- | --- |
+| A new message | The folder's next UID moved. A search by UID says which arrived. | No |
+| A message that left | The folder's count. A search by UID says which is missing. | No |
+| A kept message that was flagged or unflagged | Its number of change | Yes |
+
+New mail and mail that left are found with commands every IMAP server has. Only the flags
+of a kept message rest on the numbers of change. If Apple's numbers turn out to behave
+differently from RFC 7162 in a way that no test here foresaw, the worst is a kept message
+that shows old flags.
+
+What this changes compared with the passes:
+
+- **A message that grows older than 30 days stays in the copy**, and the copy goes on
+  hearing of what happens to it: read on a phone six weeks later, deleted two months
+  later.
+- **Changes are reported in pages of 50**, one folder after the other, and the cursor
+  moves only when all of them have been stored. A run that is cut off loses nothing.
+- **A message that arrives while a long round of changes is being worked through** may be
+  read twice. Storing a message twice changes nothing.
+
+When following is used, and when it is not:
+
+| The server | The mailbox is |
+| --- | --- |
+| announces `CONDSTORE` and answers `STATUS` with a number of change for both folders | followed |
+| does not announce `CONDSTORE` | kept up to date by passes |
+| announces it, and refuses the `STATUS`, or answers 0 for a folder (RFC 7162: no numbers there) | kept up to date by passes |
+| announces it, answers the `STATUS`, and refuses the search for what changed | looked at in full in that same run, by a pass. The worker's log has a line `mailbox_record_refused`. Nothing remembers the refusal: the next run asks again, so the log of such a mailbox says `resynced` at every run that finds a change. |
+
+The last row is there because none of this could be tried against Apple's server while it
+was written. Whatever Apple answers, the copy stays as right as the passes keep it.
+`af mailbox check` says which of the two ways a mailbox is kept.
+
+**A copy that was made by passes is taken over as it is.** Its cursor is not one of the
+record, so the first run looks at the last 30 days once more, by the flags alone: nothing
+is read again and nothing is lost. That run says `resynced`.
+
+`QRESYNC`, which Apple's server also announces, would report the messages that left
+directly. It is not used: the library has no way to read that answer, and the count
+together with a search by UID does the same with commands every IMAP server has.
 
 How a refused login is read. It matters, because a server counts the logins it refuses:
 
@@ -339,6 +423,7 @@ af --space personal mailbox check personal_icloud
 personal_icloud: the mail server accepts the password
 sent mail: the folder marked by the server
 Its sync starts with the next run, within five minutes.
+changes: the server keeps a record of them, and the sync follows it
 the server says it can: IMAP4REV1 UIDPLUS ...
 ```
 
@@ -417,11 +502,10 @@ been gone through for it line by line, which is recorded for M7.
   digest of M5b will name such a mailbox.
 - **A new mailbox in the configuration is picked up when the worker starts**, not while it
   runs.
-- **An iCloud message older than 30 days is marked as gone although it may still be in
-  the inbox.** For that mailbox `gone_at` therefore also means "no longer watched". It is
-  the price of having no record of changes. If Apple's server turns out to offer one
-  (`CONDSTORE` and `QRESYNC`), the copy could keep such messages, as Gmail's does. That
-  is recorded in the plan as a decision to take once the server has been asked.
+- **On a server without a record of changes, a message older than 30 days is marked as
+  gone although it may still be in the inbox.** For such a mailbox `gone_at` also means "no
+  longer watched". Apple's server keeps a record, so this does not apply to iCloud while
+  it is followed.
 - **A message that moves between two IMAP folders is a new message there**, with a new ID.
   One that is moved out of the inbox into another folder is marked as gone, where Gmail's
   archived message keeps its row.
@@ -472,19 +556,25 @@ before.
 
   It has `UIDPLUS` and no `MOVE`, so archiving on iCloud will copy a message and then
   remove exactly that one (ADR 0006 item 3), and a plain `EXPUNGE` is never needed. It has
-  `CONDSTORE` and `QRESYNC`, so Apple does keep a record of changes. This part does not use
-  it: see the plan for the decision that follows from that.
+  `CONDSTORE` and `QRESYNC`, so Apple does keep a record of changes. The owner decided the
+  same day to build on it:
+  [Following Apple's record of changes](#following-apples-record-of-changes).
 - **The first copy began against the real server and went as planned.** When the owner
   looked, some four minutes after its first start, 400 messages had been copied and the
   last run had ended as `more`: four runs of 100, about half a minute each. So Apple's
   server answers the commands of the table above the way the project's own IMAP server
   does: the search by day, the flags of a page, and a message's headers.
+- **The first copy ended with 678 messages**, and the pass after it, at 19:55 UTC, ended as
+  `ok` five seconds after its start. So a pass over a mailbox in which little or nothing
+  changed is quick against the real server too.
+- **In the same hours the Gmail copy grew from 1698 to 1701 messages** while it was only
+  following changes. So new mail arrives through Google's record of changes.
 
 ## Not verified
 
-- **What a real record of changes holds.** `history.list` has answered a real run, as said
-  above. Whether a particular change, such as a message read on a phone, arrives in the
-  copy has not been looked at with a real mailbox.
+- **What a real record of changes holds, beyond new mail.** New messages have arrived
+  through `history.list`, as said above. Whether a message read on a phone, or a deleted
+  one, arrives in the copy has not been looked at with a real mailbox.
 - **The fake Gmail was written from Google's reference**, not recorded from a mailbox. The
   first real sync agrees with it as far as said above.
 - **The quota figures and the 404 for an old `historyId`** are from Google's pages, read on
@@ -492,13 +582,20 @@ before.
 - **Whether a page token can stop working.** Google does not say. One survived a suspension
   of almost two hours. The rule for a refused one has only been tried against the fake.
 
-For iCloud, the first login and the beginning of the first copy have been seen, as said
+For iCloud, the first login, the first copy and the first passes have been seen, as said
 above. Still open:
 
-- **The end of a first copy and the passes after it.** When this was written the first copy
-  was still under way. That a pass over an unchanged mailbox reads no message, that a
-  message read on a phone arrives in the copy, and that a deleted one is marked as gone
-  have only been seen against the project's own IMAP server.
+- **Following Apple's record of changes has not met Apple's server.** It was built after
+  the first connection, from RFC 7162, and is tested against the project's own IMAP
+  server. Not seen for real: that Apple answers `STATUS` with a number of change, that it
+  answers the search for what changed, and that its count of messages falls when one
+  leaves. `af mailbox check` shows the first: its line `changes:` says which way the
+  mailbox is kept. The second shows once something changes in the mailbox: the worker's
+  log then has no line `mailbox_record_refused`. If Apple refuses either, the mailbox is
+  kept up to date by passes, as before.
+- **That a message read on a phone arrives in the copy, and that a deleted one is marked
+  as gone.** Seen only against the project's own IMAP server, for the passes and for the
+  following.
 - **What Apple answers to a wrong password**, and whether it carries a code. The first
   login was accepted, so no refusal has been seen.
 - **Whether custom keywords can be kept** (`PERMANENTFLAGS`, ADR 0006 item 2). It takes
@@ -519,6 +616,7 @@ above. Still open:
 | Passes: nothing fetched when nothing changed, flags, deletions, leaving the window, a new numbering | `tests/unit/test_mail_sync.py` |
 | Gmail: reading a message, the listing, the history, every refusal, the sync through the adapter, the quota | `tests/unit/test_gmail_provider.py` |
 | IMAP against a server on a local socket: only reading commands, headers, the sent folder, a refused login against a broken connection, closing | `tests/unit/test_imap_provider.py`, `tests/fixtures/imap_fake.py` |
+| Following a server's record of changes over IMAP: what is read and what is left alone, a message that left, new mail and mail that left found without the record, pages, a folder numbered anew, taking over a copy made by passes, a server that refuses the question | `tests/unit/test_imap_follow.py` |
 | Refreshing a token | `tests/unit/test_google_oauth.py` |
 | What the database guarantees, and the sync writing through the real store | `tests/db/test_mail_store.py` |
 | A run inside the worker: every outcome, the refused token, access tokens, what is logged | `tests/db/workflows/test_mail_sync.py` |

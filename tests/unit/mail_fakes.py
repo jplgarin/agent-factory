@@ -57,6 +57,8 @@ class FakeMailbox:
     # False: a provider that keeps no record of changes, like plain IMAP. Its listing says
     # what state each message is in, and `changes` must never be called.
     follows_changes: bool = True
+    # False: every message can get a new ID, as on an IMAP server (see `rename_all`).
+    ids_last: bool = True
     # What `current_cursor` answers for a provider without a record of changes. It changes
     # when the provider starts to name its messages differently.
     naming: str = "names-1"
@@ -86,8 +88,11 @@ class FakeMailbox:
         self.forgotten = self.sequence
 
     def rename_all(self) -> None:
-        """Every message gets a new ID, as on an IMAP server whose folder was rebuilt."""
+        """Every message gets a new ID, as on an IMAP server whose folder was rebuilt. A
+        record of changes that was being followed ends there."""
         self.naming = f"names-{int(self.naming.rpartition('-')[2]) + 1}"
+        self.sequence += 1
+        self.forgotten = self.sequence
         self.messages = {
             f"{pid}*": found.model_copy(update={"provider_id": f"{pid}*"})
             for pid, found in self.messages.items()

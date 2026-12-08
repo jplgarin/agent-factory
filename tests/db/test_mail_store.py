@@ -441,6 +441,18 @@ async def test_an_unchanged_message_is_one_that_is_stored_present_and_in_the_sam
     assert await store.unchanged({}, now=later) == set()
 
 
+async def test_what_the_copy_holds_is_what_is_kept_and_not_gone(
+    engine: AsyncEngine, store: MailStore
+) -> None:
+    for name in ("kept", "also_kept", "left"):
+        await store.put(message(name), now=NOW)
+    await store.mark_gone(["left"], now=NOW)
+    # Another mailbox's messages are not this one's.
+    await MailStore(engine, OWN, _box()).put(message("elsewhere"), now=NOW)
+    assert sorted(await store.present_ids()) == ["also_kept", "kept"]
+    assert await MailStore(engine, OWN, _box()).present_ids() == []
+
+
 # The sync, writing through the real store
 
 
@@ -484,7 +496,7 @@ async def test_a_first_sync_and_what_follows_it_are_kept_in_the_database(
 async def test_passes_over_a_mailbox_without_a_record_of_changes_are_kept_in_the_database(
     worker: asyncpg.Connection, store: MailStore, box: str
 ) -> None:
-    mailbox = FakeMailbox(follows_changes=False)
+    mailbox = FakeMailbox(follows_changes=False, ids_last=False)
     for n in range(5):
         mailbox.deliver(message(f"m{n}", days_old=n + 1))
     report = await run(mailbox, store)

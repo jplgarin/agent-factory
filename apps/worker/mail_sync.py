@@ -70,6 +70,7 @@ from integrations.mail.imap import (
     ImapProvider,
     ImapServer,
     ImapSession,
+    Known,
     connect_tls,
 )
 
@@ -260,9 +261,11 @@ class ImapAccess:
     def account_for(self, mailbox: Mailbox) -> ImapAccount:
         return ImapAccount(self.server, mailbox.login_name, self._password, mailbox.sent_folder)
 
-    def open(self, mailbox: Mailbox) -> ImapProvider:
-        """A provider for the mailbox. It connects when first used, and must be closed."""
-        return ImapProvider(ImapSession(self.account_for(mailbox), self.connect))
+    def open(self, mailbox: Mailbox, known: Known | None = None) -> ImapProvider:
+        """A provider for the mailbox. It connects when first used, and must be closed.
+        With `known`, which says what the copy holds, it can follow the server's record
+        of changes where the server keeps one."""
+        return ImapProvider(ImapSession(self.account_for(mailbox), self.connect), known=known)
 
 
 def _utc_now() -> datetime:
@@ -312,7 +315,9 @@ class MailSyncActivities:
             log.error("mailboxes_unreadable", problem=str(error))
             return None
 
-    def _imap_for(self, mailbox: Mailbox, mailboxes: Sequence[Mailbox]) -> ImapProvider:
+    def _imap_for(
+        self, mailbox: Mailbox, mailboxes: Sequence[Mailbox], known: Known | None = None
+    ) -> ImapProvider:
         """A provider for an iCloud mailbox, not yet connected."""
         if self._imap is None:
             raise NoAccessError(SyncOutcome.NOT_CONFIGURED)
@@ -320,7 +325,7 @@ class MailSyncActivities:
             # Which of them the one password belongs to, nothing here can tell. Trying it
             # on each would be a wrong password for all but one.
             raise NoAccessError(SyncOutcome.NOT_CONFIGURED, SEVERAL_ICLOUD)
-        return self._imap.open(mailbox)
+        return self._imap.open(mailbox, known)
 
     async def _password_refused(self, mailbox_id: str, code: str | None) -> None:
         """The mail server refuses the password: note it, once, with an entry in the audit
@@ -354,7 +359,7 @@ class MailSyncActivities:
         try:
             provider: MailProvider
             if mailbox.provider is MailProviderKind.ICLOUD:
-                imap = provider = self._imap_for(mailbox, mailboxes)
+                imap = provider = self._imap_for(mailbox, mailboxes, store.present_ids)
                 if await store.is_refused():
                     # The server said no to this password once. Asking again changes
                     # nothing, and a server counts the logins it refuses.
@@ -364,6 +369,10 @@ class MailSyncActivities:
             else:
                 provider = GmailProvider(self._http, self._access.source(mailbox.id))
             async with asyncio.timeout(self._run_budget_s):
+                if imap is not None:
+                    # The login. After it, the provider knows whether the server keeps a
+                    # record of changes that the sync can follow.
+                    await imap.prepare()
                 report = await sync_mailbox(
                     provider, store, before, now=self._now(), limits=self._limits
                 )
@@ -408,6 +417,10 @@ class MailSyncActivities:
             if imap is not None:
                 # Also when the run was cut off: a connection is not left open.
                 await imap.close()
+                if imap.gave_up_following:
+                    # The server announces a record of changes and then refused to be
+                    # asked for it. The run went on by looking at the mailbox itself.
+                    log.warning("mailbox_record_refused", mailbox_id=mailbox.id)
         # What the run stored before it failed stays, and so does where it stood. If it
         # had just found the provider's record of changes gone, or its messages numbered
         # anew, everything is being looked at again, and the cursor is no longer the one
@@ -541,6 +554,7 @@ class MailSyncActivities:
                 capabilities=facts.capabilities,
                 sent=facts.sent,
                 folders=facts.folders,
+                follows_changes=facts.follows,
             )
         finally:
             await imap.close()

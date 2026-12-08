@@ -61,7 +61,13 @@ AFTER_LOGIN = (
 WRONG_PASSWORD = "[AUTHENTICATIONFAILED] Authentication failed."
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # The commands that read. Anything else a test finds in `commands` changes something.
-READING = frozenset({"CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"})
+READING = frozenset(
+    {"CAPABILITY", "LOGIN", "LIST", "STATUS", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
+)
+# What Apple's server announces without the record of changes: a server that is kept up to
+# date by passes.
+WITHOUT_RECORD = tuple(name for name in AFTER_LOGIN if name not in ("CONDSTORE", "QRESYNC"))
+STATUS_ITEMS = ("MESSAGES", "UIDNEXT", "UIDVALIDITY", "HIGHESTMODSEQ")
 
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"|(\S+)')
 _FETCH = re.compile(r"(?P<set>[0-9,:*]+) \((?P<items>.*)\)")
@@ -102,6 +108,8 @@ class FakeMessage:
     flags: set[str]
     internal: datetime
     size: int = 2048
+    # The number of its last change (RFC 7162).
+    modseq: int = 0
 
 
 @dataclass
@@ -112,6 +120,12 @@ class FakeFolder:
     uidvalidity: int = 7
     uidnext: int = 1
     messages: dict[int, FakeMessage] = field(default_factory=dict[int, FakeMessage])
+    # The number of the last change in the folder. Every change takes the next one.
+    modseq: int = 100
+
+    def changed(self) -> int:
+        self.modseq += 1
+        return self.modseq
 
 
 class _Connection(socketserver.StreamRequestHandler):
@@ -129,6 +143,9 @@ class _Connection(socketserver.StreamRequestHandler):
         self._send(fake.greeting)
         selected: FakeFolder | None = None
         authenticated = False
+        # RFC 7162: once a client has asked about numbers of change, the server says
+        # them wherever it speaks of a message or a folder.
+        numbered = False
         while True:
             try:
                 raw = self.rfile.readline()
@@ -144,8 +161,14 @@ class _Connection(socketserver.StreamRequestHandler):
                 verb = f"UID {sub.upper()}"
             with fake.lock:
                 # The password is not written down, only that a login was tried.
-                fake.commands.append(verb if verb == "LOGIN" else f"{verb} {args}".strip())
-                failing = fake.failing.get(verb)
+                command = verb if verb == "LOGIN" else f"{verb} {args}".strip()
+                fake.commands.append(command)
+                # By the beginning of the command: "UID SEARCH" is every search, and
+                # "UID SEARCH MODSEQ" only the ones for what changed.
+                failing = next(
+                    (answer for start, answer in fake.failing.items() if command.startswith(start)),
+                    None,
+                )
                 drop, stall, bye = fake.drop_at == verb, fake.stall_at == verb, fake.bye_at == verb
             if bye:
                 # The server ends the session itself, as it does when it has had enough.
@@ -190,11 +213,19 @@ class _Connection(socketserver.StreamRequestHandler):
                         for name, folder in fake.folders.items()
                     ]
                 self._send(*listed, f"{tag} OK LIST completed")
+            elif verb == "STATUS":
+                with fake.lock:
+                    status = self._status(fake, args)
+                    numbered = numbered or (status is not None and "HIGHESTMODSEQ" in args)
+                self._send(
+                    *([status] if status else []), f"{tag} {'OK' if status else 'BAD'} STATUS"
+                )
             elif verb in ("EXAMINE", "SELECT"):
                 name = (_words(args) or [""])[0]
                 with fake.lock:
                     selected = fake.folders.get(name)
-                    answer = None if selected is None else self._opened(selected, verb)
+                    says = numbered and selected is not None and fake.numbers_changes(name)
+                    answer = None if selected is None else self._opened(selected, verb, says)
                 if answer is None:
                     self._send(f"{tag} NO [NONEXISTENT] No such mailbox")
                 else:
@@ -204,14 +235,15 @@ class _Connection(socketserver.StreamRequestHandler):
             elif verb == "UID SEARCH":
                 with fake.lock:
                     found = self._search(selected, args)
+                    numbered = numbered or (found is not None and args.startswith("MODSEQ"))
                 if found is None:
                     self._send(f"{tag} BAD Could not parse command")
                 else:
-                    uids = "".join(f" {uid}" for uid in found)
-                    self._send(f"* SEARCH{uids}", f"{tag} OK SEARCH completed")
+                    self._send(f"* SEARCH{found}", f"{tag} OK SEARCH completed")
             elif verb == "UID FETCH":
                 with fake.lock:
-                    fetched = self._fetch(selected, args)
+                    says = numbered and fake.numbers_changes(selected.name)
+                    fetched = self._fetch(selected, args, says)
                 if fetched is None:
                     self._send(f"{tag} BAD Could not parse command")
                 else:
@@ -222,9 +254,9 @@ class _Connection(socketserver.StreamRequestHandler):
                 self._send(f"{tag} BAD Unknown command")
 
     @staticmethod
-    def _opened(folder: FakeFolder, verb: str) -> list[str]:
+    def _opened(folder: FakeFolder, verb: str, numbered: bool) -> list[str]:
         keepable = "()" if verb == "EXAMINE" else "(\\Answered \\Flagged \\Deleted \\Seen \\*)"
-        return [
+        answer = [
             f"* {len(folder.messages)} EXISTS",
             "* 0 RECENT",
             "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)",
@@ -232,16 +264,57 @@ class _Connection(socketserver.StreamRequestHandler):
             f"* OK [UIDVALIDITY {folder.uidvalidity}] UIDs valid",
             f"* OK [UIDNEXT {folder.uidnext}] Predicted next UID",
         ]
+        if numbered:
+            answer.append(f"* OK [HIGHESTMODSEQ {folder.modseq}] Highest")
+        return answer
 
     @staticmethod
-    def _search(folder: FakeFolder, args: str) -> list[int] | None:
-        match = re.fullmatch(r"SINCE (\d{1,2})-([A-Za-z]{3})-(\d{4})", args.strip())
-        if match is None or match.group(2).title() not in MONTHS:
+    def _status(fake: "FakeImap", args: str) -> str | None:
+        """The answer to STATUS, or None for one that cannot be given."""
+        match = re.fullmatch(r'"?(?P<name>[^"]+?)"? \((?P<items>[A-Z ]+)\)', args.strip())
+        folder = fake.folders.get(match["name"]) if match else None
+        if match is None or folder is None:
             return None
-        day, month, year = match.groups()
+        asked = match["items"].split()
+        if not set(asked) <= set(STATUS_ITEMS):
+            return None
+        if "HIGHESTMODSEQ" in asked and not fake.numbers_changes(folder.name, asking=True):
+            return None
+        values = {
+            "MESSAGES": len(folder.messages),
+            "UIDNEXT": folder.uidnext,
+            "UIDVALIDITY": folder.uidvalidity,
+            # RFC 7162: 0 for a folder that has no numbers for its changes.
+            "HIGHESTMODSEQ": folder.modseq if fake.numbers_changes(folder.name) else 0,
+        }
+        return f'* STATUS "{folder.name}" ({" ".join(f"{item} {values[item]}" for item in asked)})'
+
+    def _search(self, folder: FakeFolder, args: str) -> str | None:
+        """The UIDs a search finds, as the rest of its answer, or None for one that this
+        server does not understand."""
+        fake = cast("_Server", self.server).fake
+        text = args.strip()
+        by_change = re.fullmatch(r"MODSEQ (\d{1,20})", text)
+        by_uid = re.fullmatch(r"UID ([0-9,:*]+)", text)
+        by_day = re.fullmatch(r"SINCE (\d{1,2})-([A-Za-z]{3})-(\d{4})", text)
+        if by_change is not None and fake.numbers_changes(folder.name):
+            # RFC 7162: this number of change or a higher one. A result that is not empty
+            # ends with the highest number among what was found.
+            found = sorted(
+                u for u, m in folder.messages.items() if m.modseq >= int(by_change.group(1))
+            )
+            highest = max((folder.messages[u].modseq for u in found), default=None)
+            uids = "".join(f" {uid}" for uid in found)
+            return uids if highest is None else f"{uids} (MODSEQ {highest})"
+        if by_uid is not None:
+            return "".join(f" {uid}" for uid in self._wanted(folder, by_uid.group(1)))
+        if by_day is None or by_day.group(2).title() not in MONTHS:
+            return None
+        day, month, year = by_day.groups()
         since = date(int(year), MONTHS.index(month.title()) + 1, int(day))
         # RFC 3501: the internal date, disregarding time and timezone.
-        return sorted(u for u, m in folder.messages.items() if m.internal.date() >= since)
+        found = sorted(u for u, m in folder.messages.items() if m.internal.date() >= since)
+        return "".join(f" {uid}" for uid in found)
 
     @staticmethod
     def _wanted(folder: FakeFolder, uid_set: str) -> list[int]:
@@ -254,7 +327,7 @@ class _Connection(socketserver.StreamRequestHandler):
             wanted.update(u for u in folder.messages if min(first, last) <= u <= max(first, last))
         return sorted(wanted)
 
-    def _fetch(self, folder: FakeFolder, args: str) -> list[bytes] | None:
+    def _fetch(self, folder: FakeFolder, args: str, numbered: bool) -> list[bytes] | None:
         match = _FETCH.fullmatch(args.strip())
         if match is None:
             return None
@@ -273,6 +346,9 @@ class _Connection(socketserver.StreamRequestHandler):
                 parts.append(f'INTERNALDATE "{imap_date(when.date())} {when:%H:%M:%S} {offset}"')
             if "RFC822.SIZE" in items:
                 parts.append(f"RFC822.SIZE {found.size}")
+            if numbered:
+                # Not asked for, and said all the same (RFC 7162).
+                parts.append(f"MODSEQ ({found.modseq})")
             answer = f"* {order.index(uid) + 1} FETCH ({' '.join(parts)}".encode()
             if fields is not None:
                 names = fields.group("names")
@@ -321,6 +397,14 @@ class FakeImap:
     stall_at: str | None = None
     # Answer this command by ending the session: `* BYE`, a refusal, and a closed line.
     bye_at: str | None = None
+    # Folders that have no numbers for their changes, although the server keeps them for
+    # others (RFC 7162, NOMODSEQ).
+    unnumbered: set[str] = field(default_factory=set[str])
+    # Announce the record of changes and refuse to say where a folder stands in it.
+    status_refuses_modseq: bool = False
+    # Whether a message that leaves a folder takes a number of change. A server with
+    # QRESYNC does. The sync must not depend on it.
+    removal_is_numbered: bool = True
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     stopping: threading.Event = field(default_factory=threading.Event, repr=False)
     _server: _Server | None = field(default=None, repr=False)
@@ -348,6 +432,13 @@ class FakeImap:
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
+
+    def numbers_changes(self, folder: str, *, asking: bool = False) -> bool:
+        """Whether the server keeps numbers of change for the folder. With `asking`:
+        whether it answers a question about them at all."""
+        if "CONDSTORE" not in self.after_login or (asking and self.status_refuses_modseq):
+            return False
+        return asking or folder not in self.unnumbered
 
     @property
     def port(self) -> int:
@@ -405,18 +496,23 @@ class FakeImap:
                 if cc is not None:
                     headers.insert(3, ("Cc", cc.encode()))
             box.messages[uid] = FakeMessage(
-                uid, headers, set(flags), NOW - timedelta(days=days_old), size
+                uid, headers, set(flags), NOW - timedelta(days=days_old), size, box.changed()
             )
             return uid
 
     def flag(self, folder: str, uid: int, *flags: str) -> None:
         """Set the flags of a message, as another mail program would."""
         with self.lock:
-            self.folders[folder].messages[uid].flags = set(flags)
+            box = self.folders[folder]
+            box.messages[uid].flags = set(flags)
+            box.messages[uid].modseq = box.changed()
 
     def remove(self, folder: str, uid: int) -> None:
         with self.lock:
-            del self.folders[folder].messages[uid]
+            box = self.folders[folder]
+            del box.messages[uid]
+            if self.removal_is_numbered:
+                box.changed()
 
     def rebuild(self, folder: str) -> None:
         """The server numbers the folder's messages anew, and says so with a new

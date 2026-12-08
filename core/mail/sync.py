@@ -152,12 +152,13 @@ async def _full_page(
     await _refresh(provider, store, todo, report, now, keep_known=False)
     if listing.next_page is not None:
         return state.model_copy(update={"page": listing.next_page}), False
-    # With a record of changes, a message that grows older than the window is still
-    # followed, so only the window is judged here. Without one, a message outside the
-    # window is never looked at again, and leaves the copy with everything else that
-    # this look did not come across.
+    # Where IDs last, a stored message outside the window still names a real message
+    # and is followed again, so only the window is judged here. Where they do not, it
+    # is either never looked at again (no record of changes) or may name nothing any
+    # more (a folder numbered anew), and leaves the copy with everything else that this
+    # look did not come across.
     report.gone += await store.mark_unseen_gone(
-        received_since=started - limits.window if provider.follows_changes else None,
+        received_since=started - limits.window if provider.ids_last else None,
         seen_before=started,
         now=now,
     )

@@ -429,6 +429,7 @@ async def test_the_gateway_has_the_worker_check_an_icloud_password_once(
         "capabilities": [name.upper() for name in AFTER_LOGIN],
         "sent": "marked",
         "folders": [],
+        "follows_changes": True,
     }
     assert (mail_auth.imap.logins, mail_auth.imap.count("LOGOUT")) == (1, 1)
 

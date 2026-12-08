@@ -4,6 +4,9 @@ with an IMAP server on a local socket and the real database behind it.
 The password is the worker's alone. A password the server refuses is noted once and not
 tried again until the owner has it checked. A server that cannot be reached is not held
 against the password.
+
+The server of these tests announces what Apple's does, so its record of changes is
+followed. The ones named `passes` run against a server that keeps none.
 """
 
 import json
@@ -44,6 +47,7 @@ from tests.fixtures.imap_fake import (
     PASSWORD,
     READING,
     SENT,
+    WITHOUT_RECORD,
     FakeFolder,
     FakeImap,
     plain_connect,
@@ -60,6 +64,13 @@ def imap_server() -> Iterator[FakeImap]:
         yield fake
 
 
+@pytest.fixture
+def plain_server() -> Iterator[FakeImap]:
+    """A server that keeps no record of changes."""
+    with FakeImap(after_login=WITHOUT_RECORD) as fake:
+        yield fake
+
+
 @dataclass
 class Icloud:
     """A worker's sync with one iCloud mailbox that no other test has touched."""
@@ -71,6 +82,8 @@ class Icloud:
     http: httpx.AsyncClient
     # Runs made so far. Each is five minutes after the one before, as with the schedule.
     runs: int = 0
+    # Days that have passed since the first run.
+    days: int = 0
 
     def worker(
         self, *, password: str | None = PASSWORD, read_s: float = 5.0, **changes: Any
@@ -91,7 +104,7 @@ class Icloud:
             "http": self.http,
             "imap": access,
             # The same day as the fake server's messages, and later with every run.
-            "now": lambda: NOW + timedelta(minutes=5 * self.runs),
+            "now": lambda: NOW + timedelta(days=self.days, minutes=5 * self.runs),
         }
         return MailSyncActivities(**(settings | changes))
 
@@ -150,6 +163,14 @@ async def icloud(bench: Bench, imap_server: FakeImap) -> AsyncIterator[Icloud]:
 
 
 @pytest.fixture
+async def passes(bench: Bench, plain_server: FakeImap) -> AsyncIterator[Icloud]:
+    """The same, on a server that keeps no record of changes."""
+    mailbox = _mailbox(bench.space)
+    async with httpx.AsyncClient() as http:
+        yield Icloud(bench, plain_server, mailbox.id, [mailbox], http)
+
+
+@pytest.fixture
 async def since(bench: Bench) -> int:
     """Where the audit log stood before the test. The tests share one database."""
     seq = await bench.conn.fetchval("SELECT coalesce(max(seq), 0) FROM audit_events")
@@ -185,10 +206,21 @@ async def test_an_icloud_mailbox_is_copied_and_then_kept_up_to_date(icloud: Iclo
     assert (state.authorised, state.needs_authorisation) == (True, False)
     assert (state.phase, state.last_outcome, state.messages) == (SyncPhase.INCREMENTAL, "ok", 4)
 
-    # Nothing changed: the pass looks at the flags and reads no message.
+    # Nothing changed: the run asks where the two folders stand, and nothing else.
     before = len(server.commands)
     assert await icloud.sync() == MailboxSynced(outcome=SyncOutcome.OK)
-    assert not any("BODY" in command for command in server.commands[before:])
+    asked = server.commands[before:]
+    assert [command.split(" ")[0] for command in asked if command != "CAPABILITY"] == [
+        "LOGIN",
+        "LIST",
+        "STATUS",
+        "STATUS",
+        "LOGOUT",
+    ]
+    cursor = await icloud.bench.conn.fetchval(
+        "SELECT cursor FROM mail_sync_state WHERE mailbox_id = $1", icloud.box
+    )
+    assert cursor == f"inbox.7.104.5.4;{SENT_KEY}.9.101.2.1"
 
     # Read and deleted in another mail program, and a new message arrived.
     server.flag("INBOX", kept[1], "\\Seen")
@@ -242,9 +274,109 @@ async def test_a_folder_the_server_numbers_anew_is_copied_again_and_said_to_be(
     assert await icloud.present() == {"inbox.1007.1", "inbox.1007.2"}
 
 
-async def test_a_pass_that_fails_is_not_taken_for_a_new_numbering(icloud: Icloud) -> None:
+async def test_an_icloud_copy_keeps_a_message_that_grows_older_than_thirty_days(
+    icloud: Icloud,
+) -> None:
+    """What following the server's record is for: the copy knows what happens to a message
+    for as long as it exists, and has no reason to let go of one that is still there."""
+    aging = icloud.server.deliver(days_old=29)
+    icloud.server.deliver(days_old=1)
+    await icloud.sync()
+    icloud.days = 15
+    assert await icloud.sync() == MailboxSynced(outcome=SyncOutcome.OK)
+    assert f"inbox.7.{aging}" in await icloud.present()
+    # Read on a phone six weeks after it arrived: the copy hears of it.
+    icloud.server.flag("INBOX", aging, "\\Seen")
+    assert await icloud.sync() == MailboxSynced(outcome=SyncOutcome.OK, fetched=1, stored=1)
+    assert (await icloud.rows())[f"inbox.7.{aging}"]["unread"] is False
+    # And deleted two months after: the copy hears of that too.
+    icloud.days = 60
+    icloud.server.remove("INBOX", aging)
+    assert await icloud.sync() == MailboxSynced(outcome=SyncOutcome.OK, gone=1)
+    assert f"inbox.7.{aging}" not in await icloud.present()
+
+
+async def test_a_copy_that_was_made_by_passes_is_taken_over_without_being_read_again(
+    passes: Icloud,
+) -> None:
+    """The day following is installed on a machine whose copy was made by passes. The
+    cursor in the database is not one of the record. Everything is looked at once, by its
+    flags alone, and nothing is read or lost."""
+    server = passes.server
+    for days in (3, 2, 1):
+        server.deliver(days_old=days)
+    server.deliver(SENT)
+    await passes.sync()
+    before = await passes.rows()
+    # The same server, now one that keeps a record of changes.
+    server.after_login = AFTER_LOGIN
+    mark = len(server.commands)
+    taken = await passes.sync()
+    assert taken == MailboxSynced(outcome=SyncOutcome.OK, resynced=True)
+    assert not any("BODY" in command for command in server.commands[mark:])
+    after = await passes.rows()
+    assert set(after) == set(before)
+    assert all(row["gone_at"] is None for row in after.values())
+    cursor = await passes.bench.conn.fetchval(
+        "SELECT cursor FROM mail_sync_state WHERE mailbox_id = $1", passes.box
+    )
+    assert cursor == f"inbox.7.103.4.3;{SENT_KEY}.9.101.2.1"
+    # From here on it is followed.
+    new = server.deliver(days_old=0.01)
+    assert await passes.sync() == MailboxSynced(outcome=SyncOutcome.OK, fetched=1, stored=1)
+    assert f"inbox.7.{new}" in await passes.present()
+
+
+async def test_a_server_that_refuses_the_question_about_changes_is_looked_at_instead(
+    icloud: Icloud,
+) -> None:
+    """Apple's server could not be tried while this was written. A server that announces
+    the record and then refuses the question must not stop the copy: the same run goes
+    on by looking at the mailbox, and the worker's log says what happened."""
+    icloud.server.deliver()
+    await icloud.sync()
+    icloud.server.failing = {"UID SEARCH MODSEQ": "BAD Unknown search key"}
+    new = icloud.server.deliver(days_old=0.01)
+    with capture_logs() as logs:
+        synced = await icloud.sync()
+    assert synced == MailboxSynced(outcome=SyncOutcome.OK, fetched=1, stored=1, resynced=True)
+    assert f"inbox.7.{new}" in await icloud.present()
+    refused = [entry for entry in logs if entry["event"] == "mailbox_record_refused"]
+    assert [(entry["log_level"], entry["mailbox_id"]) for entry in refused] == [
+        ("warning", icloud.box)
+    ]
+    # Run after run it goes on working, and nothing is ever marked as gone for it.
+    icloud.server.deliver(days_old=0.01)
+    assert (await icloud.sync()).outcome is SyncOutcome.OK
+    assert len(await icloud.present()) == 3
+
+
+async def test_a_server_without_a_record_of_changes_is_kept_up_to_date_by_passes(
+    passes: Icloud,
+) -> None:
+    server = passes.server
+    kept = [server.deliver(days_old=days) for days in (29, 2, 1)]
+    assert await passes.sync() == MailboxSynced(outcome=SyncOutcome.OK, fetched=3, stored=3)
+    # Nothing changed: the pass looks at the flags and reads no message.
+    before = len(server.commands)
+    assert await passes.sync() == MailboxSynced(outcome=SyncOutcome.OK)
+    asked = server.commands[before:]
+    assert any(command.startswith("UID FETCH") for command in asked)
+    assert not any("BODY" in command or command.startswith("STATUS") for command in asked)
+    server.flag("INBOX", kept[1], "\\Seen")
+    server.remove("INBOX", kept[2])
+    assert await passes.sync() == MailboxSynced(outcome=SyncOutcome.OK, fetched=1, stored=1, gone=1)
+    # Without a record nothing would look at an older message again: it leaves the copy.
+    passes.days = 15
+    assert await passes.sync() == MailboxSynced(outcome=SyncOutcome.OK, gone=1)
+    assert await passes.present() == {f"inbox.7.{kept[1]}"}
+    assert server.verbs() <= READING
+
+
+async def test_a_pass_that_fails_is_not_taken_for_a_new_numbering(passes: Icloud) -> None:
     """Every pass begins as a full look, so a failed one must not be said to be a resync.
     Only a changed numbering is one, also when the run that found it then fails."""
+    icloud = passes
     for _ in range(3):
         icloud.server.deliver()
     await icloud.sync()
@@ -343,6 +475,7 @@ async def test_a_check_tries_the_password_again_and_then_the_sync_goes_on(
         outcome=SyncOutcome.OK,
         capabilities=tuple(name.upper() for name in AFTER_LOGIN),
         sent="marked",
+        follows_changes=True,
     )
     assert await icloud.refused_at() is None
     assert (await icloud.status(right)).needs_authorisation is False

@@ -420,6 +420,7 @@ def _checked(**changes: object) -> dict[str, object]:
         "capabilities": ["IMAP4REV1", "UIDPLUS"],
         "sent": "marked",
         "folders": [],
+        "follows_changes": True,
     }
     return accepted | changes
 
@@ -432,6 +433,7 @@ def test_a_check_is_one_request_and_says_what_the_server_answered() -> None:
         "personal_icloud: the mail server accepts the password",
         "sent mail: the folder marked by the server",
         "Its sync starts with the next run, within five minutes.",
+        "changes: the server keeps a record of them, and the sync follows it",
         "the server says it can: IMAP4REV1 UIDPLUS",
     ]
     (request,) = gateway.requests
@@ -441,10 +443,13 @@ def test_a_check_is_one_request_and_says_what_the_server_answered() -> None:
         b"",
     )
     # No browser, and no listener waiting on this machine: that is for Google.
-    named = _checked(sent="named", capabilities=[])
-    _, out, _ = run(Gateway({CHECK: (200, named)}), "mailbox", "check", "personal_icloud")
-    assert out[1] == "sent mail: the folder named in mailboxes.yaml"
-    assert out[-1] == "the server says it can: ?"
+    # A server without a record of changes, or an answer from before the gateway said.
+    for follows in (False, None):
+        named = _checked(sent="named", capabilities=[], follows_changes=follows)
+        _, out, _ = run(Gateway({CHECK: (200, named)}), "mailbox", "check", "personal_icloud")
+        assert out[1] == "sent mail: the folder named in mailboxes.yaml"
+        assert out[-2] == "changes: no record of them, so the last 30 days are looked at each time"
+        assert out[-1] == "the server says it can: ?"
 
 
 def test_a_refused_password_says_what_to_do_and_fails() -> None:

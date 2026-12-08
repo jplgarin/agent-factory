@@ -194,8 +194,8 @@ authorisation. If the worker does not answer within 20 seconds, the answer is `5
 worker cannot read its mailboxes file, the answer is `503` with the outcome `not_configured`.
 
 `POST /mailboxes/{mailbox_id}/check` has the worker log in to an iCloud mailbox's server once
-and passes its answer on: the outcome, what the server says it can do, and how the folder of
-sent mail was found. The password is the worker's, and the gateway never sees it. A server
+and passes its answer on: the outcome, what the server says it can do, how the folder of
+sent mail was found, and whether the sync follows the server's record of changes. The password is the worker's, and the gateway never sees it. A server
 that refuses the password is an answer, with status `200` and the outcome
 `credential_refused`. Only a mailbox the space does not have is `404`, and a worker that does
 not answer within 70 seconds is `503`. Temporal makes one attempt, because every attempt is

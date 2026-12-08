@@ -151,8 +151,9 @@ class GmailProvider:
             raise MailUnavailableError("not an object")
         return body
 
-    # Gmail keeps a record of changes: `users.history`.
+    # Gmail keeps a record of changes: `users.history`. And a message keeps its ID.
     follows_changes = True
+    ids_last = True
 
     async def current_cursor(self) -> str:
         response = await self._get("/profile", {})
