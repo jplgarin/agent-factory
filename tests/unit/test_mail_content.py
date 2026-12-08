@@ -186,6 +186,8 @@ def test_a_text_file_that_came_with_the_message_is_not_taken_for_its_text() -> N
     content = compose(leaves_of_raw(message.as_bytes()))
     assert content.text == "The message itself."
     assert [f.name for f in content.attachments] == ["notes.txt"]
+    # Nor for text of the message that is missing.
+    assert content.partial is False
 
 
 def test_a_message_that_was_attached_is_named_and_not_read() -> None:
@@ -249,6 +251,11 @@ def test_only_the_beginning_of_a_very_long_part_is_looked_at() -> None:
     content = compose([Leaf("text/html", data=page)])
     assert content.truncated is True
     assert "THE END" not in content.text
+    # Also when what lies beyond would have fitted into what is handed on: a page whose
+    # first megabyte is not text.
+    padded = b"<p>Start.</p><style>" + b"x" * MAX_TEXT_BYTES + b"</style><p>THE END</p>"
+    short = compose([Leaf("text/html", data=padded)])
+    assert (short.text, short.truncated) == ("Start.", True)
 
 
 def test_text_the_provider_did_not_hand_over_is_said_to_be_missing() -> None:
