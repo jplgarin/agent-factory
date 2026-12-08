@@ -48,3 +48,14 @@ M5a implemented this in `integrations/crypto/envelope.py` ([MAILBOXES.md](../MAI
 - Unit tests: round trip; tampered ciphertext, wrong AAD, wrong space key and wrong version all fail.
 - Rotation test: rewrap then decrypt with the new version only.
 - Test that no column in the schema stores a token without the encrypted envelope (catalog check on known secret columns).
+
+## Amendment 2026-12-08: who holds the iCloud password
+
+Item 6 names the personal mail MCP server as the only reader of the iCloud app-specific
+password. Since M5a-2 the sync of a mailbox runs inside its space's worker, and M5a-3 gave
+iCloud a sync. So the worker of the space holds the password: it is given it as
+`AF_ICLOUD_APP_PASSWORD`, from `AF_ICLOUD_APP_PASSWORD_<SPACE>` in `.env` or from the secret
+manager on a server. It is kept in memory, sent to the mail server over TLS and stored
+nowhere, as item 6 says. The gateway and the other space's worker never get it. Whether the
+mail MCP server of M5a-4 gets it too is decided there. Apple's page for these passwords is
+now `account.apple.com`.

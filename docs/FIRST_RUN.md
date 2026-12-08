@@ -81,8 +81,9 @@ uv run af --space personal mailboxes
 uv run af --space personal mailbox auth personal_gmail --wait 600
 ```
 
-The first command should list your mailboxes as `not authorised`. If it says
-`this space has no mailboxes`, the worker is not reading your configuration (see above).
+The first command should list your Google mailboxes as `not authorised`, and an iCloud one
+as `no password given`. If it says `this space has no mailboxes`, the worker is not reading
+your configuration (see above).
 
 ### Authorising from WSL
 
@@ -97,6 +98,45 @@ terminal and run `curl '<the address>'`.
 
 The address Google sends you back to holds a code that works once. Do not paste it anywhere
 else.
+
+## An iCloud mailbox
+
+It has no consent page. Apple makes a password for this one use, and you give it to the
+worker ([MAILBOXES.md](MAILBOXES.md#giving-an-icloud-mailbox-its-password)).
+
+1. At `account.apple.com`, under Sign-In and Security, App-Specific Passwords: generate
+   one.
+2. Add it to `.env` yourself, as Apple shows it. An older `.env` does not have the line yet:
+
+   ```
+   AF_ICLOUD_APP_PASSWORD_PERSONAL=...
+   ```
+
+3. Start the stack again and have the worker log in once:
+
+   ```sh
+   make up
+   uv run af --space personal mailbox check personal_icloud
+   ```
+
+The check says in words what the mail server answered and what to do about it. The two
+things most likely to be wrong the first time:
+
+- **The name.** The worker logs in with the part of the mailbox's address before the @,
+  which is what Apple names. If the server refuses a password you know is right, add
+  `login:` with the full address to that mailbox in `mailboxes.yaml` and check again. The
+  file is read each time, so nothing needs starting again.
+- **The folder of sent mail.** If the check says `NO FOLDER FOUND`, it lists the folders.
+  Add `sent_folder:` with the right one.
+
+A password the server refused is not tried again by the sync, so that a wrong one does not
+knock on Apple's door every five minutes. Only a check tries it again.
+
+To see whether the password is set without showing it:
+
+```sh
+grep -E '^AF_ICLOUD_APP_PASSWORD_PERSONAL=' .env | sed 's/=.\+/=(set)/'
+```
 
 ## Watching the first copy
 
@@ -136,7 +176,7 @@ The lines the sync writes hold a mailbox's ID, numbers, an outcome and a time, a
 out of a message:
 
 ```sh
-docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_credential_refused|mailboxes_unreadable|sync_schedules_ready|configuration_unusable'
+docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_credential_refused|mailbox_checked|mailboxes_unreadable|sync_schedules_ready|configuration_unusable'
 ```
 
 `.env` holds secrets. Never copy its contents anywhere. To see whether a value is set

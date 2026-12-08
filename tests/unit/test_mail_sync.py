@@ -301,10 +301,12 @@ async def test_when_the_provider_has_forgotten_the_changes_everything_is_looked_
 async def test_a_resync_does_not_mark_what_lies_outside_the_window() -> None:
     box, store = mailbox(2), MemoryStore()
     await run(box, store, window=timedelta(days=30))
+    box.deliver(message("new", days_old=0))
     box.forget_history()
     # A narrower window now: the older message is not listed, and is left as it is.
-    box.deliver(message("new", days_old=0))
-    await run(box, store, now=LATER, window=timedelta(days=1, hours=12))
+    report = await run(box, store, now=LATER, window=timedelta(days=1, hours=12))
+    # It was a resync, or this would show nothing.
+    assert report.resynced is True
     assert store.gone() == set()
     assert store.present() == {"m0", "m1", "new"}
 

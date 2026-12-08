@@ -1,9 +1,9 @@
 # Mailboxes: configuration, stored secrets and authorisation
 
-How the system knows which mailboxes exist, how a secret is kept in the database, and how a
-Google mailbox is authorised (SPEC 1 and 5.3, ADR 0005, ADR 0007). This is the first part of
-M5a. How a mailbox is then read and kept in sync is in [MAIL_SYNC.md](MAIL_SYNC.md). The mail
-tools come after that.
+How the system knows which mailboxes exist, how a secret is kept in the database, how a
+Google mailbox is authorised and how an iCloud mailbox is given its password (SPEC 1 and
+5.3, ADR 0005, ADR 0007). How a mailbox is then read and kept in sync is in
+[MAIL_SYNC.md](MAIL_SYNC.md). The mail tools come after that.
 
 | Part | Where |
 | --- | --- |
@@ -14,7 +14,8 @@ tools come after that.
 | Google's OAuth endpoints | `integrations/google/oauth.py` |
 | The authorisation inside the worker | `apps/worker/mailbox_auth.py`, `mailbox_workflows.py` |
 | The gateway's two routes | `apps/gateway/api.py` |
-| `af mailbox auth` and its listener | `apps/cli/` |
+| `af mailbox auth` and its listener, `af mailbox check` | `apps/cli/` |
+| The iCloud password and its check, inside the worker | `apps/worker/mail_sync.py` |
 
 Which kind of Google Cloud project each mailbox needs, and why, is in
 [GOOGLE_OAUTH.md](GOOGLE_OAUTH.md).
@@ -29,6 +30,12 @@ mailboxes:
   - id: personal_gmail
     provider: gmail        # gmail or icloud. A Google Workspace mailbox is gmail.
     address: alex.example@example.com
+  - id: personal_icloud
+    provider: icloud
+    address: alex.example@example.org
+    # Both optional, and for an iCloud mailbox only:
+    # login: alex.example@example.org   # the name to log in with, if not the part before the @
+    # sent_folder: Sent Messages        # the folder of sent mail, if the server marks none
 ```
 
 - A mailbox belongs to the space whose folder names it. A worker is given only its own
@@ -37,6 +44,7 @@ mailboxes:
   and the database. The address is in the configuration and nowhere else. A mailbox does
   not print its address, and an error about the file names the field and never the value.
 - The file is read each time it is needed, like the profile and the preferences.
+- A space can hold **one iCloud mailbox**, because it is given one iCloud password.
 
 ## Secrets in the database
 
@@ -140,6 +148,52 @@ Things to know:
 - Every beginning, refusal and success is in the audit log as `mailbox_auth`, with the
   mailbox ID and the outcome. No token, code or address is logged.
 
+## Giving an iCloud mailbox its password
+
+iCloud Mail has no consent page. Apple makes an **app-specific password** for one app, which
+works for mail only as long as you leave it in place and can be withdrawn without touching
+anything else. From Apple's page "Sign in to apps with your Apple Account using
+app-specific passwords", read on 2026-12-08: the account must have two-factor
+authentication, up to 25 such passwords can be active, and changing the account's main
+password withdraws all of them.
+
+1. Sign in at `account.apple.com`. Under Sign-In and Security choose App-Specific
+   Passwords, then Generate an app-specific password. Give it a name you will recognise,
+   such as `agent-factory`.
+2. Put it into `.env` on the machine that runs the stack, as Apple shows it:
+
+   ```
+   AF_ICLOUD_APP_PASSWORD_PERSONAL=...
+   ```
+
+   Type it there yourself. It belongs in no chat, no repository and no other file.
+3. `make up`, so that the worker is started with it.
+4. Have the worker log in once:
+
+   ```sh
+   af --space personal mailbox check personal_icloud
+   ```
+
+The password is given to that space's worker only. It is **not stored anywhere**: the
+worker reads it from its environment, keeps it in memory and sends it to Apple's mail
+server over TLS (ADR 0005). The gateway, the database, Temporal and the log never see it.
+
+What the check can say, and what to do:
+
+| It says | Meaning | What to do |
+| --- | --- | --- |
+| `the mail server accepts the password` | The sync starts within 5 minutes. | |
+| `the mail server REFUSES the name or the password` | Apple said no. Nothing is tried again until a check goes through. | Check the password in `.env`, `make up`, check again. If the password is right, set `login:` for the mailbox to its full address. |
+| `the worker has no password to try` | `.env` has none for this space, or the space has two iCloud mailboxes. | Fill it in and `make up`. |
+| `sent mail: NO FOLDER FOUND` | The server marks no folder as sent mail. The check lists the folders. | Add `sent_folder:` with the right one. |
+| `the mail server gave no usable answer` | Apple was not reached. The password was not judged. | Try again later. |
+
+Every check, and the first refusal of a password, is in the audit log as `mailbox_auth`,
+with the mailbox ID and the outcome. No password and no address is logged.
+
+To withdraw access, remove the password at `account.apple.com`. The next run then ends as
+`credential_refused`, and the copy stays as it is.
+
 ## After the authorisation
 
 The mailbox's sync finds the stored token at its next start, within 5 minutes
@@ -147,6 +201,8 @@ The mailbox's sync finds the stored token at its next start, within 5 minutes
 are authorised and how each sync is doing. If Google later refuses the stored token, the
 mailbox is shown as needing authorisation, and nothing is tried until you run
 `af mailbox auth` again ([MAIL_SYNC.md](MAIL_SYNC.md#when-google-refuses-the-stored-token)).
+The same holds for an iCloud password the mail server refuses, with `af mailbox check`
+([MAIL_SYNC.md](MAIL_SYNC.md#when-the-mail-server-refuses-the-password)).
 
 ## What the first real authorisation showed (2026-12-08)
 
@@ -170,6 +226,11 @@ WSL on Windows, with the stack running in Docker on the same machine.
 - **The code exchange from another machine** than the one with the listener, as it will be
   with a server (ADR 0007). Nothing in Google's guide ties the two.
 - **How long a Personal mode token really lasts** ([GOOGLE_OAUTH.md](GOOGLE_OAUTH.md#not-verified)).
+- **Anything about a real iCloud mailbox.** None has been connected yet
+  ([MAIL_SYNC.md](MAIL_SYNC.md#not-verified)). In particular: whether the name to log in
+  with is the part of the address before the @, and whether an app-specific password is to
+  be typed with or without the hyphens Apple shows it with. Apple's page says nothing
+  about the second. It is passed on as it is typed.
 
 ## Tests
 
@@ -177,6 +238,8 @@ WSL on Windows, with the stack running in Docker on the same machine.
 | --- | --- |
 | Envelope encryption: wrong key, space, record, version, any changed byte, rotation | `tests/unit/test_envelope.py` |
 | The mailboxes file, and that errors never show an address | `tests/unit/test_mailboxes.py` |
+| The iCloud password: only its own worker gets it, and nothing shows it | `tests/unit/test_compose_credentials.py`, `tests/unit/test_settings.py`, `tests/unit/test_worker_assembly.py` |
+| A refused password, and the check that lifts the refusal | `tests/db/workflows/test_icloud_sync.py` |
 | Google's endpoints, PKCE, loopback redirects only | `tests/unit/test_google_oauth.py` |
 | The listener and `af mailbox auth` | `tests/unit/test_loopback.py`, `tests/unit/test_cli_mailbox_auth.py` |
 | What the database guarantees | `tests/db/test_mailbox_credentials.py` |

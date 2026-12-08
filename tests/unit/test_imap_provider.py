@@ -717,10 +717,10 @@ async def test_closing_logs_out_and_can_be_done_twice(fake: FakeImap) -> None:
     await provider.close()
     assert fake.commands[-1] == "LOGOUT"
     assert fake.count("LOGOUT") == 1
-    # A closed session makes no new connection.
+    # A closed session makes no new connection, not even one it would drop at once.
     with pytest.raises(MailUnavailableError, match="closed"):
         await provider.current_cursor()
-    assert fake.logins == 1
+    assert (fake.connections, fake.logins) == (1, 1)
 
 
 async def test_closing_what_was_never_opened_does_nothing(fake: FakeImap) -> None:

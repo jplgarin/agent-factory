@@ -66,8 +66,8 @@ cannot point to a row in another space even when the writer could see both.
 | `agent_pauses` | select | select, insert | Nobody may update or delete. See "Pauses" below. |
 | `mailbox_credentials` | select, insert, replace the secret, mark it as refused | nothing | The encrypted credential of each mailbox. See [MAILBOXES.md](MAILBOXES.md#what-the-database-guarantees). |
 | `mailbox_auth_flows` | select, insert, mark as used | nothing | An authorisation under way. Used once, lives for minutes. |
-| `mail_messages` | select, insert, refresh what can change about a message | nothing | One row per message of the inbox and sent mail. No body. See [MAIL_SYNC.md](MAIL_SYNC.md#what-is-kept). |
-| `mail_sync_state` | select, insert, update where the sync stands and how its last run ended | nothing | One row per mailbox. |
+| `mail_messages` | select, insert, refresh what can change about a message | nothing | One row per message of the inbox and sent mail. No body. `stamp` (migration `0008`) is what a provider's listing says about the message's state, for a mailbox kept up to date by passes. See [MAIL_SYNC.md](MAIL_SYNC.md#what-is-kept). |
+| `mail_sync_state` | select, insert, update where the sync stands and how its last run ended | nothing | One row per mailbox. `refused_at` (migration `0008`) is set when a mail server refuses a password that is not kept in the database, such as iCloud's. |
 | `message_content` | select, insert | nothing | Email bodies. `content_hash` must equal `sha256(content)`. |
 | `memory_items` | select, insert | nothing | Facts and notes with a 384-dimension embedding. See below. |
 | `memory_episodes` | select, insert | nothing | One summary per run. The run must be in the same space. |

@@ -90,6 +90,8 @@ class _Connection(socketserver.StreamRequestHandler):
 
     def handle(self) -> None:
         fake = cast("_Server", self.server).fake
+        with fake.lock:
+            fake.connections += 1
         self._send(fake.greeting)
         selected: FakeFolder | None = None
         authenticated = False
@@ -273,6 +275,8 @@ class FakeImap:
     folders: dict[str, FakeFolder] = field(default_factory=dict[str, FakeFolder])
     # Every command received, without its tag. A LOGIN without its arguments.
     commands: list[str] = field(default_factory=list[str])
+    # Connections accepted, and logins tried on them.
+    connections: int = 0
     logins: int = 0
     # Refuse every LOGIN with this text, whatever the password.
     login_refusal: str | None = None
