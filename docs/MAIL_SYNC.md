@@ -156,8 +156,8 @@ never its message, which could quote something from the mailbox.
 
 Written from RFC 3501 and from Apple's page "iCloud Mail server settings for other email
 client apps", read on 2026-12-08: `imap.mail.me.com`, port 993, SSL required. The library
-is `imapclient` (ADR 0006). **No real iCloud mailbox has been connected yet**: see
-[Not verified](#not-verified).
+is `imapclient` (ADR 0006). A real iCloud mailbox was first connected on 2026-12-08:
+[what that showed](#what-the-first-real-icloud-sync-showed-2026-12-08).
 
 | Step | IMAP command |
 | --- | --- |
@@ -455,6 +455,31 @@ A personal Gmail mailbox was authorised and synced on the owner's own machine.
   to end that way `history.list` has to answer, so the fourth method of the fake agrees
   with the real one at least that far.
 
+## What the first real iCloud sync showed (2026-12-08)
+
+A personal iCloud mailbox was given its app-specific password and checked on the owner's own
+machine, a few minutes after M5a-3 was merged. Nothing of this part had met Apple's server
+before.
+
+- **Apple took the name and the password at the first login.** The name was the default:
+  the part of the address before the @, as Apple's page says.
+- **Apple marks its folder of sent mail.** The check found it by the server's mark, with no
+  `sent_folder` in the configuration. The capabilities below do not list `SPECIAL-USE`, so
+  the mark comes without that being announced.
+- **What the server says it can do after a login**, which ADR 0006 asked to be measured:
+
+  `XAPPLEPUSHSERVICE IMAP4 IMAP4rev1 CONDSTORE ENABLE QRESYNC QUOTA XAPPLELITERAL NAMESPACE UIDPLUS UNSELECT SORT ESEARCH ESORT CONTEXT=SORT WITHIN SASL-IR ID IDLE X-APPLE-REMOTE-LINKS LIST-STATUS`
+
+  It has `UIDPLUS` and no `MOVE`, so archiving on iCloud will copy a message and then
+  remove exactly that one (ADR 0006 item 3), and a plain `EXPUNGE` is never needed. It has
+  `CONDSTORE` and `QRESYNC`, so Apple does keep a record of changes. This part does not use
+  it: see the plan for the decision that follows from that.
+- **The first copy began against the real server and went as planned.** When the owner
+  looked, some four minutes after its first start, 400 messages had been copied and the
+  last run had ended as `more`: four runs of 100, about half a minute each. So Apple's
+  server answers the commands of the table above the way the project's own IMAP server
+  does: the search by day, the flags of a page, and a message's headers.
+
 ## Not verified
 
 - **What a real record of changes holds.** `history.list` has answered a real run, as said
@@ -467,22 +492,24 @@ A personal Gmail mailbox was authorised and synced on the owner's own machine.
 - **Whether a page token can stop working.** Google does not say. One survived a suspension
   of almost two hours. The rule for a refused one has only been tried against the fake.
 
-For iCloud, **nothing has been tried against Apple's server yet.** The adapter was written
-from RFC 3501 and Apple's settings page and is tested against an IMAP server of this
-project's own. The first `af mailbox check` and the first sync will show:
+For iCloud, the first login and the beginning of the first copy have been seen, as said
+above. Still open:
 
-- **Whether the name to log in with is the part of the address before the @**, as Apple's
-  page says it usually is. If not, `login:` in `mailboxes.yaml` names it.
-- **What Apple answers to a wrong password**, and whether it carries a code.
-- **Whether Apple marks the folder of sent mail** in a plain `LIST`.
-- **What the server says it can do after the login** (ADR 0006): whether it has `MOVE`,
-  `UIDPLUS` and `CONDSTORE`. The check prints it, and it is to be recorded here. Whether
-  custom keywords can be kept is not measured by the check: it would take opening a
-  folder for writing, which this part never does. It is measured with the mail tools.
-- **How Apple takes a login every 5 minutes.** Mail programs that check on a timer do the
-  same.
-- **That the fake IMAP server behaves like a real one** where it matters: it was written
-  from the RFC, not recorded.
+- **The end of a first copy and the passes after it.** When this was written the first copy
+  was still under way. That a pass over an unchanged mailbox reads no message, that a
+  message read on a phone arrives in the copy, and that a deleted one is marked as gone
+  have only been seen against the project's own IMAP server.
+- **What Apple answers to a wrong password**, and whether it carries a code. The first
+  login was accepted, so no refusal has been seen.
+- **Whether custom keywords can be kept** (`PERMANENTFLAGS`, ADR 0006 item 2). It takes
+  opening a folder for writing, which this part never does. It is measured with the mail
+  tools.
+- **How Apple takes a login every 5 minutes** over days. Mail programs that check on a
+  timer do the same.
+- **That the project's own IMAP server behaves like Apple's everywhere.** It was written
+  from the RFC, not recorded. It now announces what Apple announces, and the first copy
+  agrees with it for the commands a sync uses. Odd headers, a broken connection and a
+  folder numbered anew have not been met for real.
 
 ## Tests
 

@@ -22,8 +22,42 @@ LOGIN = "alex.example"
 PASSWORD = "abcd-efgh-ijkl-mnop"
 ADDRESS = "alex.example@example.org"
 SENT = "Sent Messages"
-BEFORE_LOGIN = ("IMAP4rev1", "SASL-IR", "AUTH=PLAIN")
-AFTER_LOGIN = ("IMAP4rev1", "UIDPLUS", "CONDSTORE", "SPECIAL-USE", "ENABLE")
+# What Apple's server announces. Before a login: measured with `openssl s_client` on
+# 2026-11-23 (docs/PLAN.md). After one: the first real `af mailbox check`, 2026-12-08
+# (ADR 0006). It marks its folder of sent mail without announcing SPECIAL-USE.
+BEFORE_LOGIN = (
+    "XAPPLEPUSHSERVICE",
+    "IMAP4",
+    "IMAP4rev1",
+    "SASL-IR",
+    "AUTH=ATOKEN",
+    "AUTH=PLAIN",
+    "AUTH=ATOKEN2",
+    "AUTH=XOAUTH2",
+)
+AFTER_LOGIN = (
+    "XAPPLEPUSHSERVICE",
+    "IMAP4",
+    "IMAP4rev1",
+    "CONDSTORE",
+    "ENABLE",
+    "QRESYNC",
+    "QUOTA",
+    "XAPPLELITERAL",
+    "NAMESPACE",
+    "UIDPLUS",
+    "UNSELECT",
+    "SORT",
+    "ESEARCH",
+    "ESORT",
+    "CONTEXT=SORT",
+    "WITHIN",
+    "SASL-IR",
+    "ID",
+    "IDLE",
+    "X-APPLE-REMOTE-LINKS",
+    "LIST-STATUS",
+)
 WRONG_PASSWORD = "[AUTHENTICATIONFAILED] Authentication failed."
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # The commands that read. Anything else a test finds in `commands` changes something.

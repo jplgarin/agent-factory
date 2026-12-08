@@ -106,11 +106,21 @@ worker ([MAILBOXES.md](MAILBOXES.md#giving-an-icloud-mailbox-its-password)).
 
 1. At `account.apple.com`, under Sign-In and Security, App-Specific Passwords: generate
    one.
-2. Add it to `.env` yourself, as Apple shows it. An older `.env` does not have the line yet:
+2. Open `.env` and fill in the line that is already there, with the password as Apple
+   shows it:
+
+   ```sh
+   nano .env        # save with Ctrl+O and Enter, leave with Ctrl+X
+   ```
 
    ```
    AF_ICLOUD_APP_PASSWORD_PERSONAL=...
    ```
+
+   **Fill in the line, do not add one.** `make up` adds every setting that is new, empty,
+   at the end of an older `.env`, and says so (`added to .env: ...`). The first time, a
+   second line was added by hand, and the file then held two, one of them empty. It did no
+   harm, and one line is what the file should have.
 
 3. Start the stack again and have the worker log in once:
 
@@ -129,6 +139,9 @@ things most likely to be wrong the first time:
 - **The folder of sent mail.** If the check says `NO FOLDER FOUND`, it lists the folders.
   Add `sent_folder:` with the right one.
 
+The first time (2026-12-08) neither was needed: Apple took the name and the password at the
+first login and marks its folder of sent mail itself.
+
 A password the server refused is not tried again by the sync, so that a wrong one does not
 knock on Apple's door every five minutes. Only a check tries it again.
 
@@ -137,6 +150,9 @@ To see whether the password is set without showing it:
 ```sh
 grep -E '^AF_ICLOUD_APP_PASSWORD_PERSONAL=' .env | sed 's/=.\+/=(set)/'
 ```
+
+It should print one line, ending in `=(set)`. A second line that ends in `=` is the empty
+one of a file that has two.
 
 ## Watching the first copy
 

@@ -166,7 +166,9 @@ password withdraws all of them.
    AF_ICLOUD_APP_PASSWORD_PERSONAL=...
    ```
 
-   Type it there yourself. It belongs in no chat, no repository and no other file.
+   Type it there yourself. It belongs in no chat, no repository and no other file. The
+   line is already in the file, empty: `make up` adds it to an older `.env`. Fill it in
+   and do not add a second one.
 3. `make up`, so that the worker is started with it.
 4. Have the worker log in once:
 
@@ -226,11 +228,11 @@ WSL on Windows, with the stack running in Docker on the same machine.
 - **The code exchange from another machine** than the one with the listener, as it will be
   with a server (ADR 0007). Nothing in Google's guide ties the two.
 - **How long a Personal mode token really lasts** ([GOOGLE_OAUTH.md](GOOGLE_OAUTH.md#not-verified)).
-- **Anything about a real iCloud mailbox.** None has been connected yet
-  ([MAIL_SYNC.md](MAIL_SYNC.md#not-verified)). In particular: whether the name to log in
-  with is the part of the address before the @, and whether an app-specific password is to
-  be typed with or without the hyphens Apple shows it with. Apple's page says nothing
-  about the second. It is passed on as it is typed.
+- **What Apple answers to a wrong app-specific password**, and whether one is to be typed
+  with or without the hyphens Apple shows it with. Apple's page says nothing about the
+  second. It is passed on as it is typed. The first real login, on 2026-12-08, was
+  accepted at once, so no refusal has been seen
+  ([MAIL_SYNC.md](MAIL_SYNC.md#what-the-first-real-icloud-sync-showed-2026-12-08)).
 
 ## Tests
 
