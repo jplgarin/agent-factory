@@ -616,7 +616,7 @@ above. Still open:
 | Passes: nothing fetched when nothing changed, flags, deletions, leaving the window, a new numbering | `tests/unit/test_mail_sync.py` |
 | Gmail: reading a message, the listing, the history, every refusal, the sync through the adapter, the quota | `tests/unit/test_gmail_provider.py` |
 | IMAP against a server on a local socket: only reading commands, headers, the sent folder, a refused login against a broken connection, closing | `tests/unit/test_imap_provider.py`, `tests/fixtures/imap_fake.py` |
-| Following a server's record of changes over IMAP: what is read and what is left alone, a message that left, pages, a folder numbered anew, taking over a copy made by passes, a server that refuses the question | `tests/unit/test_imap_follow.py` |
+| Following a server's record of changes over IMAP: what is read and what is left alone, a message that left, new mail and mail that left found without the record, pages, a folder numbered anew, taking over a copy made by passes, a server that refuses the question | `tests/unit/test_imap_follow.py` |
 | Refreshing a token | `tests/unit/test_google_oauth.py` |
 | What the database guarantees, and the sync writing through the real store | `tests/db/test_mail_store.py` |
 | A run inside the worker: every outcome, the refused token, access tokens, what is logged | `tests/db/workflows/test_mail_sync.py` |

@@ -643,8 +643,12 @@ def test_where_the_folders_stand_goes_into_a_cursor_and_comes_out_of_it() -> Non
     cursor = followed_cursor(statuses)
     assert cursor == f"inbox.1700000000.9223372036854775807.4127.3980;{SENT_KEY}.9.1.1.0"
     assert parse_followed(cursor) == statuses
-    # The longest it can get still fits where a cursor is stored.
-    assert len(cursor) <= 200
+    # With every number at its limit, it still fits where a cursor is stored, and so
+    # does a page of changes, which carries one.
+    most = FolderStatus(4294967295, 9223372036854775807, 4294967295, 4294967295)
+    longest = followed_cursor({"inbox": most, SENT_KEY: most})
+    assert parse_followed(longest) == {"inbox": most, SENT_KEY: most}
+    SyncState(phase=SyncPhase.INCREMENTAL, cursor=longest, page=f"{SENT_KEY}:4294967295|{longest}")
     for other in (
         "",
         "inbox.7",
