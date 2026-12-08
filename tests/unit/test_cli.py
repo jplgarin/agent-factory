@@ -356,7 +356,31 @@ NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outco
                 messages=0,
                 **NEVER_RUN,
             ),
-            "personal_icloud  icloud  not authorised",
+            # An iCloud mailbox is not authorised in a browser: its worker is given a
+            # password, or not.
+            "personal_icloud  icloud  no password given",
+        ),
+        (
+            _mailbox(mailbox_id="personal_icloud", provider="icloud", messages=0, **NEVER_RUN),
+            "personal_icloud  icloud  password given  not synced yet",
+        ),
+        (
+            _mailbox(mailbox_id="personal_icloud", provider="icloud", messages=57),
+            "personal_icloud  icloud  password given  57 messages"
+            "  last run 2026-12-07T12:05:00Z: ok",
+        ),
+        (
+            _mailbox(
+                mailbox_id="personal_icloud",
+                provider="icloud",
+                needs_authorisation=True,
+                last_run_at="2026-12-07T12:10:00Z",
+                last_outcome="credential_refused",
+                last_detail="AUTHENTICATIONFAILED",
+            ),
+            "personal_icloud  icloud  PASSWORD REFUSED (af mailbox check personal_icloud)"
+            "  412 messages  last run 2026-12-07T12:10:00Z:"
+            " credential_refused (AUTHENTICATIONFAILED)  last good run 2026-12-07T12:05:00Z",
         ),
     ],
 )
@@ -382,3 +406,137 @@ def test_a_worker_that_does_not_answer_about_the_mailboxes_is_an_error() -> None
     answer = {"detail": {"outcome": "not_configured"}}
     code, out, err = run(Gateway({"GET /mailboxes": (503, answer)}), "mailboxes")
     assert (code, out, err) == (1, [], ['503: {"outcome": "not_configured"}'])
+
+
+# Checking the password of an iCloud mailbox
+
+CHECK = "POST /mailboxes/personal_icloud/check"
+
+
+def _checked(**changes: object) -> dict[str, object]:
+    accepted: dict[str, object] = {
+        "outcome": "ok",
+        "detail": None,
+        "capabilities": ["IMAP4REV1", "UIDPLUS"],
+        "sent": "marked",
+        "folders": [],
+    }
+    return accepted | changes
+
+
+def test_a_check_is_one_request_and_says_what_the_server_answered() -> None:
+    gateway = Gateway({CHECK: (200, _checked())})
+    code, out, err = run(gateway, "mailbox", "check", "personal_icloud")
+    assert (code, err) == (0, [])
+    assert out == [
+        "personal_icloud: the mail server accepts the password",
+        "sent mail: the folder marked by the server",
+        "Its sync starts with the next run, within five minutes.",
+        "the server says it can: IMAP4REV1 UIDPLUS",
+    ]
+    (request,) = gateway.requests
+    assert (request.method, request.url.path, request.content) == (
+        "POST",
+        "/mailboxes/personal_icloud/check",
+        b"",
+    )
+    # No browser, and no listener waiting on this machine: that is for Google.
+    named = _checked(sent="named", capabilities=[])
+    _, out, _ = run(Gateway({CHECK: (200, named)}), "mailbox", "check", "personal_icloud")
+    assert out[1] == "sent mail: the folder named in mailboxes.yaml"
+    assert out[-1] == "the server says it can: ?"
+
+
+def test_a_refused_password_says_what_to_do_and_fails() -> None:
+    refused = _checked(outcome="credential_refused", detail="AUTHENTICATIONFAILED", sent=None)
+    code, out, err = run(Gateway({CHECK: (200, refused)}), "mailbox", "check", "personal_icloud")
+    assert (code, err) == (1, [])
+    assert out[0] == (
+        "personal_icloud: the mail server REFUSES the name or the password (AUTHENTICATIONFAILED)"
+    )
+    told = " ".join(out)
+    # The variable of the space that was asked, and the two things that can be wrong.
+    assert "AF_ICLOUD_APP_PASSWORD_PERSONAL" in told
+    assert "make up" in told
+    assert "`login:`" in told
+
+
+def test_a_check_in_the_other_space_names_that_spaces_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AF_GATEWAY_TOKEN_SYNAPTION", "synaption-" + "s" * 32)
+    path = "POST /mailboxes/work_icloud/check"
+    answer = _checked(outcome="not_configured", sent=None)
+    code, out, _ = run(
+        Gateway({path: (200, answer)}), "mailbox", "check", "work_icloud", space="synaption"
+    )
+    assert code == 1
+    assert out[0] == "work_icloud: the worker has no password to try"
+    assert "AF_ICLOUD_APP_PASSWORD_SYNAPTION" in out[1]
+    several = _checked(outcome="not_configured", detail="one password several mailboxes", sent=None)
+    _, out, _ = run(
+        Gateway({path: (200, several)}), "mailbox", "check", "work_icloud", space="synaption"
+    )
+    assert out[0] == (
+        "work_icloud: the worker has no password to try (one password several mailboxes)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "first"),
+    [
+        (
+            _checked(outcome="unavailable", detail="no connection", sent=None),
+            "personal_icloud: the mail server gave no usable answer: unavailable (no connection)",
+        ),
+        (
+            _checked(outcome="timed_out", sent=None),
+            "personal_icloud: the mail server gave no usable answer: timed_out",
+        ),
+    ],
+)
+def test_a_server_that_was_not_reached_did_not_judge_the_password(
+    answer: dict[str, object], first: str
+) -> None:
+    code, out, _ = run(Gateway({CHECK: (200, answer)}), "mailbox", "check", "personal_icloud")
+    assert (code, out) == (1, [first, "The password was not judged. Try again later."])
+
+
+def test_a_google_mailbox_is_sent_to_the_browser_instead() -> None:
+    path = "POST /mailboxes/personal_gmail/check"
+    answer = _checked(outcome="not_supported", sent=None)
+    code, out, _ = run(Gateway({path: (200, answer)}), "mailbox", "check", "personal_gmail")
+    assert code == 1
+    assert out == [
+        "personal_gmail: not an iCloud mailbox. A Google mailbox is authorised in the browser:"
+        " af mailbox auth personal_gmail"
+    ]
+
+
+def test_a_mailbox_without_a_folder_of_sent_mail_lists_the_folders_and_fails() -> None:
+    answer = _checked(sent="missing", folders=["INBOX", "Sent Messages", 'Odd "name"'])
+    code, out, _ = run(Gateway({CHECK: (200, answer)}), "mailbox", "check", "personal_icloud")
+    assert code == 1
+    assert out[:3] == [
+        "personal_icloud: the mail server accepts the password",
+        "sent mail: NO FOLDER FOUND. Nothing is synced until one is named.",
+        "Add `sent_folder: <name>` for this mailbox in mailboxes.yaml, with one of:",
+    ]
+    assert out[3] == '  "INBOX", "Sent Messages", "Odd \\"name\\""'
+    assert "within five minutes" not in " ".join(out)
+
+
+def test_a_check_of_a_mailbox_nobody_configured_is_the_gateways_refusal() -> None:
+    answer = {"detail": {"outcome": "unknown_mailbox", "mailbox_id": "personal_icloud"}}
+    code, out, err = run(Gateway({CHECK: (404, answer)}), "mailbox", "check", "personal_icloud")
+    assert (code, out) == (1, [])
+    assert err == ['404: {"outcome": "unknown_mailbox", "mailbox_id": "personal_icloud"}']
+
+
+def test_a_check_as_json_is_the_gateways_answer_and_still_fails_when_refused() -> None:
+    refused = _checked(outcome="credential_refused", sent=None)
+    code, out, _ = run(
+        Gateway({CHECK: (200, refused)}), "--json", "mailbox", "check", "personal_icloud"
+    )
+    assert code == 1
+    assert json.loads("\n".join(out)) == refused

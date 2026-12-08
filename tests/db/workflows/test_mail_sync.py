@@ -1,5 +1,6 @@
 """The sync of a Google mailbox inside its space's worker (SPEC 5.2), with Google and Gmail
-played by fakes and the real database behind it.
+played by fakes and the real database behind it. An iCloud mailbox has its own tests in
+test_icloud_sync.py.
 
 A run says in one word how it ended, and that word is stored. A token Google refuses is
 marked once and never tried again. Whatever goes wrong, what was stored stays and the next
@@ -678,11 +679,9 @@ async def test_an_error_nobody_foresaw_is_reported_like_every_other_ending(
 # Which mailboxes are synced
 
 
-async def test_only_the_spaces_configured_google_mailboxes_are_synced(
+async def test_only_the_spaces_configured_mailboxes_are_synced(
     bench: Bench, mail_auth: MailAuth, box: str
 ) -> None:
-    icloud = mail_auth.add_mailbox(MailProviderKind.ICLOUD)
-    assert await sync(mail_auth, icloud) == MailboxSynced(outcome=SyncOutcome.NOT_SUPPORTED)
     unknown = "box_nobody_configured"
     assert await sync(mail_auth, unknown) == MailboxSynced(outcome=SyncOutcome.UNKNOWN_MAILBOX)
     # A mailbox taken out of the configuration is not synced any more, authorised or not.
@@ -691,7 +690,7 @@ async def test_only_the_spaces_configured_google_mailboxes_are_synced(
     assert await sync(mail_auth, box) == MailboxSynced(outcome=SyncOutcome.UNKNOWN_MAILBOX)
     assert mail_auth.google.refreshes == 0
     assert mail_auth.gmail.calls == []
-    for mailbox_id in (icloud, unknown, box):
+    for mailbox_id in (unknown, box):
         assert await state(bench, mailbox_id) is None
 
 
@@ -762,12 +761,14 @@ async def test_the_status_names_every_mailbox_of_the_space_and_nothing_private(
         last_run_at=by_id[waiting].last_run_at,
         last_outcome="not_authorised",
     )
+    # Nothing is stored for an iCloud mailbox: this worker was given its password.
     assert by_id[icloud] == MailboxState(
         mailbox_id=icloud,
         provider=MailProviderKind.ICLOUD,
-        authorised=False,
+        authorised=True,
         needs_authorisation=False,
     )
+    assert mail_auth.imap.commands == []
     told = states.model_dump_json()
     for private in ("@", "synthetic subject", "Sam Sender", "ya29", "1//"):
         assert private not in told, private

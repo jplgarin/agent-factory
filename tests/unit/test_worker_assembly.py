@@ -7,7 +7,9 @@ import pytest
 import structlog
 from pydantic import SecretStr
 
+from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
+from apps.worker import mail_sync
 from apps.worker.activities import LogChannel, RunActivities
 from apps.worker.assembly import (
     LazyEmbeddings,
@@ -16,6 +18,7 @@ from apps.worker.assembly import (
     build_catalog,
     build_engine,
     build_google,
+    build_imap,
     build_keys,
     build_llm,
     build_mail_sync,
@@ -33,6 +36,7 @@ from apps.worker.mail_workflows import SYNC_TIMEOUT
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from apps.worker.schedules import SYNC_EVERY, SYNC_WORKFLOW_TIMEOUT
 from core.domain.approval import Approval
+from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from core.llm.models import LLMRequest, Message
 from core.llm.provider import LLMError
@@ -40,6 +44,7 @@ from core.memory.embedding import FakeEmbeddingProvider
 from integrations.crypto.envelope import SecretError, new_key_entry
 from integrations.embeddings.models import DEFAULT_MODEL
 from integrations.llm.anthropic.provider import AnthropicProvider
+from integrations.mail.imap import ICLOUD, connect_tls
 from tests.unit.runtime_fakes import RUN_ID, T0, TASK_ID
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "config.example"
@@ -195,6 +200,22 @@ async def test_a_worker_without_a_key_completes_no_authorisation() -> None:
             await engine.dispose()
 
 
+def test_an_icloud_mailbox_is_reached_with_the_workers_password_over_tls_only() -> None:
+    assert build_imap(_settings()) is None
+    access = build_imap(_settings(icloud_app_password=SecretStr("  abcd-efgh-ijkl-mnop\n")))
+    assert access is not None
+    # Apple's server, and the one way in that checks its certificate.
+    assert (access.server, access.connect) == (ICLOUD, connect_tls)
+    (mailbox,) = (m for m in load_mailboxes(EXAMPLE, Space.PERSONAL) if m.id == "personal_icloud")
+    account = access.account_for(mailbox)
+    # The name is the part of the address before the @, as Apple says. The password is
+    # passed on as it was given, without the blanks a paste leaves around it.
+    assert (account.server, account.login, account.sent_folder) == (ICLOUD, "alex.example", None)
+    assert account.password == "abcd-efgh-ijkl-mnop"
+    for shown in (repr(access), repr(account), repr(access.open(mailbox))):
+        assert "abcd" not in shown
+
+
 async def test_a_google_client_needs_both_its_id_and_its_secret() -> None:
     client = {"google_client_id": "id", "google_client_secret": SecretStr("s" * 20)}
     async with httpx.AsyncClient() as http:
@@ -214,12 +235,11 @@ async def test_a_google_client_needs_both_its_id_and_its_secret() -> None:
     ("mailbox_id", "outcome"),
     [
         # Which mailboxes exist comes from the worker's own folder of the configuration.
-        ("personal_icloud", SyncOutcome.NOT_SUPPORTED),
         ("synaption_workspace", SyncOutcome.UNKNOWN_MAILBOX),
         ("nobody", SyncOutcome.UNKNOWN_MAILBOX),
     ],
 )
-async def test_a_worker_syncs_no_mailbox_that_is_not_a_google_mailbox_of_its_own(
+async def test_a_worker_syncs_no_mailbox_that_is_not_one_of_its_own(
     mailbox_id: str, outcome: SyncOutcome
 ) -> None:
     settings = _settings(
@@ -235,6 +255,24 @@ async def test_a_worker_syncs_no_mailbox_that_is_not_a_google_mailbox_of_its_own
             # Decided before the database or Google is asked anything: neither is there.
             synced = await sync.sync(SyncMailbox(space=Space.PERSONAL, mailbox_id=mailbox_id))
             assert synced == MailboxSynced(outcome=outcome)
+        finally:
+            await engine.dispose()
+
+
+async def test_a_kind_of_mailbox_without_a_sync_is_said_to_have_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every kind there is today has a sync. One that is added to the configuration's
+    vocabulary before its sync exists must not be read as if it were another kind."""
+    monkeypatch.setattr(mail_sync, "SYNCED_PROVIDERS", frozenset({MailProviderKind.GMAIL}))
+    settings = _settings(Space.PERSONAL, icloud_app_password=SecretStr("abcd-efgh-ijkl-mnop"))
+    engine = build_engine(settings)
+    async with httpx.AsyncClient() as http:
+        try:
+            sync = build_mail_sync(settings, engine, http)
+            # Decided before the database or a mail server is asked anything.
+            request = SyncMailbox(space=Space.PERSONAL, mailbox_id="personal_icloud")
+            assert await sync.sync(request) == MailboxSynced(outcome=SyncOutcome.NOT_SUPPORTED)
         finally:
             await engine.dispose()
 

@@ -19,7 +19,14 @@ from pydantic import SecretStr
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
-from apps.worker.mail_messages import MailboxState, MailboxStates, MailboxStatusRequest
+from apps.worker.mail_messages import (
+    CheckMailbox,
+    MailboxChecked,
+    MailboxState,
+    MailboxStates,
+    MailboxStatusRequest,
+    SyncOutcome,
+)
 from apps.worker.mailbox_messages import (
     AuthOutcome,
     BeginMailboxAuth,
@@ -66,6 +73,11 @@ class FakeRuns:
         # What the space's worker answers when asked how its mailboxes are doing.
         self.status_asked: list[MailboxStatusRequest] = []
         self.states = MailboxStates()
+        # What the space's worker answers when asked to check a mailbox's password.
+        self.check_asked: list[CheckMailbox] = []
+        self.checked = MailboxChecked(
+            outcome=SyncOutcome.OK, capabilities=("UIDPLUS",), sent="marked"
+        )
 
     async def start(self, request: RunRequest) -> None:
         if self.fail:
@@ -96,6 +108,12 @@ class FakeRuns:
         self.status_asked.append(request)
         return self.states
 
+    async def check_mailbox(self, request: CheckMailbox) -> MailboxChecked:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.check_asked.append(request)
+        return self.checked
+
     @property
     def asked_nothing(self) -> bool:
         return not (
@@ -104,6 +122,7 @@ class FakeRuns:
             or self.auth_begun
             or self.auth_completed
             or self.status_asked
+            or self.check_asked
         )
 
 
@@ -199,6 +218,7 @@ ROUTES = [
     ("POST", "/oauth/google/start"),
     ("POST", "/oauth/google/complete"),
     ("GET", "/mailboxes"),
+    ("POST", "/mailboxes/{mailbox_id}/check"),
 ]
 OPEN_ROUTES = {("GET", "/healthz"), ("GET", "/readyz")}
 PATH_VALUES = {
@@ -206,6 +226,7 @@ PATH_VALUES = {
     "run_id": str(uuid.uuid4()),
     "approval_id": str(uuid.uuid4()),
     "agent_id": "email.personal",
+    "mailbox_id": "personal_icloud",
 }
 
 
@@ -894,5 +915,71 @@ async def test_a_worker_that_cannot_read_its_mailboxes_is_not_reported_as_having
 async def test_no_answer_about_the_mailboxes_is_reported_as_that(api: Api) -> None:
     api.runs[OWN].fail = True
     response = await api.get("/mailboxes")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "the space's worker did not answer"}
+
+
+# Checking the password of a mailbox
+
+
+async def test_a_check_is_asked_of_the_spaces_worker_and_its_answer_is_passed_on(api: Api) -> None:
+    response = await api.post("/mailboxes/personal_icloud/check")
+    assert response.status_code == 200
+    assert response.json() == {
+        "outcome": "ok",
+        "detail": None,
+        "capabilities": ["UIDPLUS"],
+        "sent": "marked",
+        "folders": [],
+    }
+    assert api.runs[OWN].check_asked == [
+        CheckMailbox(space=OWN, mailbox_id="personal_icloud", requested_by="owner")
+    ]
+    # The space is the token's. The other space's worker is asked by the other token only.
+    assert api.runs[OTHER].check_asked == []
+    await api.post("/mailboxes/synaption_box/check", space=OTHER)
+    assert [asked.space for asked in api.runs[OTHER].check_asked] == [OTHER]
+
+
+@pytest.mark.parametrize(
+    "checked",
+    [
+        MailboxChecked(outcome=SyncOutcome.CREDENTIAL_REFUSED, detail="AUTHENTICATIONFAILED"),
+        MailboxChecked(outcome=SyncOutcome.NOT_CONFIGURED),
+        MailboxChecked(outcome=SyncOutcome.NOT_SUPPORTED),
+        MailboxChecked(outcome=SyncOutcome.UNAVAILABLE, detail="no connection"),
+        MailboxChecked(outcome=SyncOutcome.OK, sent="missing", folders=("INBOX", "Sent")),
+    ],
+)
+async def test_a_server_that_says_no_is_an_answer_and_not_an_error(
+    api: Api, checked: MailboxChecked
+) -> None:
+    api.runs[OWN].checked = checked
+    response = await api.post("/mailboxes/personal_icloud/check")
+    assert response.status_code == 200
+    assert response.json() == checked.model_dump(mode="json")
+
+
+async def test_a_check_of_a_mailbox_the_space_does_not_have_is_not_found(api: Api) -> None:
+    api.runs[OWN].checked = MailboxChecked(outcome=SyncOutcome.UNKNOWN_MAILBOX)
+    response = await api.post("/mailboxes/no_such_box/check")
+    assert response.status_code == 404
+    assert response.json() == {
+        "detail": {"outcome": "unknown_mailbox", "mailbox_id": "no_such_box"}
+    }
+
+
+@pytest.mark.parametrize("mailbox_id", ["Personal-iCloud", "x" * 64, "1box", "a.b", "a%20b"])
+async def test_a_name_that_is_no_mailbox_id_does_not_reach_the_worker(
+    api: Api, mailbox_id: str
+) -> None:
+    response = await api.post(f"/mailboxes/{mailbox_id}/check")
+    assert response.status_code == 422
+    assert api.runs[OWN].check_asked == []
+
+
+async def test_no_answer_to_a_check_is_reported_as_that(api: Api) -> None:
+    api.runs[OWN].fail = True
+    response = await api.post("/mailboxes/personal_icloud/check")
     assert response.status_code == 503
     assert response.json() == {"detail": "the space's worker did not answer"}

@@ -196,6 +196,7 @@ services:
       AF_KEK: ${AF_KEK_PERSONAL:?run make env}
       AF_GOOGLE_CLIENT_ID: ${AF_GOOGLE_CLIENT_ID_PERSONAL:-}
       AF_GOOGLE_CLIENT_SECRET: ${AF_GOOGLE_CLIENT_SECRET_PERSONAL:-}
+      AF_ICLOUD_APP_PASSWORD: ${AF_ICLOUD_APP_PASSWORD_PERSONAL:-}
     # Only this space's folder of the private configuration (ADR 0002).
     volumes:
       - ${AF_CONFIG_DIR_HOST:-./config.example}/spaces/personal:/config/spaces/personal:ro
@@ -219,6 +220,7 @@ services:
       AF_KEK: ${AF_KEK_SYNAPTION:?run make env}
       AF_GOOGLE_CLIENT_ID: ${AF_GOOGLE_CLIENT_ID_SYNAPTION:-}
       AF_GOOGLE_CLIENT_SECRET: ${AF_GOOGLE_CLIENT_SECRET_SYNAPTION:-}
+      AF_ICLOUD_APP_PASSWORD: ${AF_ICLOUD_APP_PASSWORD_SYNAPTION:-}
     volumes:
       - ${AF_CONFIG_DIR_HOST:-./config.example}/spaces/synaption:/config/spaces/synaption:ro
     healthcheck: *worker-health

@@ -8,7 +8,11 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxR
 
 from apps.worker.activities import RunActivities, ping
 from apps.worker.mail_sync import MailSyncActivities
-from apps.worker.mail_workflows import MailboxStatusWorkflow, MailSyncWorkflow
+from apps.worker.mail_workflows import (
+    MailboxCheckWorkflow,
+    MailboxStatusWorkflow,
+    MailSyncWorkflow,
+)
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.mailbox_workflows import MailboxAuthBeginWorkflow, MailboxAuthCompleteWorkflow
 from apps.worker.workflows import AgentRunWorkflow
@@ -44,6 +48,7 @@ WORKFLOWS = (
     MailboxAuthCompleteWorkflow,
     MailSyncWorkflow,
     MailboxStatusWorkflow,
+    MailboxCheckWorkflow,
 )
 
 

@@ -389,7 +389,7 @@ async def test_a_state_of_one_space_completes_nothing_in_the_other(
     authorisation. It finds no such authorisation and asks Google nothing."""
     state = await agreed(mail_auth)
     engine = create_engine(database.space_url(Space.SYNAPTION))
-    other = mail_auth_for(Space.SYNAPTION, engine)
+    other = mail_auth_for(Space.SYNAPTION, engine, mail_auth.imap)
     other.google._consents = mail_auth.google._consents  # pyright: ignore[reportPrivateUsage]
     try:
         result = await other.activities.complete(

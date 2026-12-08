@@ -55,6 +55,7 @@ know what an agent may touch.
 | `GET /pauses` | What is paused now. |
 | `POST /oauth/google/start`, `POST /oauth/google/complete` | Authorise a Google mailbox of the space ([MAILBOXES.md](MAILBOXES.md#authorising-a-google-mailbox)). |
 | `GET /mailboxes` | How each mailbox of the space is doing ([MAIL_SYNC.md](MAIL_SYNC.md#what-the-owner-sees)). |
+| `POST /mailboxes/{mailbox_id}/check` | Have the space's worker log in to an iCloud mailbox's server once ([MAILBOXES.md](MAILBOXES.md#giving-an-icloud-mailbox-its-password)). |
 | `GET /healthz`, `GET /readyz` | Open, for the container's health check. |
 
 A body with a field the route does not know is refused with `422`.
@@ -169,12 +170,14 @@ af --space personal pause          # every agent of the space
 af --space personal resume
 af --space personal pauses
 af --space personal mailbox auth personal_gmail
+af --space personal mailbox check personal_icloud
 af --space personal mailboxes
 ```
 
 Every command is one request, except `mailbox auth`: it opens Google's consent page in your
 browser and waits on your machine for the answer, so it needs a browser on the machine it
-runs on.
+runs on. `mailbox check` waits up to 90 seconds, because the worker logs in to a mail server,
+and exits with 1 unless the server took the password and a folder of sent mail was found.
 
 `AF_SPACE` sets the default space. `--json` prints the gateway's answer as it is. An agent
 name without a space is completed with the space: `orchestrator_personal` means
@@ -189,6 +192,14 @@ how its last sync ended. The gateway has no grant on the mail tables and reads n
 configuration, so it asks the space's worker through a short workflow, as it does for an
 authorisation. If the worker does not answer within 20 seconds, the answer is `503`. If the
 worker cannot read its mailboxes file, the answer is `503` with the outcome `not_configured`.
+
+`POST /mailboxes/{mailbox_id}/check` has the worker log in to an iCloud mailbox's server once
+and passes its answer on: the outcome, what the server says it can do, and how the folder of
+sent mail was found. The password is the worker's, and the gateway never sees it. A server
+that refuses the password is an answer, with status `200` and the outcome
+`credential_refused`. Only a mailbox the space does not have is `404`, and a worker that does
+not answer within 70 seconds is `503`. Temporal makes one attempt, because every attempt is
+a login.
 
 ## Limits
 

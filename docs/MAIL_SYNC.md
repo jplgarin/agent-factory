@@ -1,8 +1,8 @@
 # Mail sync: a copy of each mailbox, kept up to date
 
 How the system reads a mailbox and keeps a copy of its inbox and sent mail (SPEC 1, 3 and
-5.2, ADR 0001 decision 8). This is the second part of M5a. It covers Gmail. iCloud follows on
-the same interface, and the mail tools the agents use come after that.
+5.2, ADR 0001 decision 8, ADR 0006). This is the second and third part of M5a: Gmail, and
+iCloud Mail over IMAP, behind one interface. The mail tools the agents use come after that.
 [MAILBOXES.md](MAILBOXES.md) describes how a mailbox is configured and authorised.
 
 | Part | Where |
@@ -11,10 +11,11 @@ the same interface, and the mail tools the agents use come after that.
 | What is kept about a message, and where a sync stands | `core/mail/models.py` |
 | The sync itself, the same for every provider | `core/mail/sync.py` |
 | Gmail behind that interface | `integrations/mail/gmail.py` |
-| The stored copy | `db/mail.py`, migration `0007` |
-| Access tokens and one run of the sync, inside the worker | `apps/worker/mail_sync.py` |
+| iCloud Mail behind that interface, over IMAP | `integrations/mail/imap.py` |
+| The stored copy | `db/mail.py`, migrations `0007` and `0008` |
+| Access tokens, the iCloud password and one run of the sync, inside the worker | `apps/worker/mail_sync.py` |
 | The workflows and the schedules | `apps/worker/mail_workflows.py`, `apps/worker/schedules.py` |
-| What the owner is told | `GET /mailboxes`, `af mailboxes` |
+| What the owner is told | `GET /mailboxes`, `af mailboxes`, `af mailbox check` |
 
 ## What is kept
 
@@ -33,6 +34,9 @@ tools.
   Nothing is deleted from the table: removing old rows is the retention job's work in M7.
 - What a tool should treat as "in the mailbox now" is `gone_at IS NULL` together with
   `in_inbox` or `in_sent`.
+- **An iCloud mailbox is kept a little differently**, because IMAP offers less: its copy
+  holds the last 30 days and nothing older, a message has no thread and no snippet, and
+  its labels are its IMAP flags. See [iCloud Mail](#icloud-mail-imap).
 
 ## How a sync works
 
@@ -59,6 +63,37 @@ stateDiagram-v2
 
 **Incremental.** Ask the provider what changed since the cursor. Fetch each changed message
 as it is now and store it. Mark the deleted ones. Store the new cursor.
+
+### Passes, for a mailbox without a record of changes
+
+Gmail keeps a record of what changed. Plain IMAP does not, so a mailbox read over IMAP has
+no incremental phase to speak of. It is kept up to date by looking at the window again,
+one pass after the other, every time its schedule starts it.
+
+1. Ask the provider how it numbers its messages now, and store that as the cursor. If it
+   differs from the cursor of the pass before, every message has a new number: the pass
+   copies everything again and says so (`resynced`).
+2. List the window, page by page. The listing says, for each message, a short **stamp** of
+   its state. A message that is stored with the same stamp is not fetched: it is only
+   marked as seen by this pass. A message that is new, or whose stamp differs, is fetched
+   and stored.
+3. After the last page, mark as gone every stored message this pass did not come across.
+
+A pass can take more than one run. A run that continues one first asks whether the
+numbering is still the one the pass began with. If it is not, the pass begins again: where
+it stood was a place in the old numbering.
+
+The differences from a full sync of Gmail, and why:
+
+- **Nothing outside the window stays in the copy.** A message that grows older than 30
+  days leaves it, marked as gone. With a record of changes such a message is still
+  followed. Without one, nothing would ever look at it again, and the copy would go on
+  saying what was true the last time it was seen.
+- **A pass that changed nothing reads no message.** It costs a listing of flags.
+- The phase stored between two passes is `incremental`, which here means "up to date as of
+  the last pass". While a pass is under way it is `full`.
+
+Everything below holds for passes as well.
 
 The rules that make it safe to interrupt:
 
@@ -117,6 +152,64 @@ How Gmail's refusals are read:
 An error carries Google's own short word for the cause, such as `accessNotConfigured`, and
 never its message, which could quote something from the mailbox.
 
+## iCloud Mail (IMAP)
+
+Written from RFC 3501 and from Apple's page "iCloud Mail server settings for other email
+client apps", read on 2026-12-08: `imap.mail.me.com`, port 993, SSL required. The library
+is `imapclient` (ADR 0006). **No real iCloud mailbox has been connected yet**: see
+[Not verified](#not-verified).
+
+| Step | IMAP command |
+| --- | --- |
+| Log in | `LOGIN`, over TLS from the first byte, with the server's certificate checked |
+| Find the two folders | `LIST "" "*"` |
+| How a folder numbers its messages | `EXAMINE`, which answers `UIDVALIDITY` |
+| List the window of a folder | `UID SEARCH SINCE <day>`, once per connection |
+| The flags of a page of messages, 100 per page | `UID FETCH <uids> (FLAGS)` |
+| Fetch a message | `UID FETCH <uid> (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID)])` |
+| Leave | `LOGOUT` |
+
+- **These are all the commands there are.** A folder is opened with `EXAMINE`, which is
+  read-only, and never with `SELECT`. A header is read with `BODY.PEEK`, which does not mark
+  the message as read. Nothing is stored, flagged, copied, moved, appended or expunged. A
+  test runs a sync against an IMAP server that writes down every command, and checks the
+  list.
+- **Two folders are copied: `INBOX` and the folder of sent mail.** That one is the folder
+  named as `sent_folder` in `mailboxes.yaml`, if there is such a folder, and otherwise the
+  folder the server marks as `\Sent`. No name is guessed. If neither exists, nothing is
+  copied and every run ends as `unavailable (no sent folder)`: half a copy would look like
+  a whole one. `af mailbox check` then lists the folders, so that one can be named.
+- **A message's ID** is the folder, the folder's `UIDVALIDITY` and the message's UID, such
+  as `inbox.1700000000.4127`. For sent mail the first part carries a short hash of the
+  folder's name, so that naming another folder never mixes two folders' numbers.
+- **When a server numbers a folder anew** it changes `UIDVALIDITY` (RFC 3501). Every ID of
+  that folder is then new: the next pass copies the folder again, the rows under the old
+  numbers are marked as gone, and the run says `resynced`. The `Message-ID` header is what
+  stays the same, and is what later parts match messages by (ADR 0006).
+- **The stamp of a message is a hash of its flags.** A message on an IMAP server never
+  changes apart from them. The `\Recent` flag is left out: a server sets it for one
+  session.
+- **The window is counted in whole days.** `SEARCH SINCE` goes by the day a message
+  arrived, without the time.
+- **Each run is one connection**: log in, do the run, log out. During a first copy that is
+  a login every 30 seconds for a few minutes, afterwards one every 5 minutes.
+- **A header is whatever its sender wrote.** Encoded words are decoded, a header the parser
+  fails on is kept as it was sent, and everything is cut to the lengths a row allows.
+- Everything that goes wrong in an exchange with the server ends the run as `unavailable`
+  with a fixed word of this code, such as `no answer`. What the library's error says is
+  dropped, because it can quote the server's answer, and that can quote a message.
+
+How a refused login is read. It matters, because a server counts the logins it refuses:
+
+| The server answers `LOGIN` with | It is treated as | What happens |
+| --- | --- | --- |
+| `NO`, with `[AUTHENTICATIONFAILED]` or any other code, or with none | The name or the password is wrong. | `credential_refused`. Nothing is tried again until a check goes through. |
+| `NO [UNAVAILABLE]`, `[INUSE]` or `[SERVERBUG]` (RFC 5530) | The server's own trouble. | `unavailable`. The next run tries again. |
+| `BAD`, `BYE`, no answer, a broken connection | Not an answer about the password. | `unavailable`. The next run tries again. |
+
+A refusal without a code is taken at its word. The other way round, a wrong password would
+be tried every five minutes for ever.
+
 ## Access tokens
 
 The worker turns the stored refresh token into an access token when it needs one
@@ -144,10 +237,37 @@ project's client (`invalid_client`), Google being away, or Gmail answering 401 a
 and tried again at the next run. If the owner authorises the mailbox again at the very moment
 the old token is refused, the new one is not marked.
 
+## The iCloud password
+
+An iCloud mailbox has no token. It has an **app-specific password**, which Apple makes for
+one app and which can be withdrawn on its own
+([MAILBOXES.md](MAILBOXES.md#giving-an-icloud-mailbox-its-password)).
+
+- It is in `.env` as `AF_ICLOUD_APP_PASSWORD_<SPACE>` and reaches that space's worker and
+  nobody else. **It is not stored**: not in the database, not in a workflow, not in a log
+  (ADR 0005). The worker holds it in memory and sends it to the mail server over TLS.
+- A space is given one password, so it can hold one iCloud mailbox. With two, neither is
+  synced, and both say `not_configured (one password several mailboxes)`.
+
+### When the mail server refuses the password
+
+1. The refusal is noted (`mail_sync_state.refused_at`), with an entry in the audit log
+   (`mailbox_auth`, stage `password_refused`). This happens once.
+2. From then on a sync of that mailbox ends as `credential_refused` **without logging in
+   again**, also after the worker is started again.
+3. `af mailboxes` shows `PASSWORD REFUSED`. What was copied before stays.
+4. `af mailbox check <mailbox id>` logs in once, because you ask. If the server takes the
+   password, the refusal is lifted and the sync goes on within 5 minutes. If not, nothing
+   changes.
+
+So after a refusal: put the right password into `.env`, run `make up`, and run the check.
+A server that cannot be reached is not held against the password: such a run ends as
+`unavailable`, and the next one tries again.
+
 ## Schedules
 
-Each worker sets up one Temporal schedule per Google mailbox of its space when it starts,
-named `mail-sync-<mailbox id>`, in its own namespace.
+Each worker sets up one Temporal schedule per mailbox of its space when it starts, named
+`mail-sync-<mailbox id>`, in its own namespace.
 
 - **Every 5 minutes.** A new schedule also starts its first sync at once.
 - **Never two at once.** While a sync of a mailbox is going, the next start is skipped.
@@ -164,7 +284,8 @@ named `mail-sync-<mailbox id>`, in its own namespace.
   removed. If the file cannot be read, no schedule is touched.
 - A schedule that was paused by hand in Temporal stays paused.
 - A mailbox that is not authorised yet has a schedule too. Its sync ends at once as
-  `not_authorised`, and begins to work within 5 minutes of the authorisation.
+  `not_authorised`, and begins to work within 5 minutes of the authorisation. The same goes
+  for an iCloud mailbox whose worker was given no password: `not_configured`.
 
 ## How a run ends
 
@@ -175,15 +296,15 @@ Every run ends with one word. It is stored with the time, so the last one is alw
 | `ok` | The copy is up to date. | |
 | `more` | The run did what one run may do. The next continues. | |
 | `not_authorised` | No credential is stored for the mailbox. | `af mailbox auth <mailbox id>` |
-| `credential_refused` | Google refuses the stored token. | `af mailbox auth <mailbox id>` |
+| `credential_refused` | Google refuses the stored token, or the mail server the iCloud password. | Google: `af mailbox auth <mailbox id>`. iCloud: the right password into `.env`, `make up`, then `af mailbox check <mailbox id>`. |
 | `client_refused` | Google refuses the project's client. | Check the client ID and secret in `.env`. |
 | `access_refused` | Gmail refused a token Google had just issued. | Nothing. It is tried again. |
-| `not_configured` | The worker has no key or no Google client, its key does not open the credential, or its mailboxes file cannot be read. | Check `.env` and the file. |
+| `not_configured` | The worker has no key or no Google client, its key does not open the credential, or its mailboxes file cannot be read. For iCloud: the worker was given no password, or the space has more than one iCloud mailbox. | Check `.env` and the file. |
 | `rate_limited` | Gmail asked for fewer requests. | Nothing. It is tried again. |
-| `unavailable` | No usable answer. With `accessNotConfigured`: the Gmail API is not enabled in the Google Cloud project. | Enable the API, or wait. |
+| `unavailable` | No usable answer. With `accessNotConfigured`: the Gmail API is not enabled in the Google Cloud project. With `no sent folder`: no folder of sent mail was found in an iCloud mailbox. | Enable the API, name the folder, or wait. |
 | `timed_out` | The run took longer than 3 minutes. | Nothing. What it stored stays. |
 | `failed` | An error nobody foresaw. The worker's log has it. | Look at the log. |
-| `unknown_mailbox`, `not_supported` | The mailbox is not in the configuration, or has no sync yet (iCloud). | |
+| `unknown_mailbox`, `not_supported` | The mailbox is not in the configuration, or is of a kind that has no sync. | |
 
 ## What the owner sees
 
@@ -193,8 +314,11 @@ af --space personal mailboxes
 
 ```
 personal_gmail  gmail  authorised  412 messages  last run 2026-12-07T12:05:00Z: ok
-personal_icloud  icloud  not authorised
+personal_icloud  icloud  password given  57 messages  last run 2026-12-07T12:05:00Z: ok
 ```
+
+An iCloud mailbox is not authorised in a browser, so its words are others: `no password
+given` while its worker has none, and `password given` when it has.
 
 A run that went wrong shows its outcome, Google's word for it where there is one, and when
 the last good run was:
@@ -202,11 +326,31 @@ the last good run was:
 ```
 personal_gmail  gmail  authorised  412 messages  last run 2026-12-07T12:10:00Z: unavailable (accessNotConfigured)  last good run 2026-12-07T12:05:00Z
 personal_gmail  gmail  NEEDS AUTHORISING AGAIN (af mailbox auth personal_gmail)  412 messages  last run 2026-12-07T12:10:00Z: credential_refused  last good run 2026-12-07T12:05:00Z
+personal_icloud  icloud  PASSWORD REFUSED (af mailbox check personal_icloud)  57 messages  last run 2026-12-07T12:10:00Z: credential_refused (AUTHENTICATIONFAILED)  last good run 2026-12-07T12:05:00Z
 ```
 
-The gateway does not know any of this itself. `GET /mailboxes` asks the space's worker
-through a short workflow, like the authorisation does. The answer names each mailbox by its
-ID and holds no address and nothing out of a message.
+`af mailbox check` logs in to an iCloud mailbox's server once and says what it answered:
+
+```sh
+af --space personal mailbox check personal_icloud
+```
+
+```
+personal_icloud: the mail server accepts the password
+sent mail: the folder marked by the server
+Its sync starts with the next run, within five minutes.
+the server says it can: IMAP4REV1 UIDPLUS ...
+```
+
+It ends with an error code when the password is refused, when the server was not reached,
+or when no folder of sent mail was found. The last line is what the server says it can do
+after the login, which decides how later parts archive and label on iCloud (ADR 0006).
+
+The gateway does not know any of this itself. `GET /mailboxes` and
+`POST /mailboxes/{mailbox_id}/check` ask the space's worker through a short workflow, like
+the authorisation does. The answers name a mailbox by its ID and hold no address and
+nothing out of a message. A check that finds no folder of sent mail lists the names of the
+mailbox's folders, and nothing else of it.
 
 ## What the database guarantees
 
@@ -223,14 +367,18 @@ ID and holds no address and nothing out of a message.
 
 | Party | Sees | Never sees |
 | --- | --- | --- |
-| The space's worker | The access token, in memory. Headers and snippets of the messages it syncs. | A body, during a sync. |
-| The database | Headers, snippets and labels. The refresh token as ciphertext. | An access token, a body. |
-| Temporal's history | The mailbox ID, counts and the outcome. | Any token, any address, anything out of a message. |
-| The gateway | The status of each mailbox, when the owner asks. | Any token, any address, any message. |
+| The space's worker | The access token and the iCloud password, in memory. Headers and snippets of the messages it syncs. | A body, during a sync. |
+| The database | Headers, snippets and labels. The refresh token as ciphertext. | An access token, the iCloud password, a body. |
+| Temporal's history | The mailbox ID, counts and the outcome. | Any token or password, any address, anything out of a message. |
+| The gateway | The status of each mailbox, when the owner asks. | Any token or password, any address, any message. |
 | The log | The mailbox ID, counts and the outcome. | The same as Temporal. |
 
 Tests read the workflows' histories back from Temporal, and capture the log of a sync, and
-check that no token, address, subject or sender is in them.
+check that no token, password, address, subject or sender is in them.
+
+The IMAP library can write down every line it sends and receives. It does so at the
+`DEBUG` level of the log, and those lines are the mailbox itself. Its log is therefore
+never taken below warnings, whatever level the worker is run at.
 
 ### What an error may say
 
@@ -269,6 +417,17 @@ been gone through for it line by line, which is recorded for M7.
   digest of M5b will name such a mailbox.
 - **A new mailbox in the configuration is picked up when the worker starts**, not while it
   runs.
+- **An iCloud message older than 30 days is marked as gone although it may still be in
+  the inbox.** For that mailbox `gone_at` therefore also means "no longer watched". It is
+  the price of having no record of changes. If Apple's server turns out to offer one
+  (`CONDSTORE` and `QRESYNC`), the copy could keep such messages, as Gmail's does. That
+  is recorded in the plan as a decision to take once the server has been asked.
+- **A message that moves between two IMAP folders is a new message there**, with a new ID.
+  One that is moved out of the inbox into another folder is marked as gone, where Gmail's
+  archived message keeps its row.
+- **A clock that is set back between two passes makes the passes skip until it has caught
+  up.** What a pass has seen is told apart by time. Nothing is lost or marked wrongly: the
+  copy is only not refreshed during that time.
 - **A first sync that takes longer than Gmail keeps its record of changes would start
   again.** The cursor for following changes is taken when a first sync begins. On a machine
   that is asleep most of the time, a first sync could take more than the week or so Gmail
@@ -291,27 +450,52 @@ A personal Gmail mailbox was authorised and synced on the owner's own machine.
   Temporal counted the starts that fell into that time as missed and dropped them, the
   sync went on at the next 5 minute mark, and nothing was lost. The stored page token was
   still taken after that time.
+- **The first copy ended with 1698 messages, and the sync went on to follow changes.** The
+  run of 18:05 UTC ended as `ok` within about a second, with the full sync over. For a run
+  to end that way `history.list` has to answer, so the fourth method of the fake agrees
+  with the real one at least that far.
 
 ## Not verified
 
-- **Following changes with a real mailbox.** When this was written the first sync was still
-  copying. `history.list` has only been answered by the fake.
+- **What a real record of changes holds.** `history.list` has answered a real run, as said
+  above. Whether a particular change, such as a message read on a phone, arrives in the
+  copy has not been looked at with a real mailbox.
 - **The fake Gmail was written from Google's reference**, not recorded from a mailbox. The
-  first real sync agrees with it for three of the four methods, as said above.
+  first real sync agrees with it as far as said above.
 - **The quota figures and the 404 for an old `historyId`** are from Google's pages, read on
   2026-12-07. Neither has been provoked against the real API.
 - **Whether a page token can stop working.** Google does not say. One survived a suspension
   of almost two hours. The rule for a refused one has only been tried against the fake.
+
+For iCloud, **nothing has been tried against Apple's server yet.** The adapter was written
+from RFC 3501 and Apple's settings page and is tested against an IMAP server of this
+project's own. The first `af mailbox check` and the first sync will show:
+
+- **Whether the name to log in with is the part of the address before the @**, as Apple's
+  page says it usually is. If not, `login:` in `mailboxes.yaml` names it.
+- **What Apple answers to a wrong password**, and whether it carries a code.
+- **Whether Apple marks the folder of sent mail** in a plain `LIST`.
+- **What the server says it can do after the login** (ADR 0006): whether it has `MOVE`,
+  `UIDPLUS` and `CONDSTORE`. The check prints it, and it is to be recorded here. Whether
+  custom keywords can be kept is not measured by the check: it would take opening a
+  folder for writing, which this part never does. It is measured with the mail tools.
+- **How Apple takes a login every 5 minutes.** Mail programs that check on a timer do the
+  same.
+- **That the fake IMAP server behaves like a real one** where it matters: it was written
+  from the RFC, not recorded.
 
 ## Tests
 
 | What | Where |
 | --- | --- |
 | The sync in memory: first sync, bounded runs, resuming, idempotence, following changes, the safe resync, a clock set back | `tests/unit/test_mail_sync.py` |
+| Passes: nothing fetched when nothing changed, flags, deletions, leaving the window, a new numbering | `tests/unit/test_mail_sync.py` |
 | Gmail: reading a message, the listing, the history, every refusal, the sync through the adapter, the quota | `tests/unit/test_gmail_provider.py` |
+| IMAP against a server on a local socket: only reading commands, headers, the sent folder, a refused login against a broken connection, closing | `tests/unit/test_imap_provider.py`, `tests/fixtures/imap_fake.py` |
 | Refreshing a token | `tests/unit/test_google_oauth.py` |
 | What the database guarantees, and the sync writing through the real store | `tests/db/test_mail_store.py` |
 | A run inside the worker: every outcome, the refused token, access tokens, what is logged | `tests/db/workflows/test_mail_sync.py` |
-| Schedules, the workflow, replay, the status through the gateway, what Temporal keeps | `tests/db/workflows/test_mail_sync_workflow.py` |
-| `GET /mailboxes` and `af mailboxes` | `tests/db/test_gateway_api.py`, `tests/unit/test_cli.py` |
+| An iCloud mailbox inside the worker: the copy, a refused password noted once, the check that lifts it, a server in trouble, time limits | `tests/db/workflows/test_icloud_sync.py` |
+| Schedules, the workflow, replay, the status and the check through the gateway, what Temporal keeps | `tests/db/workflows/test_mail_sync_workflow.py` |
+| `GET /mailboxes`, the check route, `af mailboxes` and `af mailbox check` | `tests/db/test_gateway_api.py`, `tests/unit/test_cli.py` |
 | The stack: each worker's schedules and its first sync | `tests/integration/test_stack.py` |

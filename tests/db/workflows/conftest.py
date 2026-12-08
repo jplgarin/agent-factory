@@ -32,7 +32,7 @@ from apps.gateway.runs import TemporalRuns
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
-from apps.worker.mail_sync import GoogleAccess, MailSyncActivities
+from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailSyncActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from apps.worker.worker import DATA_CONVERTER, build_worker
@@ -58,9 +58,12 @@ from db.mailbox_credentials import CREDENTIALS_TABLE, GOOGLE_REFRESH_TOKEN, stor
 from db.pauses import ALL_AGENTS, pause_states, set_pause
 from integrations.crypto.envelope import KeyRing
 from integrations.google.oauth import GMAIL_MODIFY, GoogleOAuth
+from integrations.mail.imap import ImapServer
 from tests.db.conftest import Database
+from tests.fixtures import imap_fake
 from tests.fixtures.gmail_fake import FakeGmail
 from tests.fixtures.google_fake import CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN, FakeGoogle
+from tests.fixtures.imap_fake import FakeImap
 from tests.unit.runtime_fakes import (
     MAILBOXES,
     ORCHESTRATOR,
@@ -375,14 +378,16 @@ SPACE_MAILBOXES = {
 
 @dataclass
 class MailAuth:
-    """What authorises and syncs mailboxes in the bench's space, with Google and Gmail
-    played by fakes. Gmail accepts the access tokens the fake Google has issued. A test
-    changes `mailboxes` to change what the space's configuration says."""
+    """What authorises and syncs mailboxes in the bench's space, with Google, Gmail and an
+    IMAP server played by fakes. Gmail accepts the access tokens the fake Google has
+    issued, and the worker was given the password the IMAP server takes. A test changes
+    `mailboxes` to change what the space's configuration says."""
 
     space: Space
     engine: AsyncEngine
     google: FakeGoogle
     gmail: FakeGmail
+    imap: FakeImap
     keys: KeyRing
     mailboxes: list[Mailbox]
     activities: MailboxAuthActivities
@@ -396,8 +401,12 @@ class MailAuth:
         cannot delete what it synced."""
         mailbox_id = f"box_{uuid.uuid4().hex[:12]}"
         address = f"{mailbox_id}@example.com"
+        # An iCloud mailbox logs in with the name the fake IMAP server knows.
+        login = imap_fake.LOGIN if provider is MailProviderKind.ICLOUD else None
         self.mailboxes.append(
-            Mailbox(id=mailbox_id, space=self.space, provider=provider, address=address)
+            Mailbox(
+                id=mailbox_id, space=self.space, provider=provider, address=address, login=login
+            )
         )
         return mailbox_id
 
@@ -424,9 +433,15 @@ def mailboxes_of(space: Space) -> list[Mailbox]:
     ]
 
 
-def mail_auth_for(space: Space, engine: AsyncEngine) -> MailAuth:
+def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap) -> MailAuth:
+    """`imap` must be running: the worker is told where it listens."""
     google = FakeGoogle(account=SPACE_MAILBOXES[space][0][2])
     gmail = FakeGmail(valid_tokens=google.live_access_tokens)
+    reached = ImapAccess(
+        imap_fake.PASSWORD,
+        server=ImapServer("127.0.0.1", imap.port),
+        connect=imap_fake.plain_connect(),
+    )
     keys = KeyRing(space, {1: os.urandom(32)})
     mailboxes, http, gmail_http = mailboxes_of(space), google.client(), gmail.client()
     oauth = GoogleOAuth(CLIENT_ID, CLIENT_SECRET, http)
@@ -435,19 +450,36 @@ def mail_auth_for(space: Space, engine: AsyncEngine) -> MailAuth:
     )
     access = GoogleAccess(space=space, engine=engine, keys=keys, google=oauth)
     sync = MailSyncActivities(
-        space=space, engine=engine, mailboxes=lambda: mailboxes, access=access, http=gmail_http
+        space=space,
+        engine=engine,
+        mailboxes=lambda: mailboxes,
+        access=access,
+        http=gmail_http,
+        imap=reached,
     )
     return MailAuth(
-        space, engine, google, gmail, keys, mailboxes, activities, access, sync, http, gmail_http
+        space,
+        engine,
+        google,
+        gmail,
+        imap,
+        keys,
+        mailboxes,
+        activities,
+        access,
+        sync,
+        http,
+        gmail_http,
     )
 
 
 @pytest.fixture
 async def mail_auth(bench: Bench) -> AsyncIterator[MailAuth]:
-    auth = mail_auth_for(bench.space, bench.engine)
-    yield auth
-    await auth.http.aclose()
-    await auth.gmail_http.aclose()
+    with FakeImap() as imap:
+        auth = mail_auth_for(bench.space, bench.engine, imap)
+        yield auth
+        await auth.http.aclose()
+        await auth.gmail_http.aclose()
 
 
 @pytest.fixture

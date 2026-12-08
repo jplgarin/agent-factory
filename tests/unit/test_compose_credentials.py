@@ -37,11 +37,24 @@ ALLOWED_MODEL_KEYS = {
 # The owner's tokens are checked by the gateway and reach no other container. A worker that
 # held one could act as the owner.
 GATEWAY_TOKENS = {"AF_GATEWAY_TOKEN_PERSONAL", "AF_GATEWAY_TOKEN_SYNAPTION"}
-# A space's key for stored secrets and its Google client reach that space's worker only.
-# The gateway holds neither: it could then read a stored token or exchange a code itself.
+# A space's key for stored secrets, its Google client and the password of its iCloud
+# mailbox reach that space's worker only. The gateway holds none of them: it could then
+# read a stored token, exchange a code or log in to a mailbox itself.
 SPACE_SECRETS = {
-    space: {f"AF_KEK_{space}", f"AF_GOOGLE_CLIENT_ID_{space}", f"AF_GOOGLE_CLIENT_SECRET_{space}"}
+    space: {
+        f"AF_KEK_{space}",
+        f"AF_GOOGLE_CLIENT_ID_{space}",
+        f"AF_GOOGLE_CLIENT_SECRET_{space}",
+        f"AF_ICLOUD_APP_PASSWORD_{space}",
+    }
     for space in ("PERSONAL", "SYNAPTION")
+}
+# What each of them is called inside a worker's container.
+IN_A_WORKER = {
+    "AF_KEK": "AF_KEK_",
+    "AF_GOOGLE_CLIENT_ID": "AF_GOOGLE_CLIENT_ID_",
+    "AF_GOOGLE_CLIENT_SECRET": "AF_GOOGLE_CLIENT_SECRET_",
+    "AF_ICLOUD_APP_PASSWORD": "AF_ICLOUD_APP_PASSWORD_",
 }
 ALLOWED_SPACE_SECRETS = {
     "worker-personal": SPACE_SECRETS["PERSONAL"],
@@ -139,5 +152,9 @@ def test_each_worker_gets_only_its_own_key_for_secrets_and_its_own_google_client
     for name, allowed in ALLOWED_SPACE_SECRETS.items():
         environment = _services()[name]["environment"]
         # Inside the container the names carry no space: a worker knows one space only.
-        assert {"AF_KEK", "AF_GOOGLE_CLIENT_ID", "AF_GOOGLE_CLIENT_SECRET"} <= set(environment)
-        assert all(_VAR.findall(environment[key])[0] in allowed for key in ("AF_KEK",))
+        assert set(IN_A_WORKER) <= set(environment)
+        space = name.removeprefix("worker-").upper()
+        for inside, outside in IN_A_WORKER.items():
+            # Each is filled from its own space's variable and from nothing else.
+            assert _VAR.findall(environment[inside]) == [f"{outside}{space}"], inside
+            assert f"{outside}{space}" in allowed

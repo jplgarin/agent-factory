@@ -13,9 +13,10 @@ context builder) and M4 (durable runs as Temporal workflows, delegation between 
 approvals, and the gateway: tasks, approvals, run timeline and pausing over an API and the `af`
 command). A task now goes in through the gateway, runs in its space's worker with every step
 recorded, and can be read back. M5a is under way: each space's mailboxes, encryption of stored
-secrets, the authorisation of a Google mailbox, and a copy of each Gmail inbox and its sent
-mail kept up to date every five minutes ([docs/MAIL_SYNC.md](docs/MAIL_SYNC.md)). iCloud and
-the mail tools for agents are next. The only agents so far are the two orchestrators, which
+secrets, the authorisation of a Google mailbox, and a copy of each mailbox's inbox and sent
+mail kept up to date every five minutes, for Gmail and for iCloud Mail over IMAP
+([docs/MAIL_SYNC.md](docs/MAIL_SYNC.md)). The iCloud part has not met Apple's server yet.
+The mail tools for agents are next. The only agents so far are the two orchestrators, which
 have nobody to delegate to until the email agent arrives in M5b. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
@@ -88,8 +89,9 @@ context builder: [docs/MEMORY.md](docs/MEMORY.md). The agent loop, budgets, tool
 model layer and the MCP client: [docs/RUNTIME.md](docs/RUNTIME.md). Workflows, delegation,
 approvals and the agents: [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md). The gateway's API,
 its tokens, the `af` command and pausing: [docs/GATEWAY.md](docs/GATEWAY.md). Mailboxes,
-stored secrets and authorising a Google mailbox: [docs/MAILBOXES.md](docs/MAILBOXES.md), with
-Google's rules in [docs/GOOGLE_OAUTH.md](docs/GOOGLE_OAUTH.md).
+stored secrets, authorising a Google mailbox and giving an iCloud mailbox its password:
+[docs/MAILBOXES.md](docs/MAILBOXES.md), with Google's rules in
+[docs/GOOGLE_OAUTH.md](docs/GOOGLE_OAUTH.md).
 
 Agents live in `agents/`, one folder each with a `spec.yaml`.
 

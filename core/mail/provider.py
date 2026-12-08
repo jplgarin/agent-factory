@@ -30,6 +30,12 @@ class MailAuthError(MailError):
     for the caller to decide: a refusal can also be a passing one."""
 
 
+class MailCredentialRefusedError(MailError):
+    """The provider says the credential itself is wrong, such as a password it does not
+    accept. Asking again with the same one changes nothing and can get the account locked,
+    so it must not be tried again until the owner has replaced it or asks for it."""
+
+
 class MailRateLimitedError(MailError):
     """The provider asks for fewer requests. Stop and come back later."""
 
@@ -39,8 +45,20 @@ class MailUnavailableError(MailError):
 
 
 class MailProvider(Protocol):
+    @property
+    def follows_changes(self) -> bool:
+        """Whether the provider keeps a record of changes that `changes` can be asked for.
+
+        Gmail does. Plain IMAP does not: there the mailbox is kept up to date by passes
+        over its window, in which `list_recent` says what state each message is in, and
+        `changes` is never called."""
+        ...
+
     async def current_cursor(self) -> str:
-        """A cursor for the mailbox as it is now. Changes after it can be asked for."""
+        """A cursor for the mailbox as it is now. With a record of changes, the changes
+        after it can be asked for. Without one, it only tells whether the provider still
+        names the messages the way it did: when it differs from the one before, every
+        message has a new ID and everything is looked at again."""
         ...
 
     async def list_recent(self, *, since: datetime, page: str | None) -> Listing:

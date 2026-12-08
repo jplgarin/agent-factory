@@ -12,10 +12,21 @@ from temporalio.service import RPCError, RPCStatusCode
 from apps.gateway.runs import (
     MAILBOX_AUTH_BEGIN_TIMEOUT,
     MAILBOX_AUTH_COMPLETE_TIMEOUT,
+    MAILBOX_CHECK_TIMEOUT,
     MAILBOX_STATUS_TIMEOUT,
     TemporalRuns,
 )
-from apps.worker.mail_messages import STATUS_WORKFLOW, MailboxStates, MailboxStatusRequest
+from apps.worker.mail_messages import (
+    CHECK_WORKFLOW,
+    STATUS_WORKFLOW,
+    CheckMailbox,
+    MailboxChecked,
+    MailboxStates,
+    MailboxStatusRequest,
+    SyncOutcome,
+)
+from apps.worker.mail_sync import CHECK_BUDGET_S
+from apps.worker.mail_workflows import CHECK_TIMEOUT
 from apps.worker.mailbox_messages import (
     BEGIN_WORKFLOW,
     COMPLETE_WORKFLOW,
@@ -218,6 +229,31 @@ async def test_the_spaces_worker_is_asked_how_its_mailboxes_are_doing() -> None:
     assert MAILBOX_STATUS_TIMEOUT.total_seconds() <= 30
     await runs(client).mailbox_status(request)
     assert client.started[0]["id"] != client.started[1]["id"]
+
+
+async def test_the_spaces_worker_is_asked_to_check_a_mailbox_and_given_time_to_log_in() -> None:
+    client = FakeClient()
+    client.answer = MailboxChecked(outcome=SyncOutcome.OK, sent="marked")
+    request = CheckMailbox(space=Space.PERSONAL, mailbox_id="personal_icloud", requested_by="owner")
+    assert await runs(client).check_mailbox(request) == client.answer
+    (asked,) = client.started
+    assert (asked["workflow"], asked["arg"], asked["result_type"]) == (
+        CHECK_WORKFLOW,
+        request,
+        MailboxChecked,
+    )
+    assert asked["task_queue"] == Space.PERSONAL.task_queue
+    assert asked["id"].startswith("mailbox-check-")
+    # Longer than the worker gives the check itself, and still an end.
+    assert asked["execution_timeout"] == MAILBOX_CHECK_TIMEOUT
+    assert CHECK_BUDGET_S < CHECK_TIMEOUT.total_seconds() < MAILBOX_CHECK_TIMEOUT.total_seconds()
+    assert MAILBOX_CHECK_TIMEOUT.total_seconds() <= 90
+    with pytest.raises(ValueError, match="in its own space"):
+        await runs(client, Space.SYNAPTION).check_mailbox(request)
+    assert len(client.started) == 1
+    client.start_error = RPCError("away", RPCStatusCode.UNAVAILABLE, b"")
+    with pytest.raises(RPCError):
+        await runs(client).check_mailbox(request)
 
 
 async def test_the_mailboxes_of_the_other_space_are_never_asked_about() -> None:

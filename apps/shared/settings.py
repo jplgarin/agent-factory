@@ -65,9 +65,17 @@ class WorkerSettings(Settings):
     # mailbox cannot be authorised.
     google_client_id: str | None = None
     google_client_secret: SecretStr | None = None
+    # The app-specific password of this space's iCloud mailbox (ADR 0005). It is read from
+    # here and kept nowhere else. Without it an iCloud mailbox is not synced.
+    icloud_app_password: SecretStr | None = None
 
     @field_validator(
-        "anthropic_api_key", "kek", "google_client_id", "google_client_secret", mode="before"
+        "anthropic_api_key",
+        "kek",
+        "google_client_id",
+        "google_client_secret",
+        "icloud_app_password",
+        mode="before",
     )
     @classmethod
     def _empty_is_absent(cls, value: object) -> object:

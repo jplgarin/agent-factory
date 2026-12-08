@@ -338,6 +338,9 @@ class MailSyncStateRow(Base):
     last_outcome: Mapped[str | None] = mapped_column(Text)
     # The provider's own word for what went wrong, where it gave one.
     last_detail: Mapped[str | None] = mapped_column(Text)
+    # When the server refused the credential of a mailbox whose credential is not kept in
+    # the database. The sync leaves the mailbox alone until the owner has it checked.
+    refused_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
 
 
@@ -356,6 +359,7 @@ class MailMessageRow(Base):
             name="lengths",
         ),
         CheckConstraint("size_bytes >= 0", name="size_not_negative"),
+        CheckConstraint("char_length(stamp) <= 64", name="stamp_length"),
         Index(None, "space", "mailbox_id", "received_at"),
     )
 
@@ -374,6 +378,8 @@ class MailMessageRow(Base):
     in_sent: Mapped[bool] = mapped_column(Boolean)
     unread: Mapped[bool] = mapped_column(Boolean)
     size_bytes: Mapped[int] = mapped_column(BigInteger)
+    # What the provider's listing says about the state of the message, where it does.
+    stamp: Mapped[str | None] = mapped_column(Text)
     first_seen_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     # When a sync last stored or refreshed the row.
     seen_at: Mapped[datetime] = mapped_column(TIMESTAMP)

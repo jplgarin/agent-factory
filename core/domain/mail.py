@@ -6,8 +6,9 @@ configuration.
 """
 
 from enum import StrEnum
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from core.domain.space import Space
 
@@ -29,6 +30,11 @@ class Mailbox(BaseModel):
     provider: MailProviderKind
     # Personal data. Kept out of `repr`, so it does not reach a log or an error by accident.
     address: str = Field(min_length=3, max_length=254, repr=False)
+    # For a mailbox read over IMAP. The name to log in with, where it is not the part of
+    # the address before the @, which is what Apple names for iCloud Mail.
+    login: str | None = Field(default=None, min_length=1, max_length=254, repr=False)
+    # The folder that holds sent mail, where the server does not mark one as such.
+    sent_folder: str | None = Field(default=None, min_length=1, max_length=200, repr=False)
 
     @field_validator("address")
     @classmethod
@@ -37,6 +43,35 @@ class Mailbox(BaseModel):
         if not (local and at and "." in domain) or any(c.isspace() or c in "<>," for c in value):
             raise ValueError("not an email address")
         return value.lower()
+
+    @field_validator("login")
+    @classmethod
+    def _one_word(cls, value: str | None) -> str | None:
+        if value is not None and any(c.isspace() or not c.isprintable() for c in value):
+            raise ValueError("not a login name")
+        return value
+
+    @field_validator("sent_folder")
+    @classmethod
+    def _a_folder_name(cls, value: str | None) -> str | None:
+        if value is not None and (value != value.strip() or not value.isprintable()):
+            raise ValueError("not a folder name")
+        if value is not None and value.upper() == "INBOX":
+            # The inbox is copied as the inbox. Named here too, every message of it
+            # would be kept twice, once as received and once as sent.
+            raise ValueError("the folder of sent mail cannot be the inbox")
+        return value
+
+    @model_validator(mode="after")
+    def _imap_settings_only_for_imap(self) -> Self:
+        if self.provider is not MailProviderKind.ICLOUD and (self.login or self.sent_folder):
+            raise ValueError("login and sent_folder are for a mailbox read over IMAP")
+        return self
+
+    @property
+    def login_name(self) -> str:
+        """What to log in with over IMAP."""
+        return self.login or self.address.partition("@")[0]
 
     def is_address(self, other: str) -> bool:
         """Whether `other` is this mailbox's address. Providers report it in any case."""

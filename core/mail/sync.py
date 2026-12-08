@@ -6,10 +6,15 @@ provider's record of changes. Each run does a bounded amount of work and stores 
 stands after every page, so a run that is cut off, by a limit or by an error, loses nothing
 and repeats at most one page.
 
+A provider that keeps no record of changes (`MailProvider.follows_changes` is false) is
+kept up to date by looking at the window again, one pass after the other. Its listing
+says what state each message is in, so a pass fetches only what is new or different, and
+what a pass does not come across has left the copy.
+
 Everything written is an upsert or a mark: running a step twice gives the same result.
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -54,11 +59,17 @@ class SyncStore(Protocol):
         """Record that these messages no longer exist. Returns how many were stored."""
         ...
 
+    async def unchanged(self, stamps: Mapping[str, str], *, now: datetime) -> set[str]:
+        """Which of these messages are stored, not gone, and carry this stamp. Each of them
+        is marked as seen at `now`, as if it had been stored again."""
+        ...
+
     async def mark_unseen_gone(
-        self, *, received_since: datetime, seen_before: datetime, now: datetime
+        self, *, received_since: datetime | None, seen_before: datetime, now: datetime
     ) -> int:
-        """Record as gone every stored message of the window that a full sync did not
-        come across: it has left the inbox and sent mail, or was deleted."""
+        """Record as gone every stored message received after `received_since` that a full
+        sync did not come across: it has left the inbox and sent mail, or was deleted.
+        Without `received_since`, every stored message it did not come across."""
         ...
 
 
@@ -110,13 +121,19 @@ async def _full_page(
     report: SyncReport,
     now: datetime,
     limits: SyncLimits,
-) -> SyncState:
+) -> tuple[SyncState, bool]:
+    """One page of a look at the whole window. Returns the new state and whether the
+    mailbox is up to date with it."""
     if state.cursor is None or state.full_started_at is None:
         # The cursor is taken before the listing. What changes while the listing runs is
         # picked up by the incremental sync that follows.
-        state = SyncState(
-            phase=SyncPhase.FULL, cursor=await provider.current_cursor(), full_started_at=now
-        )
+        cursor = await provider.current_cursor()
+        if state.cursor not in (None, cursor):
+            # A pass begins and the provider no longer names the messages as it did.
+            # Every one of them is new to the copy, and the old ones will not be found.
+            # (With a record of changes a full sync always begins without a cursor.)
+            report.resynced = True
+        state = SyncState(phase=SyncPhase.FULL, cursor=cursor, full_started_at=now)
         await store.save_state(state)
     started = state.full_started_at or now
     # What this sync has seen is told apart by time. A clock that was set back between two
@@ -126,13 +143,29 @@ async def _full_page(
     # After a run that was cut off in the middle of a page, only the rest is fetched.
     done = await store.seen_since(listing.ids, started)
     todo = [provider_id for provider_id in listing.ids if provider_id not in done]
+    if listing.stamps:
+        # The listing says what state each message is in. One that is stored in that
+        # state is not fetched again.
+        stamps = dict(zip(listing.ids, listing.stamps, strict=True))
+        same = await store.unchanged({pid: stamps[pid] for pid in todo}, now=now)
+        todo = [provider_id for provider_id in todo if provider_id not in same]
     await _refresh(provider, store, todo, report, now, keep_known=False)
     if listing.next_page is not None:
-        return state.model_copy(update={"page": listing.next_page})
+        return state.model_copy(update={"page": listing.next_page}), False
+    # With a record of changes, a message that grows older than the window is still
+    # followed, so only the window is judged here. Without one, a message outside the
+    # window is never looked at again, and leaves the copy with everything else that
+    # this look did not come across.
     report.gone += await store.mark_unseen_gone(
-        received_since=started - limits.window, seen_before=started, now=now
+        received_since=started - limits.window if provider.follows_changes else None,
+        seen_before=started,
+        now=now,
     )
-    return SyncState(phase=SyncPhase.INCREMENTAL, cursor=state.cursor)
+    # With a record of changes, the run goes on to follow it. Without one, the mailbox
+    # is up to date until the next pass.
+    return SyncState(phase=SyncPhase.INCREMENTAL, cursor=state.cursor), (
+        not provider.follows_changes
+    )
 
 
 async def _incremental_page(
@@ -163,15 +196,22 @@ async def sync_mailbox(
     the state stored last says where the next run continues."""
     report = SyncReport(state=state)
     pages = 0
+    if (
+        not provider.follows_changes
+        and state.full_started_at is not None
+        and await provider.current_cursor() != state.cursor
+    ):
+        # A pass is under way, and the provider has named its messages anew since it
+        # began. Where the pass stood means nothing in the new naming: it begins again.
+        state = SyncState(cursor=state.cursor)
     while True:
         if report.fetched >= limits.max_fetches or pages >= limits.max_pages:
             report.more = True
             break
         pages += 1
         try:
-            if state.phase is SyncPhase.FULL:
-                state = await _full_page(provider, store, state, report, now, limits)
-                caught_up = False
+            if state.phase is SyncPhase.FULL or not provider.follows_changes:
+                state, caught_up = await _full_page(provider, store, state, report, now, limits)
             else:
                 state, caught_up = await _incremental_page(provider, store, state, report, now)
         except CursorExpiredError:

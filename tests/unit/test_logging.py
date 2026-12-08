@@ -133,6 +133,26 @@ def test_a_line_per_http_request_is_not_written(capsys: pytest.CaptureFixture[st
     assert logging.getLogger("httpx").level == logging.WARNING
 
 
+def test_what_the_imap_library_sends_and_receives_is_not_written(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """At DEBUG the library logs every line of its talk with the server, and those lines
+    are the mailbox: senders, subjects, and the login."""
+    try:
+        configure_logging("DEBUG", service="test")
+        talk = logging.getLogger("imapclient.imaplib")
+        talk.debug("< b'* 1 FETCH (BODY[HEADER.FIELDS (SUBJECT)] \"Subject: private\")'")
+        logging.getLogger("imapclient").info("Connection closed")
+        logging.getLogger("imapclient").warning("something worth knowing")
+        (line,) = _lines(capsys)
+        assert line["event"] == "something worth knowing"
+        assert logging.getLogger("imapclient").level == logging.WARNING
+        configure_logging("ERROR", service="test")
+        assert logging.getLogger("imapclient").level == logging.ERROR
+    finally:
+        logging.getLogger("imapclient").setLevel(logging.NOTSET)
+
+
 def test_exceptions_render_as_structured_json(capsys: pytest.CaptureFixture[str]) -> None:
     configure_logging("INFO", service="test")
     try:

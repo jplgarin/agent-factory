@@ -21,6 +21,8 @@ class _Entry(BaseModel):
     id: str = Field(pattern=MAILBOX_ID_PATTERN)
     provider: MailProviderKind
     address: str
+    login: str | None = None
+    sent_folder: str | None = None
 
 
 class _MailboxesFile(BaseModel):
@@ -44,7 +46,14 @@ def load_mailboxes(config_dir: Path, space: Space) -> tuple[Mailbox, ...]:
     try:
         parsed = _MailboxesFile.model_validate(document)
         mailboxes = tuple(
-            Mailbox(id=entry.id, space=space, provider=entry.provider, address=entry.address)
+            Mailbox(
+                id=entry.id,
+                space=space,
+                provider=entry.provider,
+                address=entry.address,
+                login=entry.login,
+                sent_folder=entry.sent_folder,
+            )
             for entry in parsed.mailboxes
         )
     except ValidationError as error:

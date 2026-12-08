@@ -31,3 +31,33 @@ Why: `imapclient` parses IMAP responses (FETCH, flags, UIDs, folder listings) in
 
 - Adapter tests against an in-process fake IMAP server and recorded fixtures, covering `UIDVALIDITY` change, missing `MOVE`, and missing `UIDPLUS`.
 - A test asserting the adapter never sends a bare `EXPUNGE`.
+
+## Amendment 2026-12-08: what M5a-3 built
+
+M5a-3 built the reading half: the sync of an iCloud mailbox. Labelling, archiving and
+everything else that writes come with the mail tools. Where the code differs from the text
+above:
+
+- **The activity is asynchronous and the library runs in a thread.** The sync activity is
+  the same one for every provider, so it is not a synchronous one. Each exchange with the
+  server runs in a worker thread (`asyncio.to_thread`). The effect is the one decided: the
+  worker stays asyncio-based and only the IMAP exchange blocks a thread.
+- **The highest seen UID is not stored.** A sync is a pass over the last 30 days: the
+  server lists the messages of that window with their flags, and a message that is not
+  stored is a new one. That covers new mail and changed flags in one step, the way item 1
+  says for flags. `UIDVALIDITY` of both folders is the cursor, and part of each message's
+  ID, so a change copies the folder again and leaves the rows under the old numbers marked
+  as gone. Matching by `Message-ID` is for the parts that refer to a message, which do not
+  exist yet.
+- **A folder named in the configuration counts for more than the server's mark.** Item 1
+  takes the mark first. The owner's own word is taken first here, so that a wrong mark can
+  be corrected. No name is guessed. Without either, nothing is copied.
+- **Nothing in this part writes**, so item 4 holds trivially: there is no `STORE`, `COPY`,
+  `MOVE` or `EXPUNGE` in the code. A folder is opened with `EXAMINE`. A test checks the
+  commands a sync sends against a list of the ones that read.
+- **The fixtures are not recorded.** The tests use an IMAP server of this project's own on
+  a local socket, written from RFC 3501. No real iCloud mailbox had been connected.
+- **The post-login capabilities are not measured yet.** `af mailbox check` prints them at
+  the first login with a real password. They are to be recorded here and in
+  [MAIL_SYNC.md](../MAIL_SYNC.md#not-verified). `PERMANENTFLAGS` is not among them: a
+  server answers it for a folder opened for writing, which the sync never does.
