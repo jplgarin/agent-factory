@@ -17,7 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from core.domain.space import Space
-from core.mail.models import SyncPhase, SyncState
+from core.mail.models import MessageMeta, SyncPhase, SyncState
 from core.mail.provider import MailRateLimitedError
 from core.mail.sync import SyncLimits, SyncReport, sync_mailbox
 from db.engine import create_engine
@@ -25,6 +25,9 @@ from db.mail import (
     MESSAGES_TABLE,
     SYNC_STATE_TABLE,
     MailStore,
+    clear_refusal,
+    is_refused,
+    mark_refused,
     message_counts,
     sync_summaries,
 )
@@ -183,6 +186,7 @@ async def test_a_worker_cannot_rewrite_when_a_message_was_first_seen(
         ("provider_id", ""),
         ("provider_id", "p" * 201),
         ("mailbox_id", "Not-An-ID"),
+        ("stamp", "s" * 65),
     ],
 )
 async def test_a_message_row_stays_small_whatever_its_sender_wrote(
@@ -203,6 +207,7 @@ async def test_a_message_row_stays_small_whatever_its_sender_wrote(
         "in_sent": False,
         "unread": True,
         "size_bytes": 2048,
+        "stamp": "s" * 64,
         "seen_at": NOW,
     }
     columns = ", ".join(values)
@@ -386,6 +391,56 @@ async def test_only_what_a_full_sync_did_not_see_inside_its_window_is_marked(
     assert await _present(worker, box) == {"seen", "too_old"}
 
 
+async def test_without_a_window_everything_a_pass_did_not_see_is_marked(
+    worker: asyncpg.Connection, store: MailStore, box: str
+) -> None:
+    """A mailbox without a record of changes: a message outside the window is never looked
+    at again, so it leaves the copy with the rest."""
+    started = NOW
+    await store.put(message("seen", days_old=2), now=started)
+    await store.put(message("unseen", days_old=2), now=started - timedelta(days=1))
+    await store.put(message("too_old", days_old=40), now=started - timedelta(days=1))
+    marked = await store.mark_unseen_gone(received_since=None, seen_before=started, now=started)
+    assert marked == 2
+    assert await _present(worker, box) == {"seen"}
+
+
+async def test_an_unchanged_message_is_one_that_is_stored_present_and_in_the_same_state(
+    worker: asyncpg.Connection, engine: AsyncEngine, store: MailStore, box: str
+) -> None:
+    def stamped(provider_id: str, stamp: str | None) -> MessageMeta:
+        return message(provider_id).model_copy(update={"stamp": stamp})
+
+    for provider_id, stamp in (("same", "s1"), ("differs", "s1"), ("gone", "s1"), ("none", None)):
+        await store.put(stamped(provider_id, stamp), now=NOW)
+    await store.mark_gone(["gone"], now=NOW)
+    # The same ID in another mailbox is another message.
+    other = MailStore(engine, OWN, _box())
+    await other.put(stamped("elsewhere", "s1"), now=NOW)
+
+    later = NOW + timedelta(minutes=5)
+    asked = {
+        "same": "s1",
+        "differs": "s2",
+        "gone": "s1",
+        "none": "",
+        "elsewhere": "s1",
+        "new": "s1",
+    }
+    assert await store.unchanged(asked, now=later) == {"same"}
+    # It counts as seen by the pass that asked, and nothing else about it was touched.
+    rows = await _rows(worker, box)
+    assert {pid: row["seen_at"] for pid, row in rows.items()} == {
+        "same": later,
+        "differs": NOW,
+        "gone": NOW,
+        "none": NOW,
+    }
+    assert rows["same"]["stamp"] == "s1"
+    assert await store.seen_since(["same", "differs"], later) == {"same"}
+    assert await store.unchanged({}, now=later) == set()
+
+
 # The sync, writing through the real store
 
 
@@ -424,6 +479,43 @@ async def test_a_first_sync_and_what_follows_it_are_kept_in_the_database(
     await run(mailbox, store, minutes=10)
     assert len(mailbox.fetched) == fetched
     assert await _rows(worker, box) == before
+
+
+async def test_passes_over_a_mailbox_without_a_record_of_changes_are_kept_in_the_database(
+    worker: asyncpg.Connection, store: MailStore, box: str
+) -> None:
+    mailbox = FakeMailbox(follows_changes=False)
+    for n in range(5):
+        mailbox.deliver(message(f"m{n}", days_old=n + 1))
+    report = await run(mailbox, store)
+    assert (report.fetched, report.stored, report.more) == (5, 5, False)
+    state = await store.load_state()
+    assert (state.phase, state.cursor) == (SyncPhase.INCREMENTAL, "names-1")
+    assert {row["stamp"] for row in (await _rows(worker, box)).values()} == {"110"}
+
+    # Nothing changed: nothing is fetched, and every row counts as seen by this pass.
+    fetched = len(mailbox.fetched)
+    quiet = await run(mailbox, store, minutes=5)
+    assert (quiet.fetched, quiet.gone, len(mailbox.fetched)) == (0, 0, fetched)
+    rows = await _rows(worker, box)
+    assert {row["seen_at"] for row in rows.values()} == {NOW + timedelta(minutes=5)}
+
+    mailbox.change("m0", unread=False)
+    mailbox.delete("m1")
+    mailbox.deliver(message("new", days_old=0.1))
+    third = await run(mailbox, store, minutes=10)
+    assert (third.fetched, third.stored, third.gone) == (2, 2, 1)
+    rows = await _rows(worker, box)
+    assert (rows["m0"]["unread"], rows["m0"]["stamp"]) == (False, "010")
+    assert rows["m1"]["gone_at"] == NOW + timedelta(minutes=10)
+    assert await _present(worker, box) == {"m0", "m2", "m3", "m4", "new"}
+
+    # The provider numbers its messages anew: all of them are copied again.
+    mailbox.rename_all()
+    renamed = await run(mailbox, store, minutes=15)
+    assert renamed.resynced is True
+    assert await _present(worker, box) == {"m0*", "m2*", "m3*", "m4*", "new*"}
+    assert (await store.load_state()).cursor == "names-2"
 
 
 async def test_a_sync_cut_off_by_its_limit_or_by_an_error_continues_from_the_database(
@@ -486,6 +578,44 @@ async def test_a_resync_marks_what_left_the_mailbox_and_keeps_the_rest(
 
 
 # Credentials the provider refuses
+
+
+async def test_a_refusal_of_a_credential_kept_outside_the_database_is_noted_once(
+    worker: asyncpg.Connection, engine: AsyncEngine, store: MailStore, box: str
+) -> None:
+    """An iCloud password is not in the database, so its refusal is noted with the sync."""
+    assert await store.is_refused() is False
+    async with engine.begin() as conn:
+        # A mailbox never synced can be refused: the first login is where it shows.
+        assert await mark_refused(conn, OWN, box) is True
+    first = await worker.fetchval(
+        "SELECT refused_at FROM mail_sync_state WHERE mailbox_id = $1", box
+    )
+    async with engine.begin() as conn:
+        assert await mark_refused(conn, OWN, box) is False
+    again = await worker.fetchval(
+        "SELECT refused_at FROM mail_sync_state WHERE mailbox_id = $1", box
+    )
+    assert first is not None
+    assert again == first
+    assert await store.is_refused() is True
+    async with engine.connect() as conn:
+        assert (await sync_summaries(conn, OWN))[box].refused is True
+        assert await is_refused(conn, OTHER, box) is False
+
+    # How a run ended and where the sync stands do not take the refusal away.
+    await store.record_run(outcome="credential_refused", ok=False)
+    await store.save_state(SyncState(phase=SyncPhase.INCREMENTAL, cursor="names-1"))
+    assert await store.is_refused() is True
+    async with engine.begin() as conn:
+        assert await clear_refusal(conn, OWN, box) is True
+        assert await clear_refusal(conn, OWN, box) is False
+        assert await clear_refusal(conn, OWN, _box()) is False
+    assert await store.is_refused() is False
+    # And the sync stands where it stood.
+    assert (await store.load_state()).cursor == "names-1"
+    async with engine.connect() as conn:
+        assert (await sync_summaries(conn, OWN))[box].refused is False
 
 
 async def test_a_refused_credential_is_marked_once(engine: AsyncEngine, box: str) -> None:

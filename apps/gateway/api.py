@@ -12,13 +12,19 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import structlog
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Path, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import Runs
-from apps.worker.mail_messages import MailboxState, MailboxStatusRequest
+from apps.worker.mail_messages import (
+    CheckMailbox,
+    MailboxChecked,
+    MailboxState,
+    MailboxStatusRequest,
+    SyncOutcome,
+)
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from apps.worker.messages import ApprovalDecision, RunRequest
 from core.domain.approval import ApprovalStatus
@@ -373,3 +379,26 @@ async def mailboxes(gateway: Caller) -> MailboxesOut:
             status.HTTP_503_SERVICE_UNAVAILABLE, {"outcome": AuthOutcome.NOT_CONFIGURED.value}
         )
     return MailboxesOut(mailboxes=states.mailboxes)
+
+
+@router.post("/mailboxes/{mailbox_id}/check")
+async def check_mailbox(
+    mailbox_id: Annotated[str, Path(pattern=MAILBOX_ID_PATTERN)], gateway: Caller
+) -> MailboxChecked:
+    """Have the space's worker log in to an iCloud mailbox's server once, and say what the
+    server answered. This is the one way a password that was refused is tried again. The
+    password itself is the worker's: the gateway never sees it."""
+    request = CheckMailbox(space=gateway.space, mailbox_id=mailbox_id, requested_by=OWNER)
+    try:
+        checked = await gateway.runs.check_mailbox(request)
+    except Exception:
+        log.exception("mailbox_check_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+    if checked.outcome is SyncOutcome.UNKNOWN_MAILBOX:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, {"outcome": checked.outcome.value, "mailbox_id": mailbox_id}
+        )
+    # Every other ending is an answer to the question that was asked.
+    return checked

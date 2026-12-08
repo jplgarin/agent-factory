@@ -16,7 +16,7 @@ from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
-from apps.worker.mail_sync import GoogleAccess, MailSyncActivities
+from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailSyncActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
@@ -131,6 +131,14 @@ def build_google(settings: WorkerSettings, http: httpx.AsyncClient) -> GoogleOAu
     )
 
 
+def build_imap(settings: WorkerSettings) -> ImapAccess | None:
+    """Access to this space's iCloud mailbox, or none if the worker was given no
+    app-specific password."""
+    if settings.icloud_app_password is None:
+        return None
+    return ImapAccess(settings.icloud_app_password.get_secret_value().strip())
+
+
 def build_mailbox_auth(
     settings: WorkerSettings, engine: AsyncEngine, http: httpx.AsyncClient
 ) -> MailboxAuthActivities:
@@ -150,7 +158,8 @@ def build_mail_sync(
     settings: WorkerSettings, engine: AsyncEngine, http: httpx.AsyncClient
 ) -> MailSyncActivities:
     """What keeps the copies of this space's mailboxes up to date. Without a key or a
-    Google client the worker still starts, and every sync ends as `not_configured`."""
+    Google client the worker still starts, and the sync of a Google mailbox ends as
+    `not_configured`. The same goes for an iCloud mailbox without its password."""
     config_dir, space = settings.config_dir, settings.space
     keys, google = build_keys(settings), build_google(settings, http)
     access = None
@@ -162,6 +171,7 @@ def build_mail_sync(
         mailboxes=lambda: load_mailboxes(config_dir, space),
         access=access,
         http=http,
+        imap=build_imap(settings),
     )
 
 

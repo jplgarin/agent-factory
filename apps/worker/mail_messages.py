@@ -4,6 +4,7 @@ stored in a workflow's history. Nothing here carries a token, an address or anyt
 a message."""
 
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -13,8 +14,10 @@ from core.mail.models import SyncPhase
 
 SYNC_WORKFLOW = "MailSync"
 STATUS_WORKFLOW = "MailboxStatus"
+CHECK_WORKFLOW = "MailboxCheck"
 SYNC_MAILBOX = "af.sync_mailbox"
 MAILBOX_STATUS = "af.mailbox_status"
+CHECK_MAILBOX = "af.check_mailbox"
 
 
 class SyncOutcome(StrEnum):
@@ -27,12 +30,12 @@ class SyncOutcome(StrEnum):
     # No sync exists yet for this kind of mailbox.
     NOT_SUPPORTED = "not_supported"
     # The worker has no encryption key or no Google client, or its key does not open the
-    # stored credential.
+    # stored credential. For iCloud: the worker was given no app-specific password.
     NOT_CONFIGURED = "not_configured"
     # The owner has not authorised the mailbox yet.
     NOT_AUTHORISED = "not_authorised"
-    # Google refuses the stored token. Nothing is tried again until the owner authorises
-    # the mailbox again.
+    # Google refuses the stored token, or the mail server the password. Nothing is tried
+    # again until the owner authorises the mailbox again, or has its password checked.
     CREDENTIAL_REFUSED = "credential_refused"
     # Google refuses the project's client: its ID or secret is wrong, or it was deleted.
     CLIENT_REFUSED = "client_refused"
@@ -91,12 +94,35 @@ class MailboxStatusRequest(_Message):
     space: Space
 
 
+class CheckMailbox(_Message):
+    space: Space
+    mailbox_id: str = Field(pattern=MAILBOX_ID_PATTERN)
+    # Who asked, for the audit log.
+    requested_by: str = Field(min_length=1, max_length=100)
+
+
+class MailboxChecked(_Message):
+    """What one login to a mailbox's server showed. Nothing out of a message."""
+
+    outcome: SyncOutcome
+    detail: str | None = Field(default=None, max_length=80)
+    # What the server says it can do, in its own words, such as `UIDPLUS`.
+    capabilities: tuple[str, ...] = Field(default=(), max_length=100)
+    # How the folder of sent mail was found: marked by the server, named in the
+    # configuration, or not at all.
+    sent: Literal["marked", "named", "missing"] | None = None
+    # The folders there are, given only when the one for sent mail is missing.
+    folders: tuple[str, ...] = Field(default=(), max_length=50)
+
+
 class MailboxState(_Message):
     mailbox_id: str
     provider: MailProviderKind
-    # A credential is stored for the mailbox.
+    # A credential is there for the mailbox: stored, for Google, or given to the worker,
+    # for iCloud.
     authorised: bool
-    # The provider refuses the stored credential. Authorise the mailbox again.
+    # The provider refuses the credential. Authorise the mailbox again, or have its
+    # password checked.
     needs_authorisation: bool
     # None until the first run of its sync.
     phase: SyncPhase | None = None

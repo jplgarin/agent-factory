@@ -20,6 +20,7 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from apps.shared.space_config import ConfigFileError
 from apps.worker.mail_messages import (
+    CHECK_WORKFLOW,
     STATUS_WORKFLOW,
     SYNC_WORKFLOW,
     MailboxSynced,
@@ -38,6 +39,7 @@ from tests.db.workflows.conftest import Harness, MailAuth
 from tests.db.workflows.sync_before_time_bound import MailSyncBeforeTimeBound
 from tests.fixtures.gmail_fake import ADDRESS
 from tests.fixtures.google_fake import CLIENT_SECRET, REFRESH_TOKEN
+from tests.fixtures.imap_fake import AFTER_LOGIN, PASSWORD, READING, SENT
 
 SUBJECT = "A synthetic subject nobody should store twice"
 
@@ -120,19 +122,35 @@ async def _stored(harness: Harness, workflow_type: str) -> str:
 # Schedules
 
 
-async def test_a_schedule_per_google_mailbox_starts_its_sync_at_once_and_every_five_minutes(
+async def test_a_schedule_per_mailbox_starts_its_sync_at_once_and_every_five_minutes(
     harness: Harness, mail_auth: MailAuth, box: str
 ) -> None:
-    mail_auth.add_mailbox(MailProviderKind.ICLOUD)
+    icloud = mail_auth.add_mailbox(MailProviderKind.ICLOUD)
     await mail_auth.authorise(box)
     for n in range(3):
         mail_auth.gmail.deliver(f"m{n}", subject=SUBJECT)
+    mail_auth.imap.deliver(subject=SUBJECT)
+    mail_auth.imap.deliver(SENT, subject=SUBJECT)
     changes = await set_up_sync_schedules(
         harness.client, harness.space, lambda: mail_auth.mailboxes
     )
     assert changes is not None
-    # One for the Google mailbox. None for the iCloud one, which has no sync yet.
-    assert (changes.created, changes.updated, changes.removed) == ([sync_schedule_id(box)], [], [])
+    # One for the Google mailbox and one for the iCloud one.
+    assert (sorted(changes.created), changes.updated, changes.removed) == (
+        sorted([sync_schedule_id(box), sync_schedule_id(icloud)]),
+        [],
+        [],
+    )
+
+    # The iCloud mailbox is copied too, by the same workflow, and only read.
+    await harness.until(
+        "SELECT 1 FROM mail_sync_state WHERE mailbox_id = $1 AND last_outcome = 'ok'", icloud
+    )
+    copied = await harness.conn.fetchval(
+        "SELECT count(*) FROM mail_messages WHERE mailbox_id = $1 AND gone_at IS NULL", icloud
+    )
+    assert copied == 2
+    assert mail_auth.imap.verbs() <= READING
 
     # The first sync does not wait for the first five minutes to pass.
     await harness.until(
@@ -157,7 +175,8 @@ async def test_a_schedule_per_google_mailbox_starts_its_sync_at_once_and_every_f
     # Nothing private is kept by Temporal: not in the schedule and not in the workflow.
     stored = await _stored(harness, SYNC_WORKFLOW)
     assert f'"mailbox_id":"{box}"' in stored
-    tokens = (REFRESH_TOKEN, CLIENT_SECRET, *mail_auth.google.live_access_tokens)
+    assert f'"mailbox_id":"{icloud}"' in stored
+    tokens = (REFRESH_TOKEN, CLIENT_SECRET, PASSWORD, *mail_auth.google.live_access_tokens)
     for private in (*tokens, ADDRESS, "@example.com", SUBJECT, "Sam Sender"):
         assert private not in stored, private
 
@@ -364,9 +383,11 @@ async def test_the_gateway_asks_the_worker_how_the_mailboxes_are_doing(
 ) -> None:
     icloud = mail_auth.add_mailbox(MailProviderKind.ICLOUD)
     before = (await gateway.get("/mailboxes")).json()["mailboxes"]
+    # Nothing is stored for the Google mailbox yet. The iCloud one needs nothing stored:
+    # its worker was given the password.
     assert [(m["mailbox_id"], m["authorised"], m["last_run_at"]) for m in before] == [
         (box, False, None),
-        (icloud, False, None),
+        (icloud, True, None),
     ]
     await mail_auth.authorise(box)
     for n in range(3):
@@ -383,7 +404,7 @@ async def test_the_gateway_asks_the_worker_how_the_mailboxes_are_doing(
     assert (other["mailbox_id"], other["provider"], other["authorised"]) == (
         icloud,
         "icloud",
-        False,
+        True,
     )
 
     # The answer, and what Temporal keeps of the question, hold nothing private.
@@ -392,3 +413,54 @@ async def test_the_gateway_asks_the_worker_how_the_mailboxes_are_doing(
     for private in (*tokens, "@example.com", SUBJECT, "Sam Sender"):
         assert private not in response.text, private
         assert private not in stored, private
+
+
+async def test_the_gateway_has_the_worker_check_an_icloud_password_once(
+    harness: Harness, mail_auth: MailAuth, gateway: httpx.AsyncClient
+) -> None:
+    """`af mailbox check`, from the gateway's route to the mail server and back."""
+    mail_auth.mailboxes.clear()
+    icloud = mail_auth.add_mailbox(MailProviderKind.ICLOUD)
+    response = await gateway.post(f"/mailboxes/{icloud}/check")
+    assert response.status_code == 200
+    assert response.json() == {
+        "outcome": "ok",
+        "detail": None,
+        "capabilities": [name.upper() for name in AFTER_LOGIN],
+        "sent": "marked",
+        "folders": [],
+    }
+    assert (mail_auth.imap.logins, mail_auth.imap.count("LOGOUT")) == (1, 1)
+
+    # A server that refuses: an answer like any other, and still one login per check.
+    mail_auth.imap.login_refusal = "[AUTHENTICATIONFAILED] Authentication failed."
+    refused = await gateway.post(f"/mailboxes/{icloud}/check")
+    assert (refused.status_code, refused.json()["outcome"]) == (200, "credential_refused")
+    assert mail_auth.imap.logins == 2
+    listed = (await gateway.get("/mailboxes")).json()["mailboxes"]
+    assert [(m["mailbox_id"], m["needs_authorisation"]) for m in listed] == [(icloud, True)]
+    # The sync leaves the mailbox alone now.
+    assert (await run_sync(harness, icloud)).outcome is SyncOutcome.CREDENTIAL_REFUSED
+    assert mail_auth.imap.logins == 2
+
+    missing = await gateway.post("/mailboxes/nobody_configured/check")
+    assert missing.status_code == 404
+
+    # Temporal does not repeat a check that failed: each try is a login.
+    runs = await _runs(harness, CHECK_WORKFLOW)
+    assert len(runs) == 3
+    for workflow_id, run_id in runs:
+        history = await harness.client.get_workflow_handle(
+            workflow_id, run_id=run_id
+        ).fetch_history()
+        (scheduled,) = [
+            e for e in history.events if e.HasField("activity_task_scheduled_event_attributes")
+        ]
+        attributes = scheduled.activity_task_scheduled_event_attributes
+        assert attributes.retry_policy.maximum_attempts == 1
+    # And it keeps nothing private of the question or of the answer.
+    stored = await _stored(harness, CHECK_WORKFLOW)
+    assert f'"mailbox_id":"{icloud}"' in stored
+    for private in (PASSWORD, "@example.com", "alex.example"):
+        assert private not in stored, private
+        assert private not in response.text, private

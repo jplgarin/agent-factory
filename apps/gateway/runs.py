@@ -9,7 +9,14 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from apps.worker.mail_messages import STATUS_WORKFLOW, MailboxStates, MailboxStatusRequest
+from apps.worker.mail_messages import (
+    CHECK_WORKFLOW,
+    STATUS_WORKFLOW,
+    CheckMailbox,
+    MailboxChecked,
+    MailboxStates,
+    MailboxStatusRequest,
+)
 from apps.worker.mailbox_messages import (
     BEGIN_WORKFLOW,
     COMPLETE_WORKFLOW,
@@ -26,6 +33,8 @@ from core.domain.space import Space
 MAILBOX_AUTH_BEGIN_TIMEOUT = timedelta(seconds=20)
 MAILBOX_AUTH_COMPLETE_TIMEOUT = timedelta(seconds=45)
 MAILBOX_STATUS_TIMEOUT = timedelta(seconds=20)
+# The worker logs in to the mail server, which may take its time to refuse.
+MAILBOX_CHECK_TIMEOUT = timedelta(seconds=70)
 
 
 class Runs(Protocol):
@@ -48,6 +57,10 @@ class Runs(Protocol):
 
     async def mailbox_status(self, request: MailboxStatusRequest) -> MailboxStates:
         """Ask the space's worker how its mailboxes are doing."""
+        ...
+
+    async def check_mailbox(self, request: CheckMailbox) -> MailboxChecked:
+        """Ask the space's worker to log in to one of its mailboxes' server once."""
         ...
 
 
@@ -116,4 +129,16 @@ class TemporalRuns:
             task_queue=self._space.task_queue,
             result_type=MailboxStates,
             execution_timeout=MAILBOX_STATUS_TIMEOUT,
+        )
+
+    async def check_mailbox(self, request: CheckMailbox) -> MailboxChecked:
+        if request.space is not self._space:
+            raise ValueError("a mailbox is checked in its own space")
+        return await self._client.execute_workflow(
+            CHECK_WORKFLOW,
+            request,
+            id=f"mailbox-check-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=MailboxChecked,
+            execution_timeout=MAILBOX_CHECK_TIMEOUT,
         )

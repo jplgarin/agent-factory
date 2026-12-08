@@ -1,10 +1,12 @@
 """The sync of a mailbox (SPEC 5.2), with a mailbox and a store in memory: what it keeps,
-how much it does in one run, how it continues after being cut off, and the safe resync
-when the provider has lost track of changes."""
+how much it does in one run, how it continues after being cut off, the safe resync when
+the provider has lost track of changes, and the passes that keep a mailbox up to date when
+its provider keeps no record of changes at all."""
 
 from datetime import datetime, timedelta
 
 import pytest
+from pydantic import ValidationError
 
 from core.mail.models import Changes, Listing, SyncPhase, SyncState
 from core.mail.provider import (
@@ -422,6 +424,8 @@ async def test_page_tokens_that_keep_being_refused_end_the_run_as_a_failure() ->
 class RefusesEveryPage:
     """A provider that says a page token is refused although none was sent."""
 
+    follows_changes = True
+
     async def current_cursor(self) -> str:
         return "1"
 
@@ -442,3 +446,180 @@ async def test_a_refusal_of_a_first_page_is_not_answered_by_asking_the_same_agai
     store = MemoryStore()
     with pytest.raises(MailUnavailableError, match="first page"):
         await sync_mailbox(RefusesEveryPage(), store, state, now=NOW)
+
+
+# A provider that keeps no record of changes
+
+
+def plain_mailbox(count: int = 5, page_size: int = 2) -> FakeMailbox:
+    """A mailbox like an IMAP folder: it can be listed, and it cannot say what changed."""
+    box = FakeMailbox(page_size=page_size, follows_changes=False)
+    for n in range(count):
+        box.deliver(message(f"m{n}", days_old=n + 1))
+    return box
+
+
+async def test_the_first_pass_copies_the_window_and_asks_for_no_record_of_changes() -> None:
+    box = FakeMailbox(page_size=3, follows_changes=False)
+    box.deliver(message("inbox-new", days_old=1))
+    box.deliver(message("sent-new", days_old=2, inbox=False, sent=True))
+    box.deliver(message("inbox-old", days_old=31))
+    store = MemoryStore()
+    report = await run(box, store)
+    assert store.present() == {"inbox-new", "sent-new"}
+    assert (report.fetched, report.stored, report.gone) == (2, 2, 0)
+    # The mailbox is up to date as of this pass. `changes` would have failed the test.
+    assert (report.more, report.resynced) == (False, False)
+    assert report.state == SyncState(phase=SyncPhase.INCREMENTAL, cursor="names-1")
+    assert store.states[-1] == report.state
+
+
+async def test_a_pass_over_a_mailbox_where_nothing_changed_fetches_nothing() -> None:
+    box, store = plain_mailbox(5), MemoryStore()
+    await run(box, store)
+    fetched = len(box.fetched)
+    report = await run(box, store, now=LATER)
+    assert len(box.fetched) == fetched
+    assert (report.fetched, report.stored, report.gone, report.more) == (0, 0, 0, False)
+    assert store.present() == {f"m{n}" for n in range(5)}
+    # It did look: every page of the window was listed again.
+    assert box.listed == [None, "0:2", "0:4"] * 2
+
+
+async def test_a_pass_fetches_only_what_is_new_or_in_a_different_state() -> None:
+    box, store = plain_mailbox(5), MemoryStore()
+    await run(box, store)
+    box.fetched.clear()
+    box.change("m3", unread=False)
+    box.deliver(message("new", days_old=0.1))
+    report = await run(box, store, now=LATER)
+    assert sorted(box.fetched) == ["m3", "new"]
+    assert (report.fetched, report.stored, report.gone) == (2, 2, 0)
+    assert store.rows["m3"].message.unread is False
+    assert store.present() == {"m0", "m1", "m2", "m3", "m4", "new"}
+
+
+async def test_a_pass_marks_what_it_does_not_come_across_as_gone() -> None:
+    box, store = plain_mailbox(5), MemoryStore()
+    await run(box, store)
+    box.delete("m1")
+    # Moved out of the inbox: for a provider like this one it is no longer in the listing.
+    box.change("m2", in_inbox=False)
+    report = await run(box, store, now=LATER)
+    assert store.gone() == {"m1", "m2"}
+    assert (report.fetched, report.gone) == (0, 2)
+    assert store.rows["m1"].gone_at == LATER
+
+
+async def test_a_message_that_grows_older_than_the_window_leaves_the_copy() -> None:
+    """Nothing would ever look at it again, so the copy would go on saying what was true
+    the last time it was seen. With a record of changes it stays, because it is followed."""
+    box, store = plain_mailbox(3), MemoryStore()
+    await run(box, store, window=timedelta(days=3, hours=1))
+    assert store.present() == {"m0", "m1", "m2"}
+    report = await run(box, store, now=NOW + timedelta(days=1), window=timedelta(days=3, hours=1))
+    assert store.gone() == {"m2"}
+    assert (report.fetched, report.gone) == (0, 1)
+
+
+async def test_a_message_that_comes_back_is_fetched_and_present_again() -> None:
+    box, store = plain_mailbox(3), MemoryStore()
+    await run(box, store)
+    kept = box.messages["m1"]
+    box.delete("m1")
+    await run(box, store, now=LATER)
+    assert store.gone() == {"m1"}
+    box.fetched.clear()
+    box.deliver(kept)
+    await run(box, store, now=LATER + timedelta(minutes=5))
+    # Its state is the one that was stored, and still it is not taken for unchanged.
+    assert box.fetched == ["m1"]
+    assert store.present() == {"m0", "m1", "m2"}
+
+
+async def test_a_first_pass_is_bounded_and_continues_without_fetching_anything_twice() -> None:
+    box, store = plain_mailbox(9), MemoryStore()
+    first = await run(box, store, max_fetches=3)
+    assert (first.fetched, first.more, first.state.phase) == (4, True, SyncPhase.FULL)
+    assert first.state.cursor == "names-1"
+    runs = 1 + await until_caught_up(box, store, max_fetches=3)
+    assert runs == 3
+    assert sorted(box.fetched) == sorted(f"m{n}" for n in range(9))
+    assert store.gone() == set()
+
+
+async def test_a_long_pass_is_bounded_and_marks_nothing_gone_before_it_has_seen_it_all() -> None:
+    box, store = plain_mailbox(9), MemoryStore()
+    await run(box, store)
+    box.delete("m8")
+    first = await run(box, store, now=LATER, max_pages=2)
+    # Two pages listed, nothing to fetch, and seven messages not yet reached.
+    assert (first.fetched, first.gone, first.more) == (0, 0, True)
+    assert first.state.phase is SyncPhase.FULL
+    assert first.state.full_started_at == LATER
+    assert store.gone() == set()
+    rest = await run(box, store, now=LATER + timedelta(minutes=1))
+    assert (rest.fetched, rest.gone, rest.more) == (0, 1, False)
+    # What the first run saw unchanged counts as seen by this pass.
+    assert store.gone() == {"m8"}
+
+
+async def test_a_pass_that_fails_keeps_what_it_stored_and_the_next_run_continues() -> None:
+    box, store = plain_mailbox(5), MemoryStore()
+    box.fail_at_fetch, box.failure = 4, MailUnavailableError("503")
+    with pytest.raises(MailUnavailableError):
+        await run(box, store)
+    assert len(store.present()) == 3
+    report = await run(box, store, now=LATER)
+    assert store.present() == {f"m{n}" for n in range(5)}
+    # The failed page is listed again, and only what it had not stored is fetched.
+    assert report.fetched == 2
+    assert store.gone() == set()
+
+
+async def test_a_clock_set_back_during_a_pass_marks_nothing_as_gone() -> None:
+    box, store = plain_mailbox(9), MemoryStore()
+    await run(box, store)
+    await run(box, store, now=LATER, max_pages=2)
+    report = await run(box, store, now=LATER - timedelta(hours=1))
+    assert (report.gone, report.more) == (0, False)
+    assert store.gone() == set()
+
+
+async def test_when_the_provider_names_its_messages_anew_everything_is_copied_again() -> None:
+    """On an IMAP server a folder can be rebuilt, and then every message has a new number.
+    The old ones cannot be found any more. The Message-ID header is what stays."""
+    box, store = plain_mailbox(3), MemoryStore()
+    await run(box, store)
+    box.fetched.clear()
+    box.rename_all()
+    report = await run(box, store, now=LATER)
+    assert report.resynced is True
+    assert (report.fetched, report.stored, report.gone) == (3, 3, 3)
+    assert store.present() == {"m0*", "m1*", "m2*"}
+    assert store.gone() == {"m0", "m1", "m2"}
+    assert {store.rows[pid].message.message_id for pid in store.present()} == {
+        store.rows[pid].message.message_id for pid in store.gone()
+    }
+    assert report.state == SyncState(phase=SyncPhase.INCREMENTAL, cursor="names-2")
+    # The pass after it is an ordinary one.
+    again = await run(box, store, now=LATER + timedelta(minutes=5))
+    assert (again.resynced, again.fetched, again.gone) == (False, 0, 0)
+
+
+async def test_a_provider_with_a_record_of_changes_is_never_asked_to_pass_again() -> None:
+    """The two ways must not mix: a moving cursor is no reason for Gmail to resync."""
+    box, store = mailbox(5), MemoryStore()
+    await run(box, store)
+    listed = len(box.listed)
+    box.deliver(message("new", days_old=0.1))
+    report = await run(box, store, now=LATER)
+    assert len(box.listed) == listed
+    assert (report.resynced, report.fetched) == (False, 1)
+
+
+def test_a_listing_says_the_state_of_every_message_or_of_none() -> None:
+    assert Listing(ids=("a", "b")).stamps == ()
+    assert Listing(ids=("a", "b"), stamps=("1", "2")).stamps == ("1", "2")
+    with pytest.raises(ValidationError, match="one per ID"):
+        Listing(ids=("a", "b"), stamps=("1",))

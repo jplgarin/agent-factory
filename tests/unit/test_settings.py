@@ -137,3 +137,20 @@ def test_a_worker_starts_without_a_key_for_secrets_or_a_google_client(
     assert not {"kek", "google_client_id", "google_client_secret"} & set(
         GatewaySettings.model_fields
     )
+
+
+def test_a_worker_starts_without_an_icloud_password_and_never_shows_one(
+    base_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AF_SPACE", "personal")
+    assert WorkerSettings().icloud_app_password is None  # pyright: ignore[reportCallIssue]
+    # Compose passes an unset value on as an empty variable.
+    monkeypatch.setenv("AF_ICLOUD_APP_PASSWORD", " ")
+    assert WorkerSettings().icloud_app_password is None  # pyright: ignore[reportCallIssue]
+    monkeypatch.setenv("AF_ICLOUD_APP_PASSWORD", "abcd-efgh-ijkl-mnop")
+    settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
+    assert settings.icloud_app_password is not None
+    assert settings.icloud_app_password.get_secret_value() == "abcd-efgh-ijkl-mnop"
+    assert "abcd-efgh" not in repr(settings)
+    assert "abcd-efgh" not in str(settings.model_dump())
+    assert "icloud_app_password" not in GatewaySettings.model_fields

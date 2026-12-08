@@ -13,6 +13,11 @@ consent page in your browser and waits on this machine for the answer (ADR 0007)
 
     af --space personal mailbox auth personal_gmail
     af --space personal mailboxes
+
+An iCloud mailbox has an app-specific password, which the worker is given in `.env`. This
+command has the worker log in with it once and says what the mail server answered:
+
+    af --space personal mailbox check personal_icloud
 """
 
 import argparse
@@ -34,6 +39,9 @@ DEFAULT_URL = "http://127.0.0.1:8000"
 TIMEOUT_S = 30.0
 # The gateway waits for the space's worker, which talks to Google.
 AUTH_TIMEOUT_S = 60.0
+# The gateway waits for the space's worker, which logs in to a mail server.
+CHECK_TIMEOUT_S = 90.0
+ICLOUD = "icloud"
 Printer = Callable[[str], None]
 
 
@@ -82,11 +90,14 @@ def _parser() -> argparse.ArgumentParser:
         commands.add_parser(name, help=text).add_argument("agent", nargs="?")
     commands.add_parser("pauses", help="what is paused now")
 
-    mailbox = commands.add_parser("mailbox", help="authorise a mailbox")
-    auth = mailbox.add_subparsers(dest="action", required=True).add_parser("auth")
+    mailbox = commands.add_parser("mailbox", help="authorise a mailbox, or check its password")
+    actions = mailbox.add_subparsers(dest="action", required=True)
+    auth = actions.add_parser("auth", help="authorise a Google mailbox in the browser")
     auth.add_argument("mailbox_id", help="for example personal_gmail")
     auth.add_argument("--no-browser", action="store_true", help="only print the address")
     auth.add_argument("--wait", type=float, default=300.0, help="seconds to wait for your consent")
+    check = actions.add_parser("check", help="log in to an iCloud mailbox once")
+    check.add_argument("mailbox_id", help="for example personal_icloud")
     commands.add_parser("mailboxes", help="how each mailbox of the space is doing")
     return parser
 
@@ -130,6 +141,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "POST", f"/{args.command}", None
     if args.command == "mailboxes":
         return "GET", "/mailboxes", None
+    if args.command == "mailbox":
+        return "POST", f"/mailboxes/{args.mailbox_id}/check", None
     return "GET", "/pauses", None
 
 
@@ -146,12 +159,16 @@ def _mailbox_line(mailbox: dict[str, Any]) -> str:
     """One mailbox: whether it is authorised, how much of it is kept and how its last sync
     went."""
     parts = [f"{mailbox['mailbox_id']}  {mailbox['provider']}"]
-    if mailbox["needs_authorisation"]:
+    # An iCloud mailbox is not authorised in a browser: the worker is given its password.
+    icloud = mailbox["provider"] == ICLOUD
+    if mailbox["needs_authorisation"] and icloud:
+        parts.append(f"PASSWORD REFUSED (af mailbox check {mailbox['mailbox_id']})")
+    elif mailbox["needs_authorisation"]:
         parts.append(f"NEEDS AUTHORISING AGAIN (af mailbox auth {mailbox['mailbox_id']})")
     elif not mailbox["authorised"]:
-        return f"{parts[0]}  not authorised"
+        return f"{parts[0]}  {'no password given' if icloud else 'not authorised'}"
     else:
-        parts.append("authorised")
+        parts.append("password given" if icloud else "authorised")
     if mailbox["last_run_at"] is None:
         return "  ".join([*parts, "not synced yet"])
     parts.append(f"{mailbox['messages']} messages")
@@ -166,8 +183,60 @@ def _mailbox_line(mailbox: dict[str, Any]) -> str:
     return "  ".join(parts)
 
 
+def _password_variable(space: str) -> str:
+    return f"AF_ICLOUD_APP_PASSWORD_{space.upper()}"
+
+
+def _check_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
+    """What one login to a mailbox's server showed, and what to do about it."""
+    name, outcome = args.mailbox_id, answer["outcome"]
+    detail = f" ({answer['detail']})" if answer.get("detail") else ""
+    variable = _password_variable(args.space)
+    if outcome == "credential_refused":
+        return [
+            f"{name}: the mail server REFUSES the name or the password{detail}",
+            "Nothing is tried again until a check goes through.",
+            f"Put the app-specific password into .env as {variable}, run `make up`,",
+            "and check again. If the password is right, the name may be what is refused:",
+            "set `login:` for this mailbox in mailboxes.yaml to its full address.",
+        ]
+    if outcome == "not_configured":
+        return [
+            f"{name}: the worker has no password to try{detail}",
+            f"Put the app-specific password into .env as {variable} and run `make up`.",
+            "A space is given one iCloud password, so it can hold one iCloud mailbox.",
+        ]
+    if outcome == "not_supported":
+        return [
+            f"{name}: not an iCloud mailbox. A Google mailbox is authorised in the browser:"
+            f" af mailbox auth {name}"
+        ]
+    if outcome != "ok":
+        return [
+            f"{name}: the mail server gave no usable answer: {outcome}{detail}",
+            "The password was not judged. Try again later.",
+        ]
+    lines = [f"{name}: the mail server accepts the password"]
+    if answer["sent"] == "missing":
+        lines += [
+            "sent mail: NO FOLDER FOUND. Nothing is synced until one is named.",
+            "Add `sent_folder: <name>` for this mailbox in mailboxes.yaml, with one of:",
+            "  " + ", ".join(json.dumps(folder) for folder in answer["folders"]),
+        ]
+    else:
+        found = "marked by the server" if answer["sent"] == "marked" else "named in mailboxes.yaml"
+        lines += [
+            f"sent mail: the folder {found}",
+            "Its sync starts with the next run, within five minutes.",
+        ]
+    lines.append(f"the server says it can: {' '.join(answer['capabilities']) or '?'}")
+    return lines
+
+
 def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
+    if args.command == "mailbox" and args.action == "check":
+        return _check_lines(args, answer)
     if args.command == "mailbox":
         return [f"{answer['mailbox_id']} is authorised"]
     if args.command == "mailboxes":
@@ -285,11 +354,12 @@ def main(
             raise CliError("say which space: --space personal or --space synaption")
         headers = {"Authorization": f"Bearer {_token(args.space)}"}
         with client or httpx.Client(base_url=args.url, timeout=TIMEOUT_S) as http:
-            if args.command == "mailbox":
+            if args.command == "mailbox" and args.action == "auth":
                 response = _authorise(args, http, headers, out, open_browser, inside_wsl)
             else:
                 method, path, body = _request(args)
-                response = http.request(method, path, json=body, headers=headers)
+                wait = CHECK_TIMEOUT_S if args.command == "mailbox" else TIMEOUT_S
+                response = http.request(method, path, json=body, headers=headers, timeout=wait)
     except CliError as error:
         err(str(error))
         return 2
@@ -310,6 +380,10 @@ def main(
         [json.dumps(answer, indent=2, sort_keys=True)] if args.json else _lines(args, answer)
     ):
         out(line)
+    if args.command == "mailbox" and args.action == "check":
+        # The gateway answered, and the answer may be that the server said no.
+        usable = isinstance(answer, dict) and (answer.get("outcome"), answer.get("sent"))
+        return 0 if usable in (("ok", "marked"), ("ok", "named")) else 1
     return 0
 
 

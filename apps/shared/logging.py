@@ -111,5 +111,8 @@ def configure_logging(level: str, **context: str) -> None:
         logging.getLogger(name).propagate = True
     # httpx writes a line per request at INFO. A sync makes one request per message.
     logging.getLogger("httpx").setLevel(max(root.level, logging.WARNING))
+    # At DEBUG the IMAP library writes down what it sends and receives, line by line, and
+    # that is the mailbox itself.
+    logging.getLogger("imapclient").setLevel(max(root.level, logging.WARNING))
     structlog.contextvars.clear_contextvars()
     structlog.contextvars.bind_contextvars(**context)

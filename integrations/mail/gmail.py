@@ -33,6 +33,7 @@ from core.mail.provider import (
     MailUnavailableError,
     PageExpiredError,
 )
+from integrations.mail.text import cut, split_addresses
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 # A listed message costs one metadata fetch of 20 quota units, and a user may spend 6,000
@@ -62,30 +63,6 @@ def _reason(response: httpx.Response) -> str:
     return f"http_{response.status_code}"
 
 
-def _cut(text: str, limit: int) -> str:
-    """Text out of a message, made storable and cut to `limit`. A sender can put anything
-    into a header: a NUL character, which the database does not take, or half of a
-    character pair, which cannot be written as UTF-8. One such header must not stop the
-    sync of the whole mailbox."""
-    storable = text.encode("utf-8", errors="replace").decode("utf-8").replace("\x00", "")
-    return storable if len(storable) <= limit else storable[:limit]
-
-
-def _addresses(value: str) -> list[str]:
-    """Split a To or Cc header at the commas that are not inside a quoted name."""
-    parts, current, quoted = list[str](), list[str](), False
-    for char in value:
-        if char == '"':
-            quoted = not quoted
-        if char == "," and not quoted:
-            parts.append("".join(current))
-            current = []
-        else:
-            current.append(char)
-    parts.append("".join(current))
-    return [part.strip() for part in parts if part.strip()]
-
-
 def parse_message(resource: Mapping[str, Any]) -> MessageMeta:
     """A `users.messages` resource in `metadata` format as a `MessageMeta`. Everything is
     cut to the lengths the model allows: a header is as long as its sender made it."""
@@ -106,18 +83,18 @@ def parse_message(resource: Mapping[str, Any]) -> MessageMeta:
         raise ValueError("not a message ID")
     if not (isinstance(thread_id, str) and _ID.fullmatch(thread_id)):
         thread_id = None
-    recipients = _addresses(headers.get("to", "")) + _addresses(headers.get("cc", ""))
+    recipients = split_addresses(headers.get("to", "")) + split_addresses(headers.get("cc", ""))
     return MessageMeta(
         provider_id=provider_id,
         thread_id=thread_id,
-        message_id=_cut(headers["message-id"], MAX_HEADER_CHARS)
+        message_id=cut(headers["message-id"], MAX_HEADER_CHARS)
         if "message-id" in headers
         else None,
-        sender=_cut(headers.get("from", ""), MAX_HEADER_CHARS),
-        recipients=tuple(_cut(r, MAX_HEADER_CHARS) for r in recipients[:MAX_RECIPIENTS]),
-        subject=_cut(headers.get("subject", ""), MAX_SUBJECT_CHARS),
+        sender=cut(headers.get("from", ""), MAX_HEADER_CHARS),
+        recipients=tuple(cut(r, MAX_HEADER_CHARS) for r in recipients[:MAX_RECIPIENTS]),
+        subject=cut(headers.get("subject", ""), MAX_SUBJECT_CHARS),
         # Gmail escapes the snippet for HTML.
-        snippet=_cut(html.unescape(str(resource.get("snippet") or "")), MAX_SNIPPET_CHARS),
+        snippet=cut(html.unescape(str(resource.get("snippet") or "")), MAX_SNIPPET_CHARS),
         received_at=datetime.fromtimestamp(int(resource["internalDate"]) / 1000, tz=UTC),
         labels=tuple(labels[:MAX_LABELS]),
         in_inbox="INBOX" in labels,
@@ -173,6 +150,9 @@ class GmailProvider:
         if not isinstance(body, dict):
             raise MailUnavailableError("not an object")
         return body
+
+    # Gmail keeps a record of changes: `users.history`.
+    follows_changes = True
 
     async def current_cursor(self) -> str:
         response = await self._get("/profile", {})

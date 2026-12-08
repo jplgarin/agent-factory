@@ -5,8 +5,9 @@ is stored and shown, and never followed as an instruction (SPEC 2.5).
 """
 
 from enum import StrEnum
+from typing import Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 MAX_HEADER_CHARS = 1000
 MAX_SUBJECT_CHARS = 1000
@@ -16,6 +17,7 @@ MAX_LABELS = 100
 # A provider's cursor and page token are stored between runs.
 MAX_CURSOR_CHARS = 200
 MAX_PAGE_CHARS = 2000
+MAX_STAMP_CHARS = 64
 
 
 class MessageMeta(BaseModel):
@@ -38,6 +40,9 @@ class MessageMeta(BaseModel):
     in_sent: bool
     unread: bool
     size_bytes: int = Field(ge=0)
+    # What the provider's listing says about the state of the message, where it says
+    # anything (`Listing.stamps`). Equal stamps mean nothing about it has changed.
+    stamp: str | None = Field(default=None, max_length=MAX_STAMP_CHARS)
 
 
 class Listing(BaseModel):
@@ -46,7 +51,17 @@ class Listing(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     ids: tuple[str, ...]
+    # One per ID, or none at all. A provider that keeps no record of changes says here
+    # what state each message is in, so that a pass over the mailbox fetches only what is
+    # new or different.
+    stamps: tuple[str, ...] = ()
     next_page: str | None = None
+
+    @model_validator(mode="after")
+    def _a_stamp_for_each_or_none(self) -> Self:
+        if self.stamps and len(self.stamps) != len(self.ids):
+            raise ValueError("stamps must be one per ID, or left out")
+        return self
 
 
 class Changes(BaseModel):
@@ -64,9 +79,11 @@ class Changes(BaseModel):
 
 
 class SyncPhase(StrEnum):
-    # Looking at every message of the window: the first sync, or a resync.
+    # Looking at every message of the window: the first sync, a resync, or a pass over a
+    # mailbox whose provider keeps no record of changes.
     FULL = "full"
-    # Following the provider's record of changes.
+    # Up to date as of the last look. What follows is the provider's record of changes,
+    # or the next pass.
     INCREMENTAL = "incremental"
 
 

@@ -49,6 +49,22 @@ def test_a_mailbox_belongs_to_the_space_whose_folder_names_it(tmp_path: Path) ->
     assert load_mailboxes(tmp_path, Space.PERSONAL) == ()
 
 
+def test_a_mailbox_read_over_imap_may_name_its_login_and_its_sent_folder(tmp_path: Path) -> None:
+    text = (
+        "mailboxes:\n"
+        "  - {id: plain, provider: icloud, address: Alex.Example@example.org}\n"
+        "  - id: named\n    provider: icloud\n    address: other@example.org\n"
+        "    login: other@example.org\n    sent_folder: Sent Messages\n"
+    )
+    plain, named = load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+    # Apple: the name is usually the part of the address before the @.
+    assert (plain.login_name, plain.sent_folder) == ("alex.example", None)
+    assert (named.login_name, named.sent_folder) == ("other@example.org", "Sent Messages")
+    # Like the address, they stay out of what a mailbox prints.
+    assert "other@example.org" not in repr(named)
+    assert "Sent Messages" not in repr(named)
+
+
 SECRET_ADDRESS = "very.private@example.net"
 
 
@@ -66,6 +82,16 @@ SECRET_ADDRESS = "very.private@example.net"
         f" {{id: a, provider: icloud, address: other@example.net}}]",
         f"mailboxes: [{{id: a, provider: gmail, address: {SECRET_ADDRESS}}},"
         f" {{id: b, provider: icloud, address: {SECRET_ADDRESS.upper()}}}]",
+        # A login and a sent folder are for IMAP, and each is one plain line.
+        f"mailboxes: [{{id: a, provider: gmail, address: {SECRET_ADDRESS}, login: private}}]",
+        f"mailboxes: [{{id: a, provider: gmail, address: {SECRET_ADDRESS}, sent_folder: Sent}}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
+        " login: 'very private'}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS}, login: ''}}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
+        " sent_folder: ' Private'}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
+        ' sent_folder: "Private\\nX"}]',
         f"- {SECRET_ADDRESS}",
         f"mailboxes: [{SECRET_ADDRESS}",
         f"mailbox: [{{id: a, provider: gmail, address: {SECRET_ADDRESS}}}]",

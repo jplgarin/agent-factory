@@ -1,9 +1,10 @@
 """Keeping the copies of a space's mailboxes up to date, inside its worker (SPEC 5.2).
 
 Only this process turns a stored refresh token into an access token, and the access token
-never leaves it. A run of the sync does a bounded amount of work in a bounded time and says
-in one word how it ended. That word is stored, so the owner can see how each mailbox is
-doing without reading a log.
+never leaves it. The same goes for the app-specific password of an iCloud mailbox, which
+is given to this process alone and is never stored (ADR 0005). A run of the sync does a
+bounded amount of work in a bounded time and says in one word how it ended. That word is
+stored, so the owner can see how each mailbox is doing without reading a log.
 """
 
 import asyncio
@@ -24,9 +25,12 @@ from temporalio.exceptions import ApplicationError
 
 from apps.shared.space_config import ConfigFileError
 from apps.worker.mail_messages import (
+    CHECK_MAILBOX,
     MAILBOX_STATUS,
     SYNC_MAILBOX,
     SYNCED,
+    CheckMailbox,
+    MailboxChecked,
     MailboxState,
     MailboxStates,
     MailboxStatusRequest,
@@ -40,13 +44,15 @@ from core.domain.space import Space
 from core.mail.models import SyncPhase
 from core.mail.provider import (
     MailAuthError,
+    MailCredentialRefusedError,
     MailError,
+    MailProvider,
     MailRateLimitedError,
     MailUnavailableError,
 )
 from core.mail.sync import SyncLimits, sync_mailbox
 from db.audit import append_event
-from db.mail import MailStore, message_counts, sync_summaries
+from db.mail import MailStore, clear_refusal, mark_refused, message_counts, sync_summaries
 from db.mailbox_credentials import (
     CREDENTIALS_TABLE,
     GOOGLE_REFRESH_TOKEN,
@@ -58,6 +64,15 @@ from db.mailbox_credentials import (
 from integrations.crypto.envelope import KeyRing, SecretError
 from integrations.google.oauth import GoogleOAuth, GoogleRefusedError, GoogleUnreachableError
 from integrations.mail.gmail import GmailProvider, TokenSource
+from integrations.mail.imap import (
+    ICLOUD,
+    Connect,
+    ImapAccount,
+    ImapProvider,
+    ImapServer,
+    ImapSession,
+    connect_tls,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -66,6 +81,8 @@ SYNC_ACTOR = "mail_sync"
 EXPIRY_MARGIN_S = 120.0
 # The longest one run may take. Every request in it has its own, much shorter, time limit.
 RUN_BUDGET_S = 180.0
+# The longest a check of a mailbox's login may take.
+CHECK_BUDGET_S = 45.0
 # Google's code for a refresh token that no longer works.
 INVALID_GRANT = "invalid_grant"
 MAX_DETAIL_CHARS = 80
@@ -74,8 +91,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LIBRARIES = "site-packages"
 _NOT_A_WORD = re.compile(r"[^A-Za-z0-9_ ]")
 DEFAULT_LIMITS = SyncLimits()
-# The kinds of mailbox a sync exists for. iCloud follows.
-SYNCED_PROVIDERS = frozenset({MailProviderKind.GMAIL})
+# The kinds of mailbox a sync exists for.
+SYNCED_PROVIDERS = frozenset({MailProviderKind.GMAIL, MailProviderKind.ICLOUD})
+# A space is given one iCloud password, so it can hold one iCloud mailbox.
+SEVERAL_ICLOUD = "one password several mailboxes"
 Mailboxes = Callable[[], Sequence[Mailbox]]
 
 
@@ -225,6 +244,28 @@ class GoogleAccess:
         log.error("mailbox_credential_refused", mailbox_id=credential.mailbox_id)
 
 
+class ImapAccess:
+    """The app-specific password of this space's iCloud mailbox. It comes from the worker's
+    environment, stays in this object, and goes nowhere but to the mail server over TLS."""
+
+    def __init__(
+        self, password: str, *, server: ImapServer = ICLOUD, connect: Connect = connect_tls
+    ) -> None:
+        self._password = password
+        self.server = server
+        self.connect = connect
+
+    def __repr__(self) -> str:
+        return f"ImapAccess({self.server.host})"
+
+    def account_for(self, mailbox: Mailbox) -> ImapAccount:
+        return ImapAccount(self.server, mailbox.login_name, self._password, mailbox.sent_folder)
+
+    def open(self, mailbox: Mailbox) -> ImapProvider:
+        """A provider for the mailbox. It connects when first used, and must be closed."""
+        return ImapProvider(ImapSession(self.account_for(mailbox), self.connect))
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -238,8 +279,10 @@ class MailSyncActivities:
         mailboxes: Mailboxes,
         access: GoogleAccess | None,
         http: httpx.AsyncClient,
+        imap: ImapAccess | None = None,
         limits: SyncLimits = DEFAULT_LIMITS,
         run_budget_s: float = RUN_BUDGET_S,
+        check_budget_s: float = CHECK_BUDGET_S,
         now: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._space = space
@@ -247,12 +290,14 @@ class MailSyncActivities:
         self._mailboxes = mailboxes
         self._access = access
         self._http = http
+        self._imap = imap
         self._limits = limits
         self._run_budget_s = run_budget_s
+        self._check_budget_s = check_budget_s
         self._now = now
 
     def all(self) -> Sequence[Callable[..., Any]]:
-        return [self.sync, self.status]
+        return [self.sync, self.status, self.check]
 
     def _own(self, space: Space) -> None:
         if space is not self._space:
@@ -268,19 +313,66 @@ class MailSyncActivities:
             log.error("mailboxes_unreadable", problem=str(error))
             return None
 
-    async def _run(self, mailbox_id: str, store: MailStore) -> MailboxSynced:
+    def _imap_for(self, mailbox: Mailbox, mailboxes: Sequence[Mailbox]) -> ImapProvider:
+        """A provider for an iCloud mailbox, not yet connected."""
+        if self._imap is None:
+            raise NoAccessError(SyncOutcome.NOT_CONFIGURED)
+        if sum(1 for other in mailboxes if other.provider is MailProviderKind.ICLOUD) > 1:
+            # Which of them the one password belongs to, nothing here can tell. Trying it
+            # on each would be a wrong password for all but one.
+            raise NoAccessError(SyncOutcome.NOT_CONFIGURED, SEVERAL_ICLOUD)
+        return self._imap.open(mailbox)
+
+    async def _password_refused(self, mailbox_id: str, code: str | None) -> None:
+        """The mail server refuses the password: note it, once, with an entry in the audit
+        log. The mailbox is left alone until the owner has it checked again."""
+        async with self._engine.begin() as conn:
+            if not await mark_refused(conn, self._space, mailbox_id):
+                return
+            await append_event(
+                conn,
+                AuditEventDraft(
+                    space=self._space,
+                    event_type=AuditEventType.MAILBOX_AUTH,
+                    actor=SYNC_ACTOR,
+                    task_id=None,
+                    run_id=None,
+                    payload={
+                        "mailbox_id": mailbox_id,
+                        "stage": "password_refused",
+                        "server_code": code,
+                    },
+                ),
+            )
+        log.error("mailbox_credential_refused", mailbox_id=mailbox_id)
+
+    async def _run(
+        self, mailbox: Mailbox, mailboxes: Sequence[Mailbox], store: MailStore
+    ) -> MailboxSynced:
         """One run of the sync, with every way it can end turned into an outcome."""
-        if self._access is None:
-            return MailboxSynced(outcome=SyncOutcome.NOT_CONFIGURED)
-        provider = GmailProvider(self._http, self._access.source(mailbox_id))
         before = await store.load_state()
+        imap: ImapProvider | None = None
         try:
+            provider: MailProvider
+            if mailbox.provider is MailProviderKind.ICLOUD:
+                imap = provider = self._imap_for(mailbox, mailboxes)
+                if await store.is_refused():
+                    # The server said no to this password once. Asking again changes
+                    # nothing, and a server counts the logins it refuses.
+                    raise NoAccessError(SyncOutcome.CREDENTIAL_REFUSED)
+            elif self._access is None:
+                raise NoAccessError(SyncOutcome.NOT_CONFIGURED)
+            else:
+                provider = GmailProvider(self._http, self._access.source(mailbox.id))
             async with asyncio.timeout(self._run_budget_s):
                 report = await sync_mailbox(
                     provider, store, before, now=self._now(), limits=self._limits
                 )
         except NoAccessError as error:
             failed, detail = error.outcome, error.detail
+        except MailCredentialRefusedError as error:
+            failed, detail = SyncOutcome.CREDENTIAL_REFUSED, _detail(error)
+            await self._password_refused(mailbox.id, detail)
         except MailAuthError as error:
             failed, detail = SyncOutcome.ACCESS_REFUSED, _detail(error)
         except MailRateLimitedError as error:
@@ -296,7 +388,7 @@ class MailSyncActivities:
             # error raised while a message is being handled can quote that message.
             log.error(
                 "mailbox_sync_failed",
-                mailbox_id=mailbox_id,
+                mailbox_id=mailbox.id,
                 error=type(error).__name__,
                 raised_at=_raised_at(error),
             )
@@ -305,7 +397,7 @@ class MailSyncActivities:
             if report.relisted:
                 # Worth knowing, and no failure: the provider no longer took the page
                 # token of a listing, and the listing was started again.
-                log.warning("mailbox_listing_restarted", mailbox_id=mailbox_id)
+                log.warning("mailbox_listing_restarted", mailbox_id=mailbox.id)
             return MailboxSynced(
                 outcome=SyncOutcome.MORE if report.more else SyncOutcome.OK,
                 fetched=report.fetched,
@@ -313,6 +405,10 @@ class MailSyncActivities:
                 gone=report.gone,
                 resynced=report.resynced,
             )
+        finally:
+            if imap is not None:
+                # Also when the run was cut off: a connection is not left open.
+                await imap.close()
         # What the run stored before it failed stays, and so does where it stood. If it
         # had just found the provider's record of changes gone, a full sync is under way.
         after = await store.load_state()
@@ -332,7 +428,7 @@ class MailSyncActivities:
         if mailbox.provider not in SYNCED_PROVIDERS:
             return MailboxSynced(outcome=SyncOutcome.NOT_SUPPORTED)
         store = MailStore(self._engine, self._space, mailbox.id)
-        synced = await self._run(mailbox.id, store)
+        synced = await self._run(mailbox, mailboxes, store)
         await store.record_run(
             outcome=synced.outcome.value, ok=synced.outcome in SYNCED, detail=synced.detail
         )
@@ -363,12 +459,19 @@ class MailSyncActivities:
         states: list[MailboxState] = []
         for mailbox in mailboxes:
             summary = summaries.get(mailbox.id)
+            if mailbox.provider is MailProviderKind.ICLOUD:
+                # Its credential is not stored: it is there when the worker was given one.
+                authorised = self._imap is not None
+                needs_authorisation = summary is not None and summary.refused
+            else:
+                authorised = mailbox.id in refused
+                needs_authorisation = refused.get(mailbox.id, False)
             states.append(
                 MailboxState(
                     mailbox_id=mailbox.id,
                     provider=mailbox.provider,
-                    authorised=mailbox.id in refused,
-                    needs_authorisation=refused.get(mailbox.id, False),
+                    authorised=authorised,
+                    needs_authorisation=needs_authorisation,
                     phase=summary.phase if summary else None,
                     last_run_at=summary.last_run_at if summary else None,
                     last_ok_at=summary.last_ok_at if summary else None,
@@ -378,3 +481,74 @@ class MailSyncActivities:
                 )
             )
         return MailboxStates(mailboxes=tuple(states))
+
+    async def _checked(self, request: CheckMailbox, outcome: SyncOutcome, **more: Any) -> None:
+        async with self._engine.begin() as conn:
+            if outcome is SyncOutcome.OK:
+                # The server takes the password. A refusal noted earlier is over.
+                await clear_refusal(conn, self._space, request.mailbox_id)
+            await append_event(
+                conn,
+                AuditEventDraft(
+                    space=self._space,
+                    event_type=AuditEventType.MAILBOX_AUTH,
+                    actor=request.requested_by,
+                    task_id=None,
+                    run_id=None,
+                    payload={
+                        "mailbox_id": request.mailbox_id,
+                        "stage": "checked",
+                        "outcome": outcome.value,
+                        **more,
+                    },
+                ),
+            )
+
+    @activity.defn(name=CHECK_MAILBOX)
+    async def check(self, request: CheckMailbox) -> MailboxChecked:
+        """Log in to an iCloud mailbox's server once, because the owner asks, and say what
+        the server answered. A password that was refused before is tried again here, and
+        only here: if the server takes it, the sync goes on."""
+        self._own(request.space)
+        mailboxes = self._configured()
+        if mailboxes is None:
+            return MailboxChecked(outcome=SyncOutcome.NOT_CONFIGURED)
+        mailbox = next((m for m in mailboxes if m.id == request.mailbox_id), None)
+        if mailbox is None:
+            return MailboxChecked(outcome=SyncOutcome.UNKNOWN_MAILBOX)
+        if mailbox.provider is not MailProviderKind.ICLOUD:
+            # A Google mailbox is authorised in the browser, and has no password to check.
+            return MailboxChecked(outcome=SyncOutcome.NOT_SUPPORTED)
+        try:
+            imap = self._imap_for(mailbox, mailboxes)
+        except NoAccessError as error:
+            return MailboxChecked(outcome=error.outcome, detail=error.detail)
+        try:
+            async with asyncio.timeout(self._check_budget_s):
+                facts = await imap.facts()
+        except MailCredentialRefusedError as error:
+            detail = _detail(error)
+            await self._password_refused(mailbox.id, detail)
+            checked = MailboxChecked(outcome=SyncOutcome.CREDENTIAL_REFUSED, detail=detail)
+        except MailError as error:
+            checked = MailboxChecked(outcome=SyncOutcome.UNAVAILABLE, detail=_detail(error))
+        except TimeoutError:
+            checked = MailboxChecked(outcome=SyncOutcome.TIMED_OUT)
+        else:
+            checked = MailboxChecked(
+                outcome=SyncOutcome.OK,
+                capabilities=facts.capabilities,
+                sent=facts.sent,
+                folders=facts.folders,
+            )
+        finally:
+            await imap.close()
+        await self._checked(request, checked.outcome, server_code=checked.detail, sent=checked.sent)
+        log.info(
+            "mailbox_checked",
+            mailbox_id=mailbox.id,
+            outcome=checked.outcome.value,
+            detail=checked.detail,
+            sent=checked.sent,
+        )
+        return checked

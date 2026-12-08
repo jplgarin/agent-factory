@@ -2,7 +2,7 @@
 database. The mailbox keeps a record of changes the way a provider does, and can forget
 the older part of it."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -54,6 +54,12 @@ class FakeMailbox:
     # Raise this at the given fetch, counted from 1.
     fail_at_fetch: int | None = None
     failure: MailError | None = None
+    # False: a provider that keeps no record of changes, like plain IMAP. Its listing says
+    # what state each message is in, and `changes` must never be called.
+    follows_changes: bool = True
+    # What `current_cursor` answers for a provider without a record of changes. It changes
+    # when the provider starts to name its messages differently.
+    naming: str = "names-1"
     # A page token is "<generation>:<offset>". `expire_pages` starts a new generation, and
     # a token of an older one is refused from then on.
     generation: int = 0
@@ -79,6 +85,14 @@ class FakeMailbox:
     def forget_history(self) -> None:
         self.forgotten = self.sequence
 
+    def rename_all(self) -> None:
+        """Every message gets a new ID, as on an IMAP server whose folder was rebuilt."""
+        self.naming = f"names-{int(self.naming.rpartition('-')[2]) + 1}"
+        self.messages = {
+            f"{pid}*": found.model_copy(update={"provider_id": f"{pid}*"})
+            for pid, found in self.messages.items()
+        }
+
     def expire_pages(self) -> None:
         """Every page token handed out so far stops working. New ones work."""
         self.generation += 1
@@ -95,7 +109,11 @@ class FakeMailbox:
         return f"{self.generation}:{rest}" if rest < total else None
 
     async def current_cursor(self) -> str:
-        return str(self.sequence)
+        return str(self.sequence) if self.follows_changes else self.naming
+
+    @staticmethod
+    def stamp_of(found: MessageMeta) -> str:
+        return f"{int(found.unread)}{int(found.in_inbox)}{int(found.in_sent)}"
 
     async def list_recent(self, *, since: datetime, page: str | None) -> Listing:
         self.listed.append(page)
@@ -110,8 +128,10 @@ class FakeMailbox:
         )
         start = self._page(page)
         rest = start + self.page_size
+        page_of = recent[start:rest]
         return Listing(
-            ids=tuple(m.provider_id for m in recent[start:rest]),
+            ids=tuple(m.provider_id for m in page_of),
+            stamps=() if self.follows_changes else tuple(self.stamp_of(m) for m in page_of),
             next_page=self._next(rest, len(recent)),
         )
 
@@ -120,9 +140,13 @@ class FakeMailbox:
             self.fail_at_fetch = None
             raise self.failure or MailError("failed")
         self.fetched.append(provider_id)
-        return self.messages.get(provider_id)
+        found = self.messages.get(provider_id)
+        if found is None or self.follows_changes:
+            return found
+        return found.model_copy(update={"stamp": self.stamp_of(found)})
 
     async def changes(self, *, cursor: str, page: str | None) -> Changes:
+        assert self.follows_changes, "a provider without a record of changes was asked for one"
         if int(cursor) < self.forgotten:
             raise CursorExpiredError("history is gone")
         records = [record for record in self.history if record[0] > int(cursor)]
@@ -178,14 +202,26 @@ class MemoryStore:
             self.rows[pid].gone_at = now
         return len(marked)
 
+    async def unchanged(self, stamps: Mapping[str, str], *, now: datetime) -> set[str]:
+        same = {
+            pid
+            for pid, stamp in stamps.items()
+            if pid in self.rows
+            and self.rows[pid].gone_at is None
+            and self.rows[pid].message.stamp == stamp
+        }
+        for pid in same:
+            self.rows[pid].seen_at = now
+        return same
+
     async def mark_unseen_gone(
-        self, *, received_since: datetime, seen_before: datetime, now: datetime
+        self, *, received_since: datetime | None, seen_before: datetime, now: datetime
     ) -> int:
         unseen = [
             pid
             for pid, kept in self.rows.items()
             if kept.gone_at is None
-            and kept.message.received_at > received_since
+            and (received_since is None or kept.message.received_at > received_since)
             and kept.seen_at < seen_before
         ]
         return await self.mark_gone(unseen, now=now)

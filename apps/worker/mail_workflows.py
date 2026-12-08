@@ -2,7 +2,8 @@
 
 `MailSync` is started by a schedule, one per mailbox, every five minutes. A schedule skips
 a start while the run before it is still going, so one mailbox is never synced twice at
-once. `MailboxStatus` is how the gateway asks a space's worker how its mailboxes are doing.
+once. `MailboxStatus` is how the gateway asks a space's worker how its mailboxes are doing,
+and `MailboxCheck` how it asks for one login to a mailbox's server.
 """
 
 import asyncio
@@ -12,10 +13,14 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 
 from apps.worker.mail_messages import (
+    CHECK_MAILBOX,
+    CHECK_WORKFLOW,
     MAILBOX_STATUS,
     STATUS_WORKFLOW,
     SYNC_MAILBOX,
     SYNC_WORKFLOW,
+    CheckMailbox,
+    MailboxChecked,
     MailboxStates,
     MailboxStatusRequest,
     MailboxSynced,
@@ -27,6 +32,8 @@ from apps.worker.mail_messages import (
 # little more than its own limit, for the case that it does not come back at all.
 SYNC_TIMEOUT = timedelta(minutes=4)
 STATUS_TIMEOUT = timedelta(seconds=15)
+# One login and a listing of folders, each with its own, shorter, time limit.
+CHECK_TIMEOUT = timedelta(seconds=60)
 # The marker of the change that bounded a start's runs by time (Temporal's patching).
 BOUNDED_BY_TIME = "sync-runs-bounded-by-time"
 
@@ -86,4 +93,18 @@ class MailboxStatusWorkflow:
             result_type=MailboxStates,
             start_to_close_timeout=STATUS_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+
+
+@workflow.defn(name=CHECK_WORKFLOW)
+class MailboxCheckWorkflow:
+    @workflow.run
+    async def run(self, request: CheckMailbox) -> MailboxChecked:
+        return await workflow.execute_activity(
+            CHECK_MAILBOX,
+            request,
+            result_type=MailboxChecked,
+            start_to_close_timeout=CHECK_TIMEOUT,
+            # Once. Each try is a login, and a server counts the ones it refuses.
+            retry_policy=RetryPolicy(maximum_attempts=1),
         )

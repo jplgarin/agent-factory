@@ -5,12 +5,12 @@ sync in `core.mail.sync` writes through. Each of its steps is one transaction, a
 an upsert or a mark, so a step that runs twice leaves the same rows.
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, func, select, update
+from sqlalchemy import ColumnElement, and_, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -32,6 +32,8 @@ class SyncSummary:
     last_ok_at: datetime | None
     last_outcome: str | None
     last_detail: str | None
+    # The server refused the credential, and the sync leaves the mailbox alone.
+    refused: bool = False
 
 
 def _own(space: Space, mailbox_id: str) -> ColumnElement[bool]:
@@ -118,6 +120,7 @@ async def sync_summaries(conn: AsyncConnection, space: Space) -> dict[str, SyncS
             MailSyncStateRow.last_ok_at,
             MailSyncStateRow.last_outcome,
             MailSyncStateRow.last_detail,
+            MailSyncStateRow.refused_at,
         ).where(MailSyncStateRow.space == space)
     )
     return {
@@ -127,9 +130,52 @@ async def sync_summaries(conn: AsyncConnection, space: Space) -> dict[str, SyncS
             last_ok_at=row.last_ok_at,
             last_outcome=row.last_outcome,
             last_detail=row.last_detail,
+            refused=row.refused_at is not None,
         )
         for row in rows
     }
+
+
+async def is_refused(conn: AsyncConnection, space: Space, mailbox_id: str) -> bool:
+    """Whether the server refused the mailbox's credential and nobody has had it checked
+    since."""
+    refused_at = await conn.scalar(
+        select(MailSyncStateRow.refused_at).where(
+            MailSyncStateRow.space == space, MailSyncStateRow.mailbox_id == mailbox_id
+        )
+    )
+    return refused_at is not None
+
+
+async def mark_refused(conn: AsyncConnection, space: Space, mailbox_id: str) -> bool:
+    """Note that the server refuses the mailbox's credential. The clock is the database's.
+    Returns False if that was noted already: the first refusal is the one that counts."""
+    marked = await conn.execute(
+        insert(MailSyncStateRow)
+        .values(
+            space=space, mailbox_id=mailbox_id, phase=SyncPhase.FULL.value, refused_at=func.now()
+        )
+        .on_conflict_do_update(
+            index_elements=[MailSyncStateRow.space, MailSyncStateRow.mailbox_id],
+            set_={"refused_at": func.now()},
+            where=MailSyncStateRow.refused_at.is_(None),
+        )
+    )
+    return _changed(marked) == 1
+
+
+async def clear_refusal(conn: AsyncConnection, space: Space, mailbox_id: str) -> bool:
+    """The server accepts the credential again. Returns whether a refusal was noted."""
+    cleared = await conn.execute(
+        update(MailSyncStateRow)
+        .where(
+            MailSyncStateRow.space == space,
+            MailSyncStateRow.mailbox_id == mailbox_id,
+            MailSyncStateRow.refused_at.is_not(None),
+        )
+        .values(refused_at=None)
+    )
+    return _changed(cleared) == 1
 
 
 async def message_counts(conn: AsyncConnection, space: Space) -> dict[str, int]:
@@ -188,6 +234,7 @@ async def put_message(
         "in_sent": message.in_sent,
         "unread": message.unread,
         "size_bytes": message.size_bytes,
+        "stamp": message.stamp,
         "seen_at": now,
     }
     await conn.execute(
@@ -221,25 +268,48 @@ async def mark_gone(
     return _changed(result)
 
 
+async def unchanged(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    stamps: Mapping[str, str],
+    *,
+    now: datetime,
+) -> set[str]:
+    """Which of these messages are stored, not gone, and carry this stamp. Each of them is
+    marked as seen at `now`, in the same statement."""
+    if not stamps:
+        return set()
+    rows = await conn.execute(
+        update(MailMessageRow)
+        .where(
+            _own(space, mailbox_id),
+            MailMessageRow.gone_at.is_(None),
+            tuple_(MailMessageRow.provider_id, MailMessageRow.stamp).in_(list(stamps.items())),
+        )
+        .values(seen_at=now)
+        .returning(MailMessageRow.provider_id)
+    )
+    return set(rows.scalars())
+
+
 async def mark_unseen_gone(
     conn: AsyncConnection,
     space: Space,
     mailbox_id: str,
     *,
-    received_since: datetime,
+    received_since: datetime | None,
     seen_before: datetime,
     now: datetime,
 ) -> int:
-    result = await conn.execute(
-        update(MailMessageRow)
-        .where(
-            _own(space, mailbox_id),
-            MailMessageRow.gone_at.is_(None),
-            MailMessageRow.received_at > received_since,
-            MailMessageRow.seen_at < seen_before,
-        )
-        .values(gone_at=now)
-    )
+    unseen = [
+        _own(space, mailbox_id),
+        MailMessageRow.gone_at.is_(None),
+        MailMessageRow.seen_at < seen_before,
+    ]
+    if received_since is not None:
+        unseen.append(MailMessageRow.received_at > received_since)
+    result = await conn.execute(update(MailMessageRow).where(*unseen).values(gone_at=now))
     return _changed(result)
 
 
@@ -281,8 +351,16 @@ class MailStore:
         async with self._engine.begin() as conn:
             return await mark_gone(conn, self._space, self._mailbox_id, ids, now=now)
 
+    async def unchanged(self, stamps: Mapping[str, str], *, now: datetime) -> set[str]:
+        async with self._engine.begin() as conn:
+            return await unchanged(conn, self._space, self._mailbox_id, stamps, now=now)
+
+    async def is_refused(self) -> bool:
+        async with self._engine.connect() as conn:
+            return await is_refused(conn, self._space, self._mailbox_id)
+
     async def mark_unseen_gone(
-        self, *, received_since: datetime, seen_before: datetime, now: datetime
+        self, *, received_since: datetime | None, seen_before: datetime, now: datetime
     ) -> int:
         async with self._engine.begin() as conn:
             return await mark_unseen_gone(
