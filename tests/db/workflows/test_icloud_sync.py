@@ -242,6 +242,28 @@ async def test_a_folder_the_server_numbers_anew_is_copied_again_and_said_to_be(
     assert await icloud.present() == {"inbox.1007.1", "inbox.1007.2"}
 
 
+async def test_a_pass_that_fails_is_not_taken_for_a_new_numbering(icloud: Icloud) -> None:
+    """Every pass begins as a full look, so a failed one must not be said to be a resync.
+    Only a changed numbering is one, also when the run that found it then fails."""
+    for _ in range(3):
+        icloud.server.deliver()
+    await icloud.sync()
+    icloud.server.failing = {"UID FETCH": "NO [SERVERBUG] Internal error"}
+    failed = await icloud.sync()
+    assert failed == MailboxSynced(outcome=SyncOutcome.UNAVAILABLE, detail="no answer")
+    icloud.server.rebuild("INBOX")
+    renumbered = await icloud.sync()
+    assert renumbered == MailboxSynced(
+        outcome=SyncOutcome.UNAVAILABLE, detail="no answer", resynced=True
+    )
+    # Nothing was marked as gone by a pass that did not see the whole window.
+    assert len(await icloud.present()) == 3
+    icloud.server.failing = {}
+    done = await icloud.sync()
+    assert (done.outcome, done.fetched, done.gone) == (SyncOutcome.OK, 3, 3)
+    assert await icloud.present() == {"inbox.1007.1", "inbox.1007.2", "inbox.1007.3"}
+
+
 async def test_the_name_and_the_sent_folder_of_the_configuration_are_used(
     bench: Bench, icloud: Icloud
 ) -> None:

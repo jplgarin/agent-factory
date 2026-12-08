@@ -196,6 +196,14 @@ async def sync_mailbox(
     the state stored last says where the next run continues."""
     report = SyncReport(state=state)
     pages = 0
+    if (
+        not provider.follows_changes
+        and state.full_started_at is not None
+        and await provider.current_cursor() != state.cursor
+    ):
+        # A pass is under way, and the provider has named its messages anew since it
+        # began. Where the pass stood means nothing in the new naming: it begins again.
+        state = SyncState(cursor=state.cursor)
     while True:
         if report.fetched >= limits.max_fetches or pages >= limits.max_pages:
             report.more = True

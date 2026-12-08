@@ -41,7 +41,6 @@ from apps.worker.mail_messages import (
 from core.audit.chain import AuditEventDraft, AuditEventType
 from core.domain.mail import Mailbox, MailProviderKind
 from core.domain.space import Space
-from core.mail.models import SyncPhase
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
@@ -410,9 +409,11 @@ class MailSyncActivities:
                 # Also when the run was cut off: a connection is not left open.
                 await imap.close()
         # What the run stored before it failed stays, and so does where it stood. If it
-        # had just found the provider's record of changes gone, a full sync is under way.
+        # had just found the provider's record of changes gone, or its messages numbered
+        # anew, everything is being looked at again, and the cursor is no longer the one
+        # it began with. A pass over an iCloud mailbox that merely failed keeps its cursor.
         after = await store.load_state()
-        resynced = before.phase is SyncPhase.INCREMENTAL and after.phase is SyncPhase.FULL
+        resynced = before.cursor is not None and after.cursor != before.cursor
         return MailboxSynced(outcome=failed, detail=detail, resynced=resynced)
 
     @activity.defn(name=SYNC_MAILBOX)

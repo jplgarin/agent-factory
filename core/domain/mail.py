@@ -56,6 +56,10 @@ class Mailbox(BaseModel):
     def _a_folder_name(cls, value: str | None) -> str | None:
         if value is not None and (value != value.strip() or not value.isprintable()):
             raise ValueError("not a folder name")
+        if value is not None and value.upper() == "INBOX":
+            # The inbox is copied as the inbox. Named here too, every message of it
+            # would be kept twice, once as received and once as sent.
+            raise ValueError("the folder of sent mail cannot be the inbox")
         return value
 
     @model_validator(mode="after")

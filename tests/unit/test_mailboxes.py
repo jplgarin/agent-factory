@@ -88,6 +88,7 @@ SECRET_ADDRESS = "very.private@example.net"
         f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
         " login: 'very private'}]",
         f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS}, login: ''}}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS}, sent_folder: Inbox}}]",
         f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
         " sent_folder: ' Private'}]",
         f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"

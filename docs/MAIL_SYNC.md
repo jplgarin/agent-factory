@@ -79,6 +79,10 @@ one pass after the other, every time its schedule starts it.
    and stored.
 3. After the last page, mark as gone every stored message this pass did not come across.
 
+A pass can take more than one run. A run that continues one first asks whether the
+numbering is still the one the pass began with. If it is not, the pass begins again: where
+it stood was a place in the old numbering.
+
 The differences from a full sync of Gmail, and why:
 
 - **Nothing outside the window stays in the copy.** A message that grows older than 30

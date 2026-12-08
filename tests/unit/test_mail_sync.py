@@ -609,6 +609,35 @@ async def test_when_the_provider_names_its_messages_anew_everything_is_copied_ag
     assert (again.resynced, again.fetched, again.gone) == (False, 0, 0)
 
 
+async def test_a_pass_under_way_when_the_naming_changes_begins_again() -> None:
+    """Where the pass stood was a place in the old naming. Going on from it could skip
+    messages, so the run that finds the naming changed starts the pass afresh."""
+    box, store = plain_mailbox(7), MemoryStore()
+    await run(box, store)
+    cut_off = await run(box, store, now=LATER, max_pages=2)
+    assert (cut_off.more, cut_off.state.page) == (True, "0:4")
+    box.fetched.clear()
+    box.listed.clear()
+    box.rename_all()
+    again = await run(box, store, now=LATER + timedelta(minutes=1))
+    assert again.resynced is True
+    # Listed from its first page, everything copied under its new name, the old gone.
+    assert box.listed[0] is None
+    assert (again.fetched, again.gone, again.more) == (7, 7, False)
+    assert store.present() == {f"m{n}*" for n in range(7)}
+    assert again.state == SyncState(phase=SyncPhase.INCREMENTAL, cursor="names-2")
+
+
+async def test_a_pass_under_way_goes_on_where_it_stood_while_the_naming_holds() -> None:
+    box, store = plain_mailbox(7), MemoryStore()
+    await run(box, store)
+    await run(box, store, now=LATER, max_pages=2)
+    box.listed.clear()
+    rest = await run(box, store, now=LATER + timedelta(minutes=1))
+    assert (rest.resynced, rest.fetched, rest.more) == (False, 0, False)
+    assert box.listed == ["0:4", "0:6"]
+
+
 async def test_a_provider_with_a_record_of_changes_is_never_asked_to_pass_again() -> None:
     """The two ways must not mix: a moving cursor is no reason for Gmail to resync."""
     box, store = mailbox(5), MemoryStore()
