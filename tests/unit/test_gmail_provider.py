@@ -14,6 +14,7 @@ from core.mail.provider import (
     MailAuthError,
     MailRateLimitedError,
     MailUnavailableError,
+    PageExpiredError,
 )
 from core.mail.sync import SyncLimits, SyncReport, sync_mailbox
 from integrations.mail.gmail import (
@@ -28,6 +29,7 @@ from tests.fixtures.gmail_fake import (
     FakeGmail,
     not_enabled,
     rate_limited,
+    stale_page,
     too_many_requests,
 )
 from tests.unit.mail_fakes import MemoryStore
@@ -547,3 +549,60 @@ async def test_being_rate_limited_in_the_middle_loses_nothing() -> None:
     assert len(store.present()) == LIST_PAGE_SIZE + 10
     # Only the five that were missing were fetched again, plus the one that was refused.
     assert gmail.count("messages.get") == LIST_PAGE_SIZE + 6 + 5
+
+
+# A page token Gmail no longer takes
+
+
+async def test_a_refused_request_that_carried_a_page_token_is_a_listing_to_start_again() -> None:
+    """Google does not say whether a page token can stop working, or what it answers when
+    one has. The rule here does not depend on it: a refused request that carried a page
+    token means the listing starts again, which is always safe."""
+    gmail = FakeGmail()
+    mail = provider(gmail)
+    gmail.fail("messages.list", stale_page())
+    with pytest.raises(PageExpiredError):
+        await mail.list_recent(since=NOW, page="50")
+    gmail.fail("messages.list", httpx.Response(404, json={}))
+    with pytest.raises(PageExpiredError):
+        await mail.list_recent(since=NOW, page="50")
+    gmail.fail("history.list", stale_page())
+    with pytest.raises(PageExpiredError):
+        await mail.changes(cursor="1", page="25")
+
+
+async def test_the_same_refusal_without_a_page_token_is_not() -> None:
+    gmail = FakeGmail()
+    mail = provider(gmail)
+    gmail.fail("messages.list", stale_page())
+    with pytest.raises(MailUnavailableError, match="invalidArgument"):
+        await mail.list_recent(since=NOW, page=None)
+    gmail.fail("history.list", stale_page())
+    with pytest.raises(MailUnavailableError, match="invalidArgument"):
+        await mail.changes(cursor="1", page=None)
+    gmail.deliver("m1")
+    gmail.fail("messages.get", stale_page())
+    with pytest.raises(MailUnavailableError, match="invalidArgument"):
+        await mail.fetch("m1")
+    # An old history ID stays what it is, with or without a page token.
+    gmail.fail("history.list", httpx.Response(404, json={}))
+    with pytest.raises(CursorExpiredError):
+        await mail.changes(cursor="1", page="25")
+
+
+async def test_a_first_sync_whose_page_token_went_stale_finishes_without_fetching_twice() -> None:
+    gmail, store = FakeGmail(), MemoryStore()
+    total = 2 * LIST_PAGE_SIZE + 30
+    for n in range(total):
+        gmail.deliver(f"m{n}", days_old=1 + n / 1000)
+    first = await synced(gmail, store)
+    assert first.more
+    assert store.states[-1].page is not None
+    # The next request with that token is refused, as after a long sleep of the machine.
+    gmail.fail("messages.list", stale_page())
+    done = await synced(gmail, store, minutes=120)
+    assert (done.relisted, done.more) == (1, False)
+    assert len(store.present()) == total
+    assert store.gone() == set()
+    assert gmail.count("messages.get") == total
+    assert done.state.phase is SyncPhase.INCREMENTAL

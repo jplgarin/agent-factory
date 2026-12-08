@@ -44,6 +44,8 @@ space and acts in that space only. Every published port binds `127.0.0.1` (ADR 0
 ## Quick start
 
 Requires Docker with Compose v2.20+, [uv](https://docs.astral.sh/uv/) and GNU make.
+[docs/FIRST_RUN.md](docs/FIRST_RUN.md) goes through a first set-up on your own machine, with what
+can go wrong and how each thing shows itself.
 
 ```sh
 make setup   # dependencies, git hooks, .env with random local passwords

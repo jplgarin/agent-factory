@@ -6,12 +6,13 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from core.mail.models import SyncPhase, SyncState
+from core.mail.models import Changes, Listing, SyncPhase, SyncState
 from core.mail.provider import (
     MailAuthError,
     MailError,
     MailRateLimitedError,
     MailUnavailableError,
+    PageExpiredError,
 )
 from core.mail.sync import SyncLimits, SyncReport, sync_mailbox
 from tests.unit.mail_fakes import NOW, FakeMailbox, MemoryStore, message
@@ -108,7 +109,7 @@ async def test_a_run_stops_at_the_end_of_the_page_on_which_it_reaches_its_limit(
     # Two pages of two: the limit of three is reached on the second page, which is finished.
     assert (report.fetched, report.more) == (4, True)
     assert report.state.phase is SyncPhase.FULL
-    assert report.state.page == "4"
+    assert report.state.page == "0:4"
     assert report.state.full_started_at == NOW
     assert store.states[-1] == report.state
 
@@ -129,8 +130,8 @@ async def test_the_state_is_stored_after_every_page() -> None:
     # same run goes on to follow changes, which is one more page and one more state.
     assert [(s.phase, s.page) for s in store.states] == [
         (SyncPhase.FULL, None),
-        (SyncPhase.FULL, "2"),
-        (SyncPhase.FULL, "4"),
+        (SyncPhase.FULL, "0:2"),
+        (SyncPhase.FULL, "0:4"),
         (SyncPhase.INCREMENTAL, None),
         (SyncPhase.INCREMENTAL, None),
     ]
@@ -143,7 +144,7 @@ async def test_an_incremental_sync_with_many_pages_is_bounded_too() -> None:
     for n in range(6):
         box.change("m0", unread=n % 2 == 0)
     report = await run(box, store, max_pages=2)
-    assert (report.more, report.state.page, report.fetched) == (True, "2", 2)
+    assert (report.more, report.state.page, report.fetched) == (True, "0:2", 2)
     assert await until_caught_up(box, store, max_pages=2) == 2
     assert store.states[-1] == SyncState(phase=SyncPhase.INCREMENTAL, cursor=str(box.sequence))
 
@@ -165,7 +166,7 @@ async def test_a_run_that_fails_keeps_what_it_stored_and_the_next_one_continues(
         await run(box, store)
     # One page is complete and stored, with its state. The second page was half done.
     assert store.present() == {"m0", "m1", "m2"}
-    assert store.states[-1].page == "2"
+    assert store.states[-1].page == "0:2"
     await run(box, store)
     assert store.present() == {f"m{n}" for n in range(6)}
     # The half page is listed again, and only the message that was missing is fetched.
@@ -333,3 +334,111 @@ async def test_a_clock_set_back_during_a_full_sync_marks_nothing_as_gone() -> No
     assert store.present() == {f"m{n}" for n in range(6)}
     assert store.gone() == set()
     assert all(row.seen_at >= LATER for row in store.rows.values())
+
+
+# A page token the provider no longer takes
+
+
+async def test_a_refused_page_token_starts_the_listing_again_and_fetches_nothing_twice() -> None:
+    """A first sync stopped half way, and by the time it continues the provider no longer
+    takes the page token it stored. The listing starts again from its first page, and what
+    was already copied is passed over."""
+    box, store = mailbox(count=9, page_size=2), MemoryStore()
+    first = await run(box, store, max_fetches=4)
+    assert first.more
+    stale = store.states[-1].page
+    assert stale is not None
+    started = store.states[-1].full_started_at
+    box.expire_pages()
+
+    report = await run(box, store, now=LATER)
+    assert (report.relisted, report.resynced, report.more) == (1, False, False)
+    assert store.present() == {f"m{n}" for n in range(9)}
+    assert store.gone() == set()
+    assert sorted(box.fetched) == sorted(f"m{n}" for n in range(9))
+    assert report.state.phase is SyncPhase.INCREMENTAL
+    # The same full sync went on: it kept its start, and with it what it had seen.
+    starts = {state.full_started_at for state in store.states if state.phase is SyncPhase.FULL}
+    assert starts == {started}
+    # The first page was asked for twice: at the beginning, and right after the refusal.
+    assert box.listed.count(None) == 2
+    assert box.listed[box.listed.index(stale) + 1] is None
+
+
+async def test_a_refused_page_token_while_following_changes_asks_again_from_the_cursor() -> None:
+    box, store = mailbox(count=2, page_size=2), MemoryStore()
+    await run(box, store)
+    cursor = store.states[-1].cursor
+    for n in range(7):
+        box.deliver(message(f"new{n}", days_old=0))
+    first = await run(box, store, max_fetches=4, now=LATER)
+    assert first.more
+    assert (store.states[-1].phase, store.states[-1].cursor) == (SyncPhase.INCREMENTAL, cursor)
+    assert store.states[-1].page is not None
+    box.expire_pages()
+
+    report = await run(box, store, now=LATER + timedelta(minutes=5))
+    assert (report.relisted, report.resynced, report.more) == (1, False, False)
+    assert store.present() == {"m0", "m1", *(f"new{n}" for n in range(7))}
+    assert (report.state.cursor, report.state.page) == (str(box.sequence), None)
+
+
+async def test_the_refused_token_is_dropped_before_anything_else_can_go_wrong() -> None:
+    """If the run fails right after the refusal, the next one must not offer the refused
+    token again."""
+    box, store = mailbox(count=9, page_size=2), MemoryStore()
+    await run(box, store, max_fetches=4)
+    stale = store.states[-1].page
+    box.expire_pages()
+    box.fail_at_fetch = len(box.fetched) + 1
+    box.failure = MailUnavailableError("down")
+    with pytest.raises(MailUnavailableError):
+        await run(box, store, now=LATER)
+    assert store.states[-1].page != stale
+    listed = len(box.listed)
+    done = await run(box, store, now=LATER)
+    assert (done.relisted, done.more) == (0, False)
+    assert stale not in box.listed[listed:]
+    assert store.present() == {f"m{n}" for n in range(9)}
+
+
+async def test_page_tokens_that_keep_being_refused_end_the_run_as_a_failure() -> None:
+    """Starting the listing again and again would look like work and never end. A second
+    refusal in one run is said, so that it shows where the owner looks."""
+    box, store = mailbox(count=9, page_size=2), MemoryStore()
+    await run(box, store, max_fetches=4)
+    box.refuse_all_pages = True
+    for _ in range(2):
+        with pytest.raises(MailUnavailableError, match="keep being refused"):
+            await run(box, store, now=LATER)
+    # Nothing was lost, and nothing was marked as gone for not having been reached.
+    assert len(store.present()) == 4
+    assert store.gone() == set()
+    box.refuse_all_pages = False
+    assert not (await run(box, store, now=LATER)).more
+    assert store.present() == {f"m{n}" for n in range(9)}
+
+
+class RefusesEveryPage:
+    """A provider that says a page token is refused although none was sent."""
+
+    async def current_cursor(self) -> str:
+        return "1"
+
+    async def list_recent(self, *, since: datetime, page: str | None) -> Listing:
+        raise PageExpiredError("refused")
+
+    async def fetch(self, provider_id: str) -> None:
+        return None
+
+    async def changes(self, *, cursor: str, page: str | None) -> Changes:
+        raise PageExpiredError("refused")
+
+
+@pytest.mark.parametrize("state", [SyncState(), SyncState(phase=SyncPhase.INCREMENTAL, cursor="1")])
+async def test_a_refusal_of_a_first_page_is_not_answered_by_asking_the_same_again(
+    state: SyncState,
+) -> None:
+    store = MemoryStore()
+    with pytest.raises(MailUnavailableError, match="first page"):
+        await sync_mailbox(RefusesEveryPage(), store, state, now=NOW)

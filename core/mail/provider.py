@@ -20,9 +20,14 @@ class CursorExpiredError(MailError):
     at in full again."""
 
 
+class PageExpiredError(MailError):
+    """The provider no longer takes the page token of a listing. The listing has to start
+    again from its first page, which is always safe: what was stored stays."""
+
+
 class MailAuthError(MailError):
-    """The provider refuses the credential. The mailbox needs authorising again, and
-    trying again with the same credential is pointless."""
+    """The provider refuses the credential. Whether the mailbox needs authorising again is
+    for the caller to decide: a refusal can also be a passing one."""
 
 
 class MailRateLimitedError(MailError):

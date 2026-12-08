@@ -21,8 +21,17 @@ from apps.worker.assembly import (
     build_mail_sync,
     build_mailbox_auth,
 )
-from apps.worker.mail_messages import MailboxSynced, SyncMailbox, SyncOutcome
+from apps.worker.mail_messages import (
+    PAUSE_BETWEEN_RUNS_S,
+    RUNS_WITHIN_S,
+    MailboxSynced,
+    SyncMailbox,
+    SyncOutcome,
+)
+from apps.worker.mail_sync import RUN_BUDGET_S
+from apps.worker.mail_workflows import SYNC_TIMEOUT
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
+from apps.worker.schedules import SYNC_EVERY, SYNC_WORKFLOW_TIMEOUT
 from core.domain.approval import Approval
 from core.domain.space import Space
 from core.llm.models import LLMRequest, Message
@@ -228,3 +237,15 @@ async def test_a_worker_syncs_no_mailbox_that_is_not_a_google_mailbox_of_its_own
             assert synced == MailboxSynced(outcome=outcome)
         finally:
             await engine.dispose()
+
+
+def test_a_start_of_the_sync_has_ended_when_the_next_one_is_due() -> None:
+    """No new run begins after `RUNS_WITHIN_S`, and one run takes at most `RUN_BUDGET_S`.
+    The first must leave room before the next start of the schedule. The second is the
+    worst case, which the schedule's "skip" covers: it must at least stay inside the time
+    after which a whole start is ended."""
+    every = SYNC_EVERY.total_seconds()
+    assert every >= RUNS_WITHIN_S + PAUSE_BETWEEN_RUNS_S
+    assert SYNC_WORKFLOW_TIMEOUT.total_seconds() > RUNS_WITHIN_S + RUN_BUDGET_S
+    assert SYNC_TIMEOUT.total_seconds() > RUN_BUDGET_S
+    assert SyncMailbox(space=Space.PERSONAL, mailbox_id="box").runs_within_s == RUNS_WITHIN_S

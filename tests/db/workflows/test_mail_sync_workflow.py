@@ -16,7 +16,7 @@ from temporalio.client import (
     ScheduleOverlapPolicy,
     WorkflowHandle,
 )
-from temporalio.worker import Replayer
+from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from apps.shared.space_config import ConfigFileError
 from apps.worker.mail_messages import (
@@ -35,6 +35,7 @@ from apps.worker.schedules import (
 from apps.worker.worker import DATA_CONVERTER, workflow_runner
 from core.domain.mail import Mailbox, MailProviderKind
 from tests.db.workflows.conftest import Harness, MailAuth
+from tests.db.workflows.sync_before_time_bound import MailSyncBeforeTimeBound
 from tests.fixtures.gmail_fake import ADDRESS
 from tests.fixtures.google_fake import CLIENT_SECRET, REFRESH_TOKEN
 
@@ -259,6 +260,66 @@ async def test_a_large_first_sync_is_made_in_several_runs_and_adds_them_up(
     )
     assert count == total
     assert mail_auth.gmail.count("messages.get") == total
+
+
+async def test_a_start_begins_no_new_run_when_the_next_start_is_near(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    """The schedule leaves a start out while the one before is still going. A start that
+    ran into the next one would halve the pace, as the first real sync showed: six runs took
+    5 min 6 s, and the start at five minutes was skipped. So a start stops making runs in
+    time, and says there is more."""
+    await mail_auth.authorise(box)
+    for n in range(250):
+        mail_auth.gmail.deliver(f"m{n}", days_old=1 + n / 1000)
+    # Six runs allowed, but a new one may only begin within thirty seconds of the start,
+    # and the pause before it is thirty seconds: the pause alone would take it past that.
+    handle = await start_sync(harness, box, max_runs=6, pause_s=30, runs_within_s=30)
+    result = await asyncio.wait_for(handle.result(), timeout=60)
+    assert result == MailboxSynced(outcome=SyncOutcome.MORE, fetched=100, stored=100)
+    history = await handle.fetch_history()
+    assert not [e for e in history.events if e.HasField("timer_started_event_attributes")]
+    # With time left, the same start goes on.
+    assert (await run_sync(harness, box, runs_within_s=60)).outcome is SyncOutcome.OK
+
+
+async def test_a_sync_started_before_runs_were_bounded_by_time_goes_on_as_it_began(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    """A workflow that is under way when the worker is updated is replayed by the new
+    code. It must take the same steps as the code that started it, or Temporal stops it.
+    The history here is recorded by the workflow as it was, with an input under which the
+    workflow of today would stop after one run."""
+    await mail_auth.authorise(box)
+    for n in range(250):
+        mail_auth.gmail.deliver(f"m{n}", days_old=1 + n / 1000)
+    old_queue = f"before-time-bound-{uuid.uuid4().hex[:8]}"
+    before = Worker(
+        harness.client,
+        task_queue=old_queue,
+        workflows=[MailSyncBeforeTimeBound],
+        activities=list(mail_auth.sync.all()),
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    )
+    request = SyncMailbox(
+        space=harness.space, mailbox_id=box, max_runs=3, pause_s=1, runs_within_s=0
+    )
+    async with before:
+        handle = await harness.client.start_workflow(
+            SYNC_WORKFLOW,
+            request,
+            id=f"test-sync-old-{box}",
+            task_queue=old_queue,
+            result_type=MailboxSynced,
+        )
+        recorded = await asyncio.wait_for(handle.result(), timeout=60)
+    assert recorded == MailboxSynced(outcome=SyncOutcome.OK, fetched=250, stored=250)
+    replayer = Replayer(
+        workflows=[MailSyncWorkflow],
+        workflow_runner=workflow_runner(),
+        data_converter=DATA_CONVERTER,
+    )
+    await replayer.replay_workflow(await handle.fetch_history())
 
 
 async def test_a_run_that_did_not_do_its_work_is_not_repeated_at_once(

@@ -302,6 +302,10 @@ class MailSyncActivities:
             )
             failed, detail = SyncOutcome.FAILED, type(error).__name__
         else:
+            if report.relisted:
+                # Worth knowing, and no failure: the provider no longer took the page
+                # token of a listing, and the listing was started again.
+                log.warning("mailbox_listing_restarted", mailbox_id=mailbox_id)
             return MailboxSynced(
                 outcome=SyncOutcome.MORE if report.more else SyncOutcome.OK,
                 fetched=report.fetched,

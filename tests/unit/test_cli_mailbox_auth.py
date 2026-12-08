@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 import httpx
 import pytest
 
-from apps.cli.__main__ import main
+from apps.cli.__main__ import _inside_wsl, main  # pyright: ignore[reportPrivateUsage]
 from integrations.google.oauth import loopback_redirect
 
 TOKEN = "personal-" + "p" * 32
@@ -68,12 +68,22 @@ class Browser:
         self.thread.start()
 
 
-def run(gateway: Gateway, browser: Browser, *extra: str) -> tuple[int, list[str], list[str]]:
+def run(
+    gateway: Gateway, browser: Browser, *extra: str, inside_wsl: bool = False
+) -> tuple[int, list[str], list[str]]:
     out: list[str] = []
     err: list[str] = []
     client = httpx.Client(transport=httpx.MockTransport(gateway), base_url="http://gateway.test")
     argv = ["--space", "personal", "mailbox", "auth", "personal_gmail", "--wait", "5", *extra]
-    code = main(argv, client=client, out=out.append, err=err.append, open_browser=browser)
+    code = main(
+        argv,
+        client=client,
+        out=out.append,
+        err=err.append,
+        open_browser=browser,
+        # Whatever machine the tests run on.
+        inside_wsl=lambda: inside_wsl,
+    )
     if browser.thread is not None:
         browser.thread.join(timeout=5)
     return code, out, err
@@ -152,7 +162,14 @@ def test_no_answer_in_time_ends_it() -> None:
     client = httpx.Client(transport=httpx.MockTransport(gateway), base_url="http://gateway.test")
     argv = ["--space", "personal", "mailbox", "auth", "personal_gmail", "--wait", "0.3"]
     started = time.monotonic()
-    code = main(argv, client=client, out=out.append, err=err.append, open_browser=lambda _: True)
+    code = main(
+        argv,
+        client=client,
+        out=out.append,
+        err=err.append,
+        open_browser=lambda _: True,
+        inside_wsl=lambda: False,
+    )
     assert (code, err) == (1, ["no answer from the browser in 0 seconds"])
     assert time.monotonic() - started < 5
     assert [path for path, _, _ in gateway.requests] == ["/oauth/google/start"]
@@ -186,3 +203,58 @@ def test_the_space_and_its_token_are_needed_before_anything_is_opened(
     assert code == 2
     assert err == ["set AF_GATEWAY_TOKEN_PERSONAL to the gateway token of the personal space"]
     assert (gateway.requests, browser.opened) == ([], [])
+
+
+# Linux inside Windows
+
+
+class PastedByHand:
+    """The owner on WSL: nothing opens by itself, so the address is pasted into the browser
+    of Windows, and Google's answer comes back to the listener all the same."""
+
+    def __init__(self, gateway: Gateway, answer: dict[str, str]) -> None:
+        self.gateway, self.answer = gateway, answer
+        self.thread = threading.Thread(target=self._paste)
+        self.thread.start()
+
+    def _paste(self) -> None:
+        # Once the authorisation has been started, the listener's address is known.
+        deadline = time.monotonic() + 5
+        while not self.gateway.requests and time.monotonic() < deadline:
+            time.sleep(0.01)
+        httpx.get(f"{self.gateway.redirect_uri}/?{urlencode(self.answer)}", timeout=5)
+
+
+def test_inside_windows_no_browser_is_tried_and_the_owner_is_told_what_to_do() -> None:
+    """The first real authorisation was done from WSL. Trying to open a browser there only
+    printed a failure of a helper program, with the whole address in it a second time."""
+    gateway = Gateway()
+    browser = Browser(gateway, None)
+    owner = PastedByHand(gateway, {"state": STATE, "code": CODE})
+    code, out, err = run(gateway, browser, inside_wsl=True)
+    owner.thread.join(timeout=5)
+    assert (code, err) == (0, [])
+    assert browser.opened == []
+    assert out == [
+        "Open this address in a browser on this machine to authorise personal_gmail:",
+        CONSENT_URL,
+        "This terminal runs inside Windows and cannot open a browser itself.",
+        "Paste the address into your browser in Windows. The answer comes back here.",
+        "personal_gmail is authorised",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("release", "environ", "inside"),
+    [
+        ("5.15.167.4-microsoft-standard-WSL2", {}, True),
+        ("4.4.0-19041-Microsoft", {}, True),
+        ("6.8.0-45-generic", {"WSL_DISTRO_NAME": "Ubuntu"}, True),
+        ("6.8.0-45-generic", {}, False),
+        ("24.1.0", {"HOME": "/Users/alex"}, False),
+    ],
+)
+def test_linux_inside_windows_is_told_from_its_kernel_or_its_environment(
+    release: str, environ: dict[str, str], inside: bool
+) -> None:
+    assert _inside_wsl(release, environ) is inside

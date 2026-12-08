@@ -40,7 +40,7 @@ from integrations.crypto.envelope import KeyRing, new_key_entry
 from integrations.google.oauth import TOKEN_ENDPOINT, GoogleOAuth
 from integrations.mail.gmail import LIST_PAGE_SIZE
 from tests.db.workflows.conftest import Bench, MailAuth
-from tests.fixtures.gmail_fake import ADDRESS, not_enabled, rate_limited
+from tests.fixtures.gmail_fake import ADDRESS, not_enabled, rate_limited, stale_page
 from tests.fixtures.google_fake import CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN
 
 OTHER_REFRESH_TOKEN = "1//synthetic-refresh-token-0002"
@@ -544,6 +544,63 @@ async def test_being_told_to_slow_down_ends_the_run_and_keeps_what_it_stored(
     cleared = await state(bench, box)
     assert cleared is not None
     assert (cleared["last_outcome"], cleared["last_detail"]) == ("ok", None)
+
+
+async def test_a_page_token_that_went_stale_while_the_machine_slept_does_not_stop_the_copy(
+    bench: Bench, mail_auth: MailAuth, box: str
+) -> None:
+    """A first sync is half way when the machine is suspended. When it wakes, Gmail may no
+    longer take the page token that was stored. The listing starts again, nothing copied is
+    fetched a second time, and nothing is marked as gone."""
+    await mail_auth.authorise(box)
+    total = 2 * LIST_PAGE_SIZE + 20
+    for n in range(total):
+        mail_auth.gmail.deliver(f"m{n}", days_old=1 + n / 1000)
+    assert (await sync(mail_auth, box)).outcome is SyncOutcome.MORE
+    before = await state(bench, box)
+    assert before is not None
+    assert before["page"] is not None
+    mail_auth.gmail.fail("messages.list", stale_page())
+    with capture_logs() as logs:
+        done = await sync(mail_auth, box)
+    assert (done.outcome, done.fetched) == (SyncOutcome.OK, 20)
+    assert len(await present(bench, box)) == total
+    assert mail_auth.gmail.count("messages.get") == total
+    gone = await bench.conn.fetchval(
+        "SELECT count(*) FROM mail_messages WHERE mailbox_id = $1 AND gone_at IS NOT NULL", box
+    )
+    assert gone == 0
+    after = await state(bench, box)
+    assert after is not None
+    assert (after["phase"], after["full_started_at"]) == ("incremental", None)
+    assert [entry["event"] for entry in logs] == ["mailbox_listing_restarted", "mailbox_synced"]
+
+
+async def test_page_tokens_that_keep_being_refused_are_shown_as_a_failure(
+    bench: Bench, mail_auth: MailAuth, box: str
+) -> None:
+    await mail_auth.authorise(box)
+    for n in range(2 * LIST_PAGE_SIZE + 20):
+        mail_auth.gmail.deliver(f"m{n}", days_old=1 + n / 1000)
+    await sync(mail_auth, box)
+    # The stored token is refused, and so is the first one handed out after starting again.
+    mail_auth.gmail.fail("messages.list", stale_page())
+    mail_auth.gmail.fail_call(
+        "messages.list", mail_auth.gmail.count("messages.list") + 3, stale_page()
+    )
+    failed = await sync(mail_auth, box)
+    assert (failed.outcome, failed.detail) == (
+        SyncOutcome.UNAVAILABLE,
+        "page tokens keep being refused",
+    )
+    told = await status_of(mail_auth, box)
+    assert (told.last_outcome, told.last_detail) == (
+        "unavailable",
+        "page tokens keep being refused",
+    )
+    # What was copied stays, and the next run gets through.
+    assert len(await present(bench, box)) == 2 * LIST_PAGE_SIZE
+    assert (await sync(mail_auth, box)).outcome is SyncOutcome.OK
 
 
 async def test_a_gmail_api_that_is_not_enabled_is_named_for_the_owner(

@@ -5,7 +5,12 @@ import httpx
 import structlog
 from temporalio.client import Client
 
-from apps.shared.checks import database_check, temporal_check
+from apps.shared.checks import (
+    configuration_check,
+    configuration_problem,
+    database_check,
+    temporal_check,
+)
 from apps.shared.logging import configure_logging
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
@@ -25,8 +30,19 @@ from apps.worker.worker import DATA_CONVERTER, build_worker
 log = structlog.get_logger(__name__)
 
 
+CONFIGURATION_HINT = (
+    "the worker reads spaces/<space>/ of the folder that AF_CONFIG_DIR_HOST names;"
+    " a folder without a profile usually means that path is wrong"
+)
+
+
 async def run(settings: WorkerSettings) -> None:
     space = settings.space
+    problem = configuration_problem(settings.config_dir, space)
+    if problem is not None:
+        # The worker still starts, and reports itself as not ready until this is put
+        # right: `docker compose ps` shows it as unhealthy, and `make up` fails.
+        log.error("configuration_unusable", problem=problem, hint=CONFIGURATION_HINT)
     catalog = build_catalog(space, settings.config_dir)
     worker_catalog.install(catalog)
     engine = build_engine(settings)
@@ -52,6 +68,7 @@ async def run(settings: WorkerSettings) -> None:
             "database": database_check(settings.database_url.get_secret_value(), space.db_role),
             "temporal": temporal_check(client),
             "worker": worker_running,
+            "configuration": configuration_check(settings.config_dir, space),
         },
         settings.check_timeout_s,
     )

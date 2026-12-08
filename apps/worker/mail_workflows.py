@@ -27,6 +27,8 @@ from apps.worker.mail_messages import (
 # little more than its own limit, for the case that it does not come back at all.
 SYNC_TIMEOUT = timedelta(minutes=4)
 STATUS_TIMEOUT = timedelta(seconds=15)
+# The marker of the change that bounded a start's runs by time (Temporal's patching).
+BOUNDED_BY_TIME = "sync-runs-bounded-by-time"
 
 
 @workflow.defn(name=SYNC_WORKFLOW)
@@ -36,8 +38,15 @@ class MailSyncWorkflow:
         fetched = stored = gone = 0
         resynced = False
         outcome, detail = SyncOutcome.MORE, None
+        started = workflow.time()
+        # A sync that was started before runs were bounded by time goes on as it began.
+        bounded = workflow.patched(BOUNDED_BY_TIME)
         for run in range(request.max_runs):
             if run:
+                elapsed = workflow.time() - started
+                if bounded and elapsed + request.pause_s >= request.runs_within_s:
+                    # The next start of the schedule is near. It continues from here.
+                    break
                 await asyncio.sleep(request.pause_s)
             synced = await workflow.execute_activity(
                 SYNC_MAILBOX,
