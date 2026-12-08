@@ -283,7 +283,7 @@ A personal Gmail mailbox was authorised and synced on the owner's own machine.
   messages were listed, read and stored, 100 per run, with no failed run. So the fake Gmail
   of the tests agrees with the real one for `getProfile`, `messages.list` and
   `messages.get`.
-- **No request was refused for rate.** A run of 100 messages took between 26 and 58 seconds.
+- **No request was refused for rate.** A run of 100 messages took about half a minute.
 - **Six runs took 5 minutes and 6 seconds**, so the first start ran into the second, which
   the schedule left out. The pace was half of what this page said. A start is now bounded
   by time as well as by a number of runs (see Schedules).
