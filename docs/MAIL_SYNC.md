@@ -194,7 +194,7 @@ is `imapclient` (ADR 0006). **No real iCloud mailbox has been connected yet**: s
 - **Each run is one connection**: log in, do the run, log out. During a first copy that is
   a login every 30 seconds for a few minutes, afterwards one every 5 minutes.
 - **A header is whatever its sender wrote.** Encoded words are decoded, a header the parser
-  fails on is kept as it was sent, and everything is cut to the lengths of the table.
+  fails on is kept as it was sent, and everything is cut to the lengths a row allows.
 - Everything that goes wrong in an exchange with the server ends the run as `unavailable`
   with a fixed word of this code, such as `no answer`. What the library's error says is
   dropped, because it can quote the server's answer, and that can quote a message.
