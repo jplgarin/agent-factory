@@ -1,10 +1,13 @@
-"""A Gmail mailbox behind the four API methods the sync uses, for tests. No test calls the
-real API. The JSON has the shape of Google's reference: `users.getProfile`,
-`users.messages.list` and `get`, and `users.history.list`."""
+"""A Gmail mailbox behind the API methods the sync and the mail tools use, for tests. No
+test calls the real API. The JSON has the shape of Google's reference: `users.getProfile`,
+`users.messages.list` and `get` (in `metadata` and in `full` format), `users.history.list`
+and `users.labels.list`."""
 
+import base64
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage, Message
 from typing import Any
 
 import httpx
@@ -27,9 +30,46 @@ def _error(status: int, reason: str, message: str) -> httpx.Response:
     return httpx.Response(status, json=body)
 
 
+def payload_of(part: Message, part_id: str = "") -> dict[str, Any]:
+    """A message, or a part of one, as a `MessagePart` of Google's reference: a part made
+    of parts lists them, a part with text carries it as base64url, and a file carries an
+    attachment ID in place of its content."""
+    payload: dict[str, Any] = {
+        "partId": part_id,
+        "mimeType": part.get_content_type(),
+        "filename": part.get_filename() or "",
+        "headers": [{"name": name, "value": str(value)} for name, value in part.items()],
+    }
+    if part.is_multipart():
+        payload["body"] = {"size": 0}
+        payload["parts"] = [
+            payload_of(child, f"{part_id}.{number}" if part_id else str(number))
+            for number, child in enumerate(part.get_payload())
+            if isinstance(child, Message)
+        ]
+        return payload
+    content = part.get_payload(decode=True)
+    content = content if isinstance(content, bytes) else b""
+    if part.get_filename():
+        payload["body"] = {"attachmentId": f"ANGjdJ-synthetic-{part_id}", "size": len(content)}
+    else:
+        payload["body"] = {
+            "size": len(content),
+            "data": base64.urlsafe_b64encode(content).decode().rstrip("="),
+        }
+    return payload
+
+
+SYSTEM_LABELS = ("INBOX", "SENT", "UNREAD", "STARRED", "DRAFT", "SPAM", "TRASH")
+
+
 @dataclass
 class FakeGmail:
     valid_tokens: set[str] = field(default_factory=lambda: {TOKEN})
+    # The labels the owner made, by ID.
+    labels: dict[str, str] = field(default_factory=dict[str, str])
+    # What a message says, for the ones that were delivered with a body.
+    bodies: dict[str, Message] = field(default_factory=dict[str, Message])
     messages: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     history: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     history_id: int = 5000
@@ -70,7 +110,16 @@ class FakeGmail:
         subject: str = "Lunch on Friday?",
         snippet: str = "Are you free on Friday? I&#39;d like to try the new place.",
         extra_headers: tuple[tuple[str, str], ...] = (),
+        body: Message | str | None = None,
     ) -> None:
+        """`body` is what the message says: a text, or a whole message built with the
+        standard library, whose parts become the parts Gmail reports."""
+        if isinstance(body, str):
+            written = EmailMessage()
+            written.set_content(body)
+            body = written
+        if body is not None:
+            self.bodies[message_id] = body
         headers = [("From", sender), ("To", to), ("Subject", subject)]
         headers += [("Message-ID", f"<{message_id}@mail.example>"), ("Date", "ignored")]
         if cc is not None:
@@ -145,6 +194,8 @@ class FakeGmail:
             if path == "/profile"
             else "history.list"
             if path == "/history"
+            else "labels.list"
+            if path == "/labels"
             else "messages.list"
             if path == "/messages"
             else "messages.get"
@@ -170,6 +221,8 @@ class FakeGmail:
                     "historyId": str(self.history_id),
                 },
             )
+        if method == "labels.list":
+            return self._labels()
         if method == "messages.list":
             return self._list(params)
         if method == "history.list":
@@ -206,6 +259,8 @@ class FakeGmail:
         message = self.messages.get(message_id)
         if message is None:
             return _error(404, "notFound", "Requested entity was not found.")
+        if params["format"] == ["full"]:
+            return self._full(message)
         assert params["format"] == ["metadata"], params
         wanted = {name.lower() for name in params.get("metadataHeaders", [])}
         resource = dict(message)
@@ -214,6 +269,32 @@ class FakeGmail:
             "headers": [h for h in message["payload"]["headers"] if h["name"].lower() in wanted],
         }
         return httpx.Response(200, json=resource)
+
+    def _full(self, message: dict[str, Any]) -> httpx.Response:
+        """The message with its parts. Its own headers come first, as Gmail gives them,
+        and then the ones of its content."""
+        body = self.bodies.get(message["id"])
+        resource = dict(message)
+        if body is not None:
+            payload = payload_of(body)
+            payload["headers"] = [*message["payload"]["headers"], *payload["headers"]]
+            resource["payload"] = payload
+        return httpx.Response(200, json=resource)
+
+    def _labels(self) -> httpx.Response:
+        # The reference: each label has an id, a name, two visibilities and a type.
+        system = [{"id": name, "name": name, "type": "system"} for name in SYSTEM_LABELS]
+        user = [
+            {
+                "id": label_id,
+                "name": name,
+                "type": "user",
+                "messageListVisibility": "show",
+                "labelListVisibility": "labelShow",
+            }
+            for label_id, name in self.labels.items()
+        ]
+        return httpx.Response(200, json={"labels": [*system, *user]})
 
     def _history(self, params: dict[str, list[str]]) -> httpx.Response:
         start_id = int(params["startHistoryId"][0])

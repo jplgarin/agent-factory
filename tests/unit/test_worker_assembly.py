@@ -1,5 +1,6 @@
 """What a worker process is built from (apps/worker/assembly.py)."""
 
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import httpx
@@ -21,8 +22,11 @@ from apps.worker.assembly import (
     build_imap,
     build_keys,
     build_llm,
+    build_mail_parts,
     build_mail_sync,
     build_mailbox_auth,
+    build_tool_servers,
+    open_tools,
 )
 from apps.worker.mail_messages import (
     PAUSE_BETWEEN_RUNS_S,
@@ -38,9 +42,11 @@ from apps.worker.schedules import SYNC_EVERY, SYNC_WORKFLOW_TIMEOUT
 from core.domain.approval import Approval
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
+from core.domain.tool import ToolRisk
 from core.llm.models import LLMRequest, Message
 from core.llm.provider import LLMError
 from core.memory.embedding import FakeEmbeddingProvider
+from core.runtime.state import CallTool
 from integrations.crypto.envelope import SecretError, new_key_entry
 from integrations.embeddings.models import DEFAULT_MODEL
 from integrations.llm.anthropic.provider import AnthropicProvider
@@ -102,6 +108,71 @@ def test_the_embedding_model_is_loaded_on_first_use_and_once() -> None:
     assert len(embeddings.embed_query("hello")) == DEFAULT_MODEL.dim
     assert len(embeddings.embed_documents(["a", "b"])) == 2
     assert loads == [1]
+
+
+@pytest.mark.parametrize("space", list(Space))
+async def test_a_workers_tools_are_the_mail_tools_served_inside_it(space: Space) -> None:
+    settings = _settings(space)
+    engine = build_engine(settings)
+    async with httpx.AsyncClient() as http, AsyncExitStack() as servers:
+        try:
+            parts = build_mail_parts(settings, engine, http)
+            # The server is checked against the definitions here, as at a worker's start.
+            tools = await open_tools(servers, space, build_tool_servers(settings, engine, parts))
+            catalog = build_catalog(space, EXAMPLE, tools=tools.definitions())
+            assert tools.space is space
+            assert catalog.tools.names() == ("mail.get_message", "mail.list_labels", "mail.search")
+            # No tool that changes a mailbox is registered, so none can be called.
+            assert all(tool.risk is ToolRisk.READ for tool in tools.definitions())
+            assert catalog.tools.get("mail.send_draft") is None
+            activities = build_activities(settings, catalog, engine, tools)
+            assert isinstance(activities, RunActivities)
+            # A tool answers through the server, without a database or a provider here:
+            # the other space's mailbox is refused from the configuration alone.
+            other = "synaption_workspace" if space is Space.PERSONAL else "personal_gmail"
+            command = CallTool(
+                space=space,
+                run_id=RUN_ID,
+                step_no=1,
+                call_id="c1",
+                tool="mail.search",
+                arguments={"mailbox_id": other},
+                idempotency_key=f"{RUN_ID}:1:mail.search",
+                timeout_s=5,
+            )
+            output = await tools.execute(command)
+            assert (output.is_error, output.text) == (
+                True,
+                "this space has no mailbox with this ID",
+            )
+        finally:
+            await engine.dispose()
+
+
+async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailboxes() -> None:
+    settings = _settings(
+        kek=SecretStr(new_key_entry()),
+        google_client_id="id",
+        google_client_secret=SecretStr("s" * 20),
+        icloud_app_password=SecretStr("abcd-efgh-ijkl-mnop"),
+    )
+    engine = build_engine(settings)
+    async with httpx.AsyncClient() as http:
+        try:
+            parts = build_mail_parts(settings, engine, http)
+            assert parts.access is not None
+            assert parts.imap is not None
+            assert [box.id for box in parts.mailboxes()] == ["personal_gmail", "personal_icloud"]
+            # One cache of access tokens and one holder of the password, for both.
+            sync = build_mail_sync(settings, engine, http, parts)
+            reach = sync._reach  # pyright: ignore[reportPrivateUsage]
+            assert reach._access is parts.access  # pyright: ignore[reportPrivateUsage]
+            assert reach._imap is parts.imap  # pyright: ignore[reportPrivateUsage]
+            # A worker that was given nothing still has its parts, and reaches no mailbox.
+            bare = build_mail_parts(_settings(), engine, http)
+            assert (bare.access, bare.imap) == (None, None)
+        finally:
+            await engine.dispose()
 
 
 async def test_the_activities_of_a_worker_are_built_from_its_settings() -> None:

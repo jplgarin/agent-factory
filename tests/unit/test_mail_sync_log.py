@@ -10,7 +10,7 @@ from apps.worker.mail_sync import (
     MAX_DETAIL_CHARS,
     MAX_TRACE_FRAMES,
     _detail,  # pyright: ignore[reportPrivateUsage]
-    _raised_at,  # pyright: ignore[reportPrivateUsage]
+    raised_at,
 )
 from core.mail.provider import MailUnavailableError
 
@@ -41,7 +41,7 @@ def _deep(depth: int) -> None:
 
 
 def test_an_error_is_placed_by_file_line_and_function_only() -> None:
-    places = _raised_at(_caught(lambda: _deep(0)))
+    places = raised_at(_caught(lambda: _deep(0)))
     assert [place.split(":")[0] for place in places] == ["tests/unit/test_mail_sync_log.py"] * 3
     assert places[-1].endswith(" _deep")
     assert PRIVATE not in "".join(places)
@@ -59,7 +59,7 @@ def test_an_error_is_placed_by_file_line_and_function_only() -> None:
 def test_the_line_that_raised_is_named_even_when_it_is_not_this_projects(
     raiser: object, last: str
 ) -> None:
-    places = _raised_at(_caught(raiser))
+    places = raised_at(_caught(raiser))
     assert places[0].startswith("tests/unit/test_mail_sync_log.py:")
     assert places[-1].startswith(last)
     assert all(not place.startswith("/") and "site-packages" not in place for place in places)
@@ -67,13 +67,13 @@ def test_the_line_that_raised_is_named_even_when_it_is_not_this_projects(
 
 
 def test_a_long_way_down_is_cut_to_its_last_lines() -> None:
-    places = _raised_at(_caught(lambda: _deep(40)))
+    places = raised_at(_caught(lambda: _deep(40)))
     assert len(places) == MAX_TRACE_FRAMES
     assert all(place.endswith(" _deep") for place in places)
 
 
 def test_an_error_that_was_never_raised_has_no_place() -> None:
-    assert _raised_at(ValueError(PRIVATE)) == []
+    assert raised_at(ValueError(PRIVATE)) == []
 
 
 # The word that is stored and shown for a run that went wrong

@@ -25,8 +25,12 @@ from db.mail import (
     MESSAGES_TABLE,
     SYNC_STATE_TABLE,
     MailStore,
+    MessageFilter,
     clear_refusal,
+    find_messages,
+    get_message,
     is_refused,
+    labels_in_use,
     mark_refused,
     message_counts,
     sync_summaries,
@@ -451,6 +455,165 @@ async def test_what_the_copy_holds_is_what_is_kept_and_not_gone(
     await MailStore(engine, OWN, _box()).put(message("elsewhere"), now=NOW)
     assert sorted(await store.present_ids()) == ["also_kept", "kept"]
     assert await MailStore(engine, OWN, _box()).present_ids() == []
+
+
+# Finding messages in the copy, for the mail tools
+
+
+def _letter(name: str, **changes: object) -> MessageMeta:
+    return message(name).model_copy(update=changes)
+
+
+async def _found(engine: AsyncEngine, box: str, limit: int = 10, **wanted: object) -> list[str]:
+    async with engine.connect() as conn:
+        found = await find_messages(conn, OWN, box, MessageFilter(**wanted), limit=limit)  # pyright: ignore[reportArgumentType]
+    return [m.provider_id for m in found]
+
+
+@pytest.fixture
+async def letters(engine: AsyncEngine, store: MailStore, box: str) -> str:
+    """A small mailbox to look through. Returns its ID."""
+    mail = [
+        _letter(
+            "invoice",
+            subject="Invoice 100% due",
+            sender="Billing <billing@shop.example>",
+            snippet="Please pay by Friday.",
+            received_at=NOW - timedelta(days=1),
+            labels=("INBOX", "Label_7"),
+        ),
+        _letter(
+            "lunch",
+            subject="Lunch on FRIDAY?",
+            snippet="Are you free",
+            received_at=NOW - timedelta(days=2),
+            unread=False,
+        ),
+        _letter(
+            "reply",
+            subject="Re: Lunch",
+            sender="Alex Example <alex.example@example.com>",
+            recipients=("Sam Sender <sam@example.com>", "kim_lee@example.org"),
+            snippet="",
+            received_at=NOW - timedelta(days=3),
+            in_inbox=False,
+            in_sent=True,
+            unread=False,
+            labels=("SENT",),
+        ),
+        _letter("left", subject="Invoice that was deleted", received_at=NOW - timedelta(days=4)),
+    ]
+    for one in mail:
+        await store.put(one, now=NOW)
+    await store.mark_gone(["left"], now=NOW)
+    # Another mailbox of the space holds an invoice too.
+    await MailStore(engine, OWN, _box()).put(_letter("elsewhere", subject="Invoice"), now=NOW)
+    return box
+
+
+async def test_the_newest_come_first_and_a_message_that_is_gone_is_not_found(
+    engine: AsyncEngine, letters: str
+) -> None:
+    assert await _found(engine, letters) == ["invoice", "lunch", "reply"]
+    assert await _found(engine, letters, limit=2) == ["invoice", "lunch"]
+    assert await _found(engine, _box()) == []
+
+
+async def test_every_word_must_be_found_somewhere_and_case_does_not_count(
+    engine: AsyncEngine, letters: str
+) -> None:
+    assert await _found(engine, letters, words=("friday",)) == ["invoice", "lunch"]
+    # One word in the subject, the other in the preview.
+    assert await _found(engine, letters, words=("INVOICE", "pay")) == ["invoice"]
+    assert await _found(engine, letters, words=("invoice", "lunch")) == []
+    # In the sender, and among the recipients.
+    assert await _found(engine, letters, words=("billing",)) == ["invoice"]
+    assert await _found(engine, letters, words=("kim_lee",)) == ["reply"]
+    # Another mailbox's message and a deleted one are not found by their words either.
+    assert await _found(engine, letters, words=("deleted",)) == []
+
+
+async def test_a_word_is_text_to_look_for_and_not_a_pattern(
+    engine: AsyncEngine, letters: str
+) -> None:
+    assert await _found(engine, letters, words=("100%",)) == ["invoice"]
+    assert await _found(engine, letters, words=("%",)) == ["invoice"]
+    # An underscore stands for itself, not for any character.
+    assert await _found(engine, letters, words=("kim_lee",)) == ["reply"]
+    assert await _found(engine, letters, words=("kim.lee",)) == []
+    assert await _found(engine, letters, words=("l_nch",)) == []
+    assert await _found(engine, letters, sender="%") == []
+    assert await _found(engine, letters, words=("' OR 1=1 --",)) == []
+
+
+async def test_messages_are_found_by_what_is_known_about_them(
+    engine: AsyncEngine, letters: str
+) -> None:
+    assert await _found(engine, letters, sender="shop.example") == ["invoice"]
+    assert await _found(engine, letters, unread=True) == ["invoice"]
+    assert await _found(engine, letters, unread=False) == ["lunch", "reply"]
+    assert await _found(engine, letters, in_inbox=True) == ["invoice", "lunch"]
+    assert await _found(engine, letters, in_sent=True) == ["reply"]
+    assert await _found(engine, letters, label="Label_7") == ["invoice"]
+    assert await _found(engine, letters, label="Label") == []
+    after = NOW - timedelta(days=2, hours=1)
+    assert await _found(engine, letters, received_after=after) == ["invoice", "lunch"]
+    assert await _found(engine, letters, received_before=after) == ["reply"]
+    # The moments themselves are left out on both sides.
+    exactly = NOW - timedelta(days=2)
+    assert await _found(engine, letters, received_after=exactly) == ["invoice"]
+    assert await _found(engine, letters, received_before=exactly) == ["reply"]
+    assert await _found(engine, letters, unread=False, in_inbox=True, words=("free",)) == ["lunch"]
+
+
+async def test_two_messages_of_the_same_moment_keep_their_order(
+    engine: AsyncEngine, store: MailStore, box: str
+) -> None:
+    for name in ("b", "c", "a"):
+        await store.put(message(name), now=NOW)
+    assert await _found(engine, box) == ["a", "b", "c"]
+    assert await _found(engine, box, limit=2) == ["a", "b"]
+
+
+async def test_one_message_of_the_copy_is_read_as_it_is_stored(
+    engine: AsyncEngine, letters: str
+) -> None:
+    async with engine.connect() as conn:
+        reply = await get_message(conn, OWN, letters, "reply")
+        assert reply is not None
+        assert (reply.subject, reply.in_sent, reply.unread) == ("Re: Lunch", True, False)
+        assert reply.recipients == ("Sam Sender <sam@example.com>", "kim_lee@example.org")
+        assert reply.received_at == NOW - timedelta(days=3)
+        # Gone, never there, or in another mailbox: none.
+        assert await get_message(conn, OWN, letters, "left") is None
+        assert await get_message(conn, OWN, letters, "nothing") is None
+        assert await get_message(conn, OWN, letters, "elsewhere") is None
+        assert await get_message(conn, OWN, _box(), "reply") is None
+
+
+async def test_the_labels_in_use_are_those_of_the_messages_that_are_there(
+    engine: AsyncEngine, store: MailStore, letters: str
+) -> None:
+    await store.put(_letter("left_too", labels=("Label_9",)), now=NOW)
+    await store.mark_gone(["left_too"], now=NOW)
+    async with engine.connect() as conn:
+        assert await labels_in_use(conn, OWN, letters) == ["INBOX", "Label_7", "SENT"]
+        assert await labels_in_use(conn, OWN, _box()) == []
+
+
+async def test_the_other_spaces_worker_finds_nothing_of_this_copy(
+    database: Database, letters: str
+) -> None:
+    other = create_engine(database.space_url(OTHER))
+    try:
+        async with other.connect() as conn:
+            # Asked for its own space, and for this one: row-level security answers both.
+            for space in (OTHER, OWN):
+                assert await find_messages(conn, space, letters, MessageFilter(), limit=10) == []
+                assert await get_message(conn, space, letters, "invoice") is None
+                assert await labels_in_use(conn, space, letters) == []
+    finally:
+        await other.dispose()
 
 
 # The sync, writing through the real store

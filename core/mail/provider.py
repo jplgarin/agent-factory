@@ -1,14 +1,14 @@
 """The interface to a mailbox (SPEC 1, 2.10). Gmail and iCloud are adapters of it, and a
 Microsoft Graph adapter can be added without touching anything that uses it.
 
-This is the part a sync needs. Reading a body and changing a mailbox come with the mail
-tools.
+`MailProvider` is the part a sync needs. `MailReader` is what reading one message takes.
+Changing a mailbox comes with the tools that write.
 """
 
 from datetime import datetime
 from typing import Protocol
 
-from core.mail.models import Changes, Listing, MessageMeta
+from core.mail.models import Changes, Listing, MessageContent, MessageMeta
 
 
 class MailError(Exception):
@@ -82,4 +82,12 @@ class MailProvider(Protocol):
     async def changes(self, *, cursor: str, page: str | None) -> Changes:
         """A page of what changed since `cursor`. Raises `CursorExpiredError` if the
         provider has forgotten that far back."""
+        ...
+
+
+class MailReader(Protocol):
+    async def content(self, provider_id: str) -> MessageContent | None:
+        """What a message says, as text, and what is attached to it. None if the message
+        no longer exists. Nothing about the message is changed by reading it: it is not
+        marked as read."""
         ...

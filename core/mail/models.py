@@ -18,6 +18,12 @@ MAX_LABELS = 100
 MAX_CURSOR_CHARS = 200
 MAX_PAGE_CHARS = 2000
 MAX_STAMP_CHARS = 64
+# The text of one message, as it is handed to a tool. Longer mail is cut.
+MAX_BODY_CHARS = 100_000
+MAX_ATTACHMENTS = 50
+MAX_FILENAME_CHARS = 200
+MAX_CONTENT_TYPE_CHARS = 100
+MAX_LABEL_NAME_CHARS = 250
 
 
 class MessageMeta(BaseModel):
@@ -43,6 +49,54 @@ class MessageMeta(BaseModel):
     # What the provider's listing says about the state of the message, where it says
     # anything (`Listing.stamps`). Equal stamps mean nothing about it has changed.
     stamp: str | None = Field(default=None, max_length=MAX_STAMP_CHARS)
+
+
+class Attachment(BaseModel):
+    """A file that came with a message: what it is called and how big it is. Its content
+    is never read."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Chosen by the sender.
+    name: str = Field(max_length=MAX_FILENAME_CHARS)
+    content_type: str = Field(max_length=MAX_CONTENT_TYPE_CHARS)
+    size_bytes: int = Field(ge=0)
+
+
+class BodySource(StrEnum):
+    # The sender wrote the text as plain text.
+    PLAIN = "plain"
+    # The message has only HTML, and the text was taken out of it.
+    HTML = "html"
+    # No text was found.
+    NONE = "none"
+
+
+class MessageContent(BaseModel):
+    """What a message says, as text. It is read from the provider when it is asked for and
+    is not part of the stored copy."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    text: str = Field(max_length=MAX_BODY_CHARS)
+    source: BodySource
+    # The message has more text than `text` holds.
+    truncated: bool = False
+    # Only the beginning of the message was read from the provider. Its text may be cut
+    # short and attachments may be missing from the list.
+    partial: bool = False
+    attachments: tuple[Attachment, ...] = Field(default=(), max_length=MAX_ATTACHMENTS)
+
+
+class MailLabel(BaseModel):
+    """A label of a mailbox: the ID messages carry, and the name the owner sees."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1, max_length=200)
+    name: str = Field(max_length=MAX_LABEL_NAME_CHARS)
+    # Made by the provider, such as the inbox, and not by the owner.
+    system: bool
 
 
 class Listing(BaseModel):

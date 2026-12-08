@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, func, select, tuple_, update
+from sqlalchemy import ColumnElement, Text, and_, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -194,6 +194,130 @@ async def present_ids(conn: AsyncConnection, space: Space, mailbox_id: str) -> l
         select(MailMessageRow.provider_id).where(
             _own(space, mailbox_id), MailMessageRow.gone_at.is_(None)
         )
+    )
+    return list(rows.scalars())
+
+
+@dataclass(frozen=True)
+class MessageFilter:
+    """Which messages of the copy are wanted. Every condition that is given must hold."""
+
+    # Each word must be found in the sender, the recipients, the subject or the snippet.
+    # Upper and lower case count as the same.
+    words: tuple[str, ...] = ()
+    # Found in the sender.
+    sender: str | None = None
+    received_after: datetime | None = None
+    received_before: datetime | None = None
+    unread: bool | None = None
+    in_inbox: bool | None = None
+    in_sent: bool | None = None
+    # Carried by the message, exactly as the provider writes it.
+    label: str | None = None
+
+
+_COLUMNS = (
+    MailMessageRow.provider_id,
+    MailMessageRow.thread_id,
+    MailMessageRow.message_id,
+    MailMessageRow.sender,
+    MailMessageRow.recipients,
+    MailMessageRow.subject,
+    MailMessageRow.snippet,
+    MailMessageRow.received_at,
+    MailMessageRow.labels,
+    MailMessageRow.in_inbox,
+    MailMessageRow.in_sent,
+    MailMessageRow.unread,
+    MailMessageRow.size_bytes,
+)
+
+
+def _meta(row: Any) -> MessageMeta:
+    return MessageMeta(
+        provider_id=row.provider_id,
+        thread_id=row.thread_id,
+        message_id=row.message_id,
+        sender=row.sender,
+        recipients=tuple(row.recipients),
+        subject=row.subject,
+        snippet=row.snippet,
+        received_at=row.received_at,
+        labels=tuple(row.labels),
+        in_inbox=row.in_inbox,
+        in_sent=row.in_sent,
+        unread=row.unread,
+        size_bytes=row.size_bytes,
+    )
+
+
+async def find_messages(
+    conn: AsyncConnection, space: Space, mailbox_id: str, wanted: MessageFilter, *, limit: int
+) -> list[MessageMeta]:
+    """The newest messages of the copy that fit `wanted`, at most `limit`. Messages that
+    are gone are not among them."""
+    conditions: list[ColumnElement[bool]] = [
+        _own(space, mailbox_id),
+        MailMessageRow.gone_at.is_(None),
+    ]
+    recipients = func.array_to_string(MailMessageRow.recipients, " ", type_=Text)
+    for word in wanted.words:
+        # The word is text to look for, whatever is in it: a % or a _ stands for itself.
+        conditions.append(
+            or_(
+                MailMessageRow.sender.icontains(word, autoescape=True),
+                MailMessageRow.subject.icontains(word, autoescape=True),
+                MailMessageRow.snippet.icontains(word, autoescape=True),
+                recipients.icontains(word, autoescape=True),
+            )
+        )
+    if wanted.sender is not None:
+        conditions.append(MailMessageRow.sender.icontains(wanted.sender, autoescape=True))
+    if wanted.received_after is not None:
+        conditions.append(MailMessageRow.received_at > wanted.received_after)
+    if wanted.received_before is not None:
+        conditions.append(MailMessageRow.received_at < wanted.received_before)
+    if wanted.unread is not None:
+        conditions.append(MailMessageRow.unread.is_(wanted.unread))
+    if wanted.in_inbox is not None:
+        conditions.append(MailMessageRow.in_inbox.is_(wanted.in_inbox))
+    if wanted.in_sent is not None:
+        conditions.append(MailMessageRow.in_sent.is_(wanted.in_sent))
+    if wanted.label is not None:
+        conditions.append(MailMessageRow.labels.contains([wanted.label]))
+    rows = await conn.execute(
+        select(*_COLUMNS)
+        .where(*conditions)
+        # The ID settles the order of two messages of the same moment.
+        .order_by(MailMessageRow.received_at.desc(), MailMessageRow.provider_id)
+        .limit(limit)
+    )
+    return [_meta(row) for row in rows]
+
+
+async def get_message(
+    conn: AsyncConnection, space: Space, mailbox_id: str, provider_id: str
+) -> MessageMeta | None:
+    """A message of the copy, or None if the copy holds none by this ID or it is gone."""
+    rows = await conn.execute(
+        select(*_COLUMNS).where(
+            _own(space, mailbox_id),
+            MailMessageRow.provider_id == provider_id,
+            MailMessageRow.gone_at.is_(None),
+        )
+    )
+    row = rows.first()
+    return None if row is None else _meta(row)
+
+
+async def labels_in_use(conn: AsyncConnection, space: Space, mailbox_id: str) -> list[str]:
+    """Every label carried by a message of the copy that is not gone, in order."""
+    label = func.unnest(MailMessageRow.labels).label("label")
+    rows = await conn.execute(
+        select(label)
+        .where(_own(space, mailbox_id), MailMessageRow.gone_at.is_(None))
+        .distinct()
+        .order_by("label")
     )
     return list(rows.scalars())
 

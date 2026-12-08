@@ -3,13 +3,19 @@ Google Workspace alike.
 
 Checked against Google's Gmail API reference and guides on 2026-12-07: the sync guide, the
 `users.history.list` and `users.messages` references, the quota table and the error guide.
+For reading a message and the labels, on 2026-12-08: the `MessagePart` and
+`MessagePartBody` resources, the `full` format and `users.labels.list`.
 Nothing here logs or raises message content or a token.
 """
 
+import asyncio
+import base64
+import binascii
 import html
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from email.message import Message
 from typing import Any
 
 import httpx
@@ -17,6 +23,7 @@ import httpx
 from core.mail.models import (
     MAX_CURSOR_CHARS,
     MAX_HEADER_CHARS,
+    MAX_LABEL_NAME_CHARS,
     MAX_LABELS,
     MAX_PAGE_CHARS,
     MAX_RECIPIENTS,
@@ -24,6 +31,8 @@ from core.mail.models import (
     MAX_SUBJECT_CHARS,
     Changes,
     Listing,
+    MailLabel,
+    MessageContent,
     MessageMeta,
 )
 from core.mail.provider import (
@@ -33,6 +42,7 @@ from core.mail.provider import (
     MailUnavailableError,
     PageExpiredError,
 )
+from integrations.mail.content import MAX_DEPTH, MAX_PARTS, Leaf, compose, is_attached
 from integrations.mail.text import cut, split_addresses
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -102,6 +112,72 @@ def parse_message(resource: Mapping[str, Any]) -> MessageMeta:
         unread="UNREAD" in labels,
         size_bytes=int(resource.get("sizeEstimate") or 0),
     )
+
+
+def _number(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _inline_data(body: Mapping[str, Any]) -> bytes | None:
+    """The bytes of a part that came inside the answer. None where Gmail hands them out
+    apart, under an attachment ID: that is not followed, and the result says that text is
+    missing."""
+    encoded = body.get("data")
+    if isinstance(encoded, str):
+        try:
+            return base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        except (binascii.Error, ValueError):
+            return None
+    return None if body.get("attachmentId") else b""
+
+
+def _collect(part: Mapping[str, Any], leaves: list[Leaf], depth: int) -> None:
+    """Add the parts of a `MessagePart` that are not made of other parts."""
+    if len(leaves) >= MAX_PARTS or depth > MAX_DEPTH:
+        return
+    content_type = str(part.get("mimeType") or "").lower()
+    filename = part.get("filename")
+    filename = filename if isinstance(filename, str) and filename else None
+    # Read by the standard library, which knows how a header's parameters are written.
+    carrier = Message()
+    for header in part.get("headers") or []:
+        name, value = (
+            (header.get("name"), header.get("value")) if isinstance(header, dict) else (0, 0)
+        )
+        if (
+            isinstance(name, str)
+            and isinstance(value, str)
+            and name.lower() in ("content-type", "content-disposition")
+            and name not in carrier
+        ):
+            carrier[name] = value
+    attached = is_attached(content_type, carrier.get_content_disposition(), filename)
+    children = part.get("parts")
+    if isinstance(children, list) and children and not attached:
+        for child in children:
+            if isinstance(child, dict):
+                _collect(child, leaves, depth + 1)
+        return
+    body = part.get("body")
+    body = body if isinstance(body, dict) else {}
+    leaves.append(
+        Leaf(
+            content_type=content_type,
+            # A file's content is never asked for.
+            data=None if attached else _inline_data(body),
+            charset=carrier.get_content_charset(),
+            filename=filename,
+            size=_number(body.get("size")),
+            attached=attached,
+        )
+    )
+
+
+def parse_content(payload: Mapping[str, Any]) -> MessageContent:
+    """What a message in `full` format says, from its `payload`."""
+    leaves: list[Leaf] = []
+    _collect(payload, leaves, 0)
+    return compose(leaves)
 
 
 class GmailProvider:
@@ -195,6 +271,40 @@ class GmailProvider:
             return parse_message(self._body(response))
         except (KeyError, ValueError, TypeError):
             raise MailUnavailableError("a message that cannot be read") from None
+
+    async def content(self, provider_id: str) -> MessageContent | None:
+        """What a message says. `full` gives the text parts and leaves the files out.
+        Reading a message this way does not mark it as read."""
+        if _ID.fullmatch(provider_id) is None:
+            return None
+        response = await self._get(f"/messages/{provider_id}", {"format": "full"})
+        if response.status_code == httpx.codes.NOT_FOUND:
+            return None
+        payload = self._body(response).get("payload")
+        if not isinstance(payload, dict):
+            raise MailUnavailableError("a message that cannot be read")
+        # Turning a long HTML message into text takes a while. Not on the event loop.
+        return await asyncio.to_thread(parse_content, payload)
+
+    async def labels(self) -> tuple[MailLabel, ...]:
+        """The mailbox's labels: the IDs messages carry and the names the owner sees."""
+        response = await self._get("/labels", {})
+        if response.status_code != httpx.codes.OK:
+            raise MailUnavailableError("labels not found")
+        found: list[MailLabel] = []
+        for label in self._body(response).get("labels") or []:
+            label_id, name = (
+                (label.get("id"), label.get("name")) if isinstance(label, dict) else (0, 0)
+            )
+            if isinstance(label_id, str) and _ID.fullmatch(label_id) and isinstance(name, str):
+                found.append(
+                    MailLabel(
+                        id=label_id,
+                        name=cut(name, MAX_LABEL_NAME_CHARS),
+                        system=label.get("type") == "system",
+                    )
+                )
+        return tuple(found)
 
     async def changes(self, *, cursor: str, page: str | None) -> Changes:
         params: dict[str, Any] = {
