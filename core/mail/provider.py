@@ -129,7 +129,7 @@ class MailDrafter(Protocol):
     is until the owner sends it or throws it away."""
 
     async def find_draft(self, reply: ReplyDraft) -> str | None:
-        """The provider's ID of the draft that carries this reply's Message-ID, or None
+        """The provider's ID of the draft in the mailbox that is this reply, or None
         if the mailbox holds none."""
         ...
 

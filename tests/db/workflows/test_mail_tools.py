@@ -1198,7 +1198,8 @@ async def test_with_shadow_mode_off_the_reply_is_put_into_gmails_drafts_and_not_
     assert str(written["Subject"]) == "Re: Lunch on Friday?"
     assert (str(written["In-Reply-To"]), thread) == ("<m1@mail.example>", "threadm1")
     assert written.get_content() == REPLY + "\r\n"
-    assert str(written["Message-ID"]) == f"<af.{key_of(mail_auth, live)[:32]}@example.com>"
+    # Gmail keeps what it was handed, but for the Message-ID: a draft gets one of Gmail's.
+    assert str(written["Message-ID"]).endswith("@mail.gmail.com>")
     # One request made it. The first call for a draft has nothing to look for.
     assert [method for method, _ in gmail.writes] == ["drafts.create"]
     assert drafts_asked(gmail) == (0, 1)

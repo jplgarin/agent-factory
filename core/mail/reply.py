@@ -69,8 +69,8 @@ class ReplyDraft(BaseModel):
     to: str
     subject: str
     body: str = Field(min_length=1, max_length=MAX_DRAFT_CHARS)
-    # The draft's own Message-ID. It carries the key, so that a draft that was made can
-    # be found again in the mailbox.
+    # The draft's own Message-ID. It carries the key, so that a mailbox which keeps it
+    # can find the draft again by it. Gmail does not: it gives a draft one of its own.
     message_id: str
     # The Message-ID of the message that is answered, if it has a usable one.
     in_reply_to: str | None = None

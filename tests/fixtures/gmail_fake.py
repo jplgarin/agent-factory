@@ -2,7 +2,11 @@
 test calls the real API. The JSON has the shape of Google's reference: `users.getProfile`,
 `users.messages.list` and `get` (in `metadata` and in `full` format), `users.history.list`,
 `users.labels.list`, and for the tools that change a mailbox `users.messages.modify`,
-`users.labels.create`, `users.drafts.create` and `users.drafts.list`."""
+`users.labels.create`, `users.drafts.create`, `users.drafts.list` and `users.drafts.get`.
+
+Where Google's pages say nothing, the fake does what a real mailbox was seen to do. A
+draft gets a Message-ID of Gmail's own, whatever the request carried: seen with the
+first real draft (docs/MAIL_TOOLS.md)."""
 
 import base64
 import json
@@ -79,6 +83,8 @@ class FakeGmail:
     drafts: dict[str, tuple[EmailMessage, str | None]] = field(
         default_factory=dict[str, tuple[EmailMessage, str | None]]
     )
+    # The most drafts one listing hands over. Gmail's own limit is 500.
+    draft_page_limit: int = 500
     # Every request that changes something, as (method of the API, what it carried).
     writes: list[tuple[str, dict[str, Any]]] = field(
         default_factory=list[tuple[str, dict[str, Any]]]
@@ -216,6 +222,8 @@ class FakeGmail:
             if path == "/messages"
             else "drafts.list"
             if path == "/drafts"
+            else "drafts.get"
+            if path.startswith("/drafts/")
             else "messages.get"
         )
         self.calls.append((method, params))
@@ -245,6 +253,8 @@ class FakeGmail:
             return self._list(params)
         if method == "drafts.list":
             return self._drafts(params)
+        if method == "drafts.get":
+            return self._draft_read(path.removeprefix("/drafts/"), params)
         if method == "history.list":
             return self._history(params)
         return self._get(path.removeprefix("/messages/"), params)
@@ -291,33 +301,40 @@ class FakeGmail:
         return httpx.Response(200, json=resource)
 
     def _drafts(self, params: dict[str, list[str]]) -> httpx.Response:
-        """The drafts a search finds. Only a search by Message-ID is understood, written
-        as Gmail's help writes it: without the angle brackets."""
-        assert set(params) == {"q"}, params
-        wanted = re.fullmatch(r"rfc822msgid:([^<>\s]+)", params["q"][0])
-        assert wanted is not None, params
-        found = [
+        """The drafts of the mailbox, a page at a time. A listing says of each draft its
+        ID, and the ID and the thread of its message, and no more (Google's reference)."""
+        assert set(params) <= {"maxResults", "pageToken"}, params
+        listed = [
             {"id": draft_id, "message": {"id": f"of{draft_id}", "threadId": thread or draft_id}}
-            for draft_id, (message, thread) in self.drafts.items()
-            if message["Message-ID"] == f"<{wanted[1]}>"
+            for draft_id, (_, thread) in self.drafts.items()
         ]
+        size = min(int(params["maxResults"][0]), self.draft_page_limit)
+        start = int(params.get("pageToken", ["0"])[0])
         # The real API leaves `drafts` out when there are none.
-        body: dict[str, Any] = {"resultSizeEstimate": len(found)}
-        if found:
-            body["drafts"] = found
+        body: dict[str, Any] = {"resultSizeEstimate": len(listed)}
+        if listed[start : start + size]:
+            body["drafts"] = listed[start : start + size]
+        if start + size < len(listed):
+            body["nextPageToken"] = str(start + size)
         return httpx.Response(200, json=body)
 
-    def _draft(self, body: dict[str, Any]) -> httpx.Response:
-        """A new draft, out of a whole message in base64url (Google's guide to drafts)."""
-        assert set(body) == {"message"}, body
-        assert set(body["message"]) <= {"raw", "threadId"}, body
-        raw = base64.urlsafe_b64decode(body["message"]["raw"])
-        thread = body["message"].get("threadId")
-        if thread is not None and thread not in {m["threadId"] for m in self.messages.values()}:
+    def _draft_read(self, draft_id: str, params: dict[str, list[str]]) -> httpx.Response:
+        """One draft with its message in `full` format: every header, and the text
+        inside the answer."""
+        assert params == {"format": ["full"]}, params
+        if draft_id not in self.drafts:
             return _error(404, "notFound", "Requested entity was not found.")
+        written, _ = self.drafts[draft_id]
+        message = self._brief(f"of{draft_id}") | {"payload": payload_of(written)}
+        return httpx.Response(200, json={"id": draft_id, "message": message})
+
+    def keep_draft(self, written: EmailMessage, thread: str | None) -> str:
+        """Put a draft into the mailbox, as Gmail does for a request or as its owner
+        does by writing one. Returns the draft's ID."""
         draft_id = f"r{len(self.drafts) + 1}"
-        written = message_from_bytes(raw, policy=SMTP)
-        assert isinstance(written, EmailMessage)
+        # Gmail gives a draft a Message-ID of its own, whatever it was handed.
+        del written["Message-ID"]
+        written["Message-ID"] = f"<CAsynthetic{len(self.drafts) + 1}@mail.gmail.com>"
         self.drafts[draft_id] = (written, thread)
         # A draft is a message of the mailbox too, with the label DRAFT, and the history
         # tells of it like of any other.
@@ -330,6 +347,24 @@ class FakeGmail:
             subject=str(written["Subject"]),
         )
         self.messages[f"of{draft_id}"]["threadId"] = thread or draft_id
+        return draft_id
+
+    def discard_draft(self, draft_id: str) -> None:
+        """What the owner does by throwing a draft away."""
+        del self.drafts[draft_id]
+        self.delete(f"of{draft_id}")
+
+    def _draft(self, body: dict[str, Any]) -> httpx.Response:
+        """A new draft, out of a whole message in base64url (Google's guide to drafts)."""
+        assert set(body) == {"message"}, body
+        assert set(body["message"]) <= {"raw", "threadId"}, body
+        raw = base64.urlsafe_b64decode(body["message"]["raw"])
+        thread = body["message"].get("threadId")
+        if thread is not None and thread not in {m["threadId"] for m in self.messages.values()}:
+            return _error(404, "notFound", "Requested entity was not found.")
+        written = message_from_bytes(raw, policy=SMTP)
+        assert isinstance(written, EmailMessage)
+        draft_id = self.keep_draft(written, thread)
         return httpx.Response(200, json={"id": draft_id, "message": self._brief(f"of{draft_id}")})
 
     def _change(self, request: httpx.Request, path: str) -> httpx.Response:
