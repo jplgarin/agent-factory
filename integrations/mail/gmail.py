@@ -52,6 +52,12 @@ API = "https://gmail.googleapis.com/gmail/v1/users/me"
 # units a minute. Pages are kept small so that one page stays far below that.
 LIST_PAGE_SIZE = 50
 HISTORY_PAGE_SIZE = 25
+# Looking for a draft: the most Gmail lists at once, how many such pages are read, and
+# how many drafts of one thread are opened. A mailbox or a thread with more is not
+# looked through, and that is said.
+DRAFT_PAGE_SIZE = 500
+MAX_DRAFT_PAGES = 10
+MAX_THREAD_DRAFTS = 20
 METADATA_HEADERS = ("From", "To", "Cc", "Subject", "Message-ID")
 # Gmail's own labels for where a message is and whether it was read.
 INBOX, SENT, UNREAD = "INBOX", "SENT", "UNREAD"
@@ -377,25 +383,81 @@ class GmailProvider:
         return await self._modify(provider_id, add=ids)
 
     async def find_draft(self, reply: ReplyDraft) -> str | None:
-        """The ID of the draft that carries the reply's Message-ID, if the mailbox holds
-        one. Gmail finds a message by that header with `rfc822msgid:`, which takes the
-        ID without its angle brackets."""
-        wanted = reply.message_id.strip("<>")
-        response = await self._get("/drafts", {"q": f"rfc822msgid:{wanted}"})
-        if response.status_code != httpx.codes.OK:
-            # Not knowing whether the draft is there is not the same as its not being
-            # there: a second one would be made.
-            raise MailUnavailableError("drafts that could not be listed")
-        # Gmail leaves `drafts` out when it finds none.
-        drafts = self._body(response).get("drafts", [])
-        if not isinstance(drafts, list) or not all(isinstance(draft, dict) for draft in drafts):
-            raise MailUnavailableError("drafts that could not be read")
-        for draft in drafts:
-            found = draft.get("id")
-            if isinstance(found, str) and _ID.fullmatch(found):
-                return found
-            raise MailUnavailableError("a draft without a usable ID")
-        return None
+        """The ID of the draft in the mailbox that is this reply, if there is one: a
+        draft in the thread of the message that is answered, which names that message
+        and says the same text.
+
+        The Message-ID a reply carries does not find it. Gmail gives a draft a
+        Message-ID of its own, as the first real draft showed (docs/MAIL_TOOLS.md). So
+        the drafts are listed, and the ones of the thread are read."""
+        if reply.thread_id is None or reply.in_reply_to is None:
+            # A reply that joined no thread has nothing it can be found by.
+            return None
+        page: str | None = None
+        opened = 0
+        for _ in range(MAX_DRAFT_PAGES):
+            params: dict[str, Any] = {"maxResults": DRAFT_PAGE_SIZE}
+            if page is not None:
+                params["pageToken"] = page
+            try:
+                response = await self._get("/drafts", params)
+            except PageExpiredError:
+                raise MailUnavailableError("drafts that could not be listed") from None
+            if response.status_code != httpx.codes.OK:
+                # Not knowing whether the draft is there is not the same as its not
+                # being there: a second one would be made.
+                raise MailUnavailableError("drafts that could not be listed")
+            body = self._body(response)
+            # Gmail leaves `drafts` out when there are none.
+            drafts = body.get("drafts", [])
+            if not isinstance(drafts, list):
+                raise MailUnavailableError("drafts that could not be read")
+            for draft in drafts:
+                draft_id, thread = _listed(draft)
+                if thread != reply.thread_id:
+                    continue
+                opened += 1
+                if opened > MAX_THREAD_DRAFTS:
+                    raise MailUnavailableError("more drafts in a thread than are read")
+                if await self._is_this_reply(draft_id, reply):
+                    return draft_id
+            page = _page_token(body)
+            if page is None:
+                return None
+        raise MailUnavailableError("more drafts than are looked through")
+
+    async def _is_this_reply(self, draft_id: str, reply: ReplyDraft) -> bool:
+        """Whether a draft of the mailbox is the one this system would write for `reply`:
+        plain text and nothing else, in answer to the same message, with the same text.
+        `full` hands over a text inside the answer and a file by reference only, so a
+        draft of the owner's with files is not downloaded to be told apart."""
+        response = await self._get(f"/drafts/{draft_id}", {"format": "full"})
+        if response.status_code == httpx.codes.NOT_FOUND:
+            # Thrown away or sent since it was listed.
+            return False
+        message = self._body(response).get("message")
+        payload = message.get("payload") if isinstance(message, dict) else None
+        if response.status_code != httpx.codes.OK or not isinstance(payload, dict):
+            raise MailUnavailableError("a draft that could not be read")
+        if payload.get("mimeType") != "text/plain":
+            return False
+        answered = [
+            header.get("value")
+            for header in payload.get("headers") or []
+            if isinstance(header, dict) and str(header.get("name")).lower() == "in-reply-to"
+        ]
+        if answered[:1] != [reply.in_reply_to]:
+            return False
+        body = payload.get("body")
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, str):
+            return False
+        try:
+            text = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8")
+        except ValueError:
+            return False
+        # A mail server ends a line with two characters and a text with a line end.
+        return text.replace("\r\n", "\n").rstrip("\n") == reply.body.rstrip("\n")
 
     async def create_draft(self, reply: ReplyDraft) -> str | None:
         """Put a reply into the mailbox's drafts, in the thread of the message it answers.
@@ -464,6 +526,17 @@ class GmailProvider:
             next_page=next_page,
             cursor=history_id if next_page is None and history_id else None,
         )
+
+
+def _listed(draft: object) -> tuple[str, str | None]:
+    """The ID of a listed draft and the thread it is in. A listing says no more about
+    a draft than these."""
+    draft_id = draft.get("id") if isinstance(draft, dict) else None
+    message = draft.get("message") if isinstance(draft, dict) else None
+    thread = message.get("threadId") if isinstance(message, dict) else None
+    if not isinstance(draft_id, str) or _ID.fullmatch(draft_id) is None:
+        raise MailUnavailableError("a draft without a usable ID")
+    return draft_id, thread if isinstance(thread, str) else None
 
 
 def _page_token(body: Mapping[str, Any]) -> str | None:

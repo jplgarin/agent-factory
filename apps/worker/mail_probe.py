@@ -26,8 +26,8 @@ With `--draft` it tries the tool that writes a draft, on the same kind of messag
     docker compose exec worker-personal python -m apps.worker.mail_probe personal_gmail --draft
 
 It writes a reply with a fixed text to that message into the mailbox's drafts, asks for
-the same draft again, and then asks the mailbox whether it finds the draft by the
-Message-ID it was given. Nothing is sent, and the draft can be deleted afterwards.
+the same draft again, and then asks the mailbox whether the draft is found in it. Nothing
+is sent, and the draft can be deleted afterwards.
 """
 
 import argparse
@@ -93,8 +93,8 @@ DRAFTED = (
     " nothing was sent, and the draft can be deleted"
 )
 NOT_FOUND_AGAIN = (
-    "the mailbox may need a moment before it finds a new draft: run this again,"
-    " and report it if the answer stays no"
+    "the draft was not found among the drafts of the mailbox: look whether it is there,"
+    " and report this"
 )
 
 
@@ -248,13 +248,13 @@ async def draft(
         return [*lines, f"asked again: {second.text}"], False
     same = json.loads(second.text)["draft_id"] == said["draft_id"]
     lines.append(f"asked again: {'the same draft' if same else 'ANOTHER DRAFT'}")
-    # What a call that was cut off relies on: that the mailbox finds a draft by the
-    # Message-ID this system gave it.
+    # What a call that was cut off relies on: that the draft is found again among the
+    # drafts of the mailbox.
     looked = await found_again(CreateDraftInput(**wanted))
     if looked.is_error:
-        return [*lines, f"found again in the mailbox: {looked.text}"], False
+        return [*lines, f"could not look for it in the mailbox: {looked.text}"], False
     there = bool(json.loads(looked.text)["found"])
-    lines.append(f"found again in the mailbox by its Message-ID: {'yes' if there else 'no'}")
+    lines.append(f"found again in the mailbox: {'yes' if there else 'no'}")
     lines.append(DRAFTED if there else NOT_FOUND_AGAIN)
     return lines, same and there
 
