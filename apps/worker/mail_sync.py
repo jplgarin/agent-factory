@@ -45,6 +45,7 @@ from core.domain.space import Space
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
+    MailDrafter,
     MailError,
     MailProvider,
     MailRateLimitedError,
@@ -330,6 +331,13 @@ class MailReach:
         if self._access is None:
             raise NoAccessError(SyncOutcome.NOT_CONFIGURED)
         return GmailProvider(self._http, self._access.source(mailbox.id))
+
+    def drafting(self, mailbox: Mailbox) -> MailDrafter | None:
+        """Something to put a draft into the mailbox with, for a mail tool. None for a
+        kind of mailbox this is not built for yet: only a Gmail mailbox has it so far."""
+        if mailbox.provider is not MailProviderKind.GMAIL:
+            return None
+        return self.gmail(mailbox)
 
     def labels_are_folders(self, mailbox: Mailbox) -> bool:
         """Whether the mailbox's server has folders where Gmail has labels. There a

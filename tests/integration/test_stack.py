@@ -391,6 +391,7 @@ def test_each_worker_starts_with_its_mail_tools(space: Space) -> None:
     assert starts[-1]["tools"] == [
         "mail.apply_labels",
         "mail.archive",
+        "mail.create_draft",
         "mail.get_message",
         "mail.list_labels",
         "mail.mark_read",
@@ -427,6 +428,16 @@ def test_the_read_check_runs_inside_a_workers_container() -> None:
     )
     assert tried.returncode == 1, tried.stderr
     assert tried.stdout.splitlines()[0].startswith('no message with the subject "agent-factory')
+    # And the same when it is asked to write a draft.
+    drafted = subprocess.run(  # noqa: S603
+        ["docker", "compose", "exec", "-T", "worker-personal", *probe[:4], "--draft"],  # noqa: S607
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert drafted.returncode == 1, drafted.stderr
+    assert drafted.stdout.splitlines()[0].startswith('no message with the subject "agent-factory')
 
 
 def test_no_app_container_receives_the_superuser_password() -> None:

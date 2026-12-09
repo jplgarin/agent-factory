@@ -20,6 +20,15 @@ The tools that change a message, `mail.mark_read`, `mail.apply_labels` and `mail
 - An iCloud mailbox has folders and no labels. There a label is kept in the record of what
   the tools did, and archiving a message moves it into the folder of its label.
 
+`mail.create_draft` writes a reply to a message of the copy into the mailbox's drafts:
+
+- The model gives the text. Who the reply goes to and what it is called are taken from the
+  message that is answered (`core/mail/reply.py`). Nothing is sent.
+- In shadow mode the reply is recorded with its text, and the provider is asked nothing.
+- Otherwise what is about to be done is written down before the provider is asked, so that
+  a call which was cut off can be told from one that never began, and makes no second
+  draft.
+
 A tool that cannot do its work says why in a fixed sentence. None of these sentences holds
 anything out of a message, an address or a provider's own words. Everything a tool hands
 back that came out of a mailbox is data for the model, and is fenced as such by the runtime.
@@ -41,28 +50,35 @@ from core.mail.models import MailAction, MessageContent, MessageMeta
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
+    MailDrafter,
     MailNotPossibleError,
     MailRateLimitedError,
     MailUnavailableError,
 )
+from core.mail.reply import ReplyDraft, build_reply
 from db.mail import (
     MessageFilter,
+    draft_on_record,
     find_messages,
     get_message,
     label_given,
     labels_in_use,
+    note_draft_made,
     record_action,
+    record_draft,
 )
 from integrations.mail.server import FAILED, ToolAnswer
 from integrations.mail.tools import (
     APPLY_LABELS_TOOL,
     ARCHIVE_TOOL,
+    CREATE_DRAFT_TOOL,
     GET_MESSAGE_TOOL,
     LIST_LABELS_TOOL,
     MARK_READ_TOOL,
     SEARCH_TOOL,
     ApplyLabelsInput,
     ArchiveInput,
+    CreateDraftInput,
     GetMessageInput,
     ListLabelsInput,
     MarkReadInput,
@@ -108,6 +124,14 @@ NO_LABEL = (
     " archived into the folder of its label, so give it one with mail.apply_labels first"
 )
 NOT_POSSIBLE = "the mailbox's server has no safe way to do this"
+NO_DRAFTS_YET = (
+    "writing a draft into this kind of mailbox is not built yet;"
+    " it can only be recorded while the mailbox is in shadow mode"
+)
+NO_ADDRESS = "the message has no address a reply can go to"
+NOT_RECEIVED = (
+    "the message was sent from this mailbox; a reply is written to a message the mailbox was sent"
+)
 # What a tool that changes a message says when it changed nothing.
 SHADOW_NOTE = "shadow mode: recorded for the owner to review; nothing was changed in the mailbox"
 # What labelling says for a mailbox whose server has no labels.
@@ -383,6 +407,117 @@ class MailTools:
             wanted.mailbox_id,
             lambda: self._change(wanted.mailbox_id, wanted.message_id, MailAction.ARCHIVE),
         )
+
+    # mail.create_draft
+
+    async def create_draft(self, wanted: CreateDraftInput) -> ToolAnswer:
+        return await self._guarded(
+            CREATE_DRAFT_TOOL.name, wanted.mailbox_id, lambda: self._draft(wanted)
+        )
+
+    async def draft_found(self, wanted: CreateDraftInput) -> ToolAnswer:
+        """Whether the mailbox holds the draft `mail.create_draft` makes of this. For the
+        owner's check: no tool asks this, and it writes nothing down."""
+        return await self._guarded(
+            CREATE_DRAFT_TOOL.name, wanted.mailbox_id, lambda: self._draft_found(wanted)
+        )
+
+    async def _reply(
+        self, wanted: CreateDraftInput
+    ) -> tuple[Mailbox, MessageMeta, ReplyDraft] | str:
+        """The reply the model's text makes, with the mailbox and the message it answers,
+        or why there is none. The model gave the text. Who the reply goes to and what it
+        is called come from the message that is answered."""
+        found = self._mailbox(wanted.mailbox_id)
+        if isinstance(found, str):
+            return found
+        mailbox, _ = found
+        async with self._engine.connect() as conn:
+            message = await get_message(conn, self._space, mailbox.id, wanted.message_id)
+        if message is None:
+            return NO_SUCH_MESSAGE
+        if message.in_sent and not message.in_inbox:
+            # Mail the owner sent. A reply answers what somebody else wrote. A message
+            # that was archived since is in neither place, and is answered.
+            return NOT_RECEIVED
+        reply = build_reply(
+            space=self._space,
+            mailbox_id=mailbox.id,
+            owner=mailbox.address,
+            original=message,
+            body=wanted.body,
+        )
+        return NO_ADDRESS if reply is None else (mailbox, message, reply)
+
+    async def _draft(self, wanted: CreateDraftInput) -> ToolAnswer:
+        """Write a reply to a message of the copy into the mailbox's drafts, or in shadow
+        mode write down that it would be."""
+        made_of = await self._reply(wanted)
+        if isinstance(made_of, str):
+            return ToolAnswer(made_of, is_error=True)
+        mailbox, message, reply = made_of
+        drafter: MailDrafter | None = None
+        if not mailbox.shadow:
+            # Asked before anything is written down, so that a kind of mailbox without
+            # drafts leaves no record of one that is to be made.
+            drafter = self._reach.drafting(mailbox)
+            if drafter is None:
+                return ToolAnswer(NO_DRAFTS_YET, is_error=True)
+        async with self._engine.begin() as conn:
+            before = (
+                None
+                if mailbox.shadow
+                else await draft_on_record(conn, self._space, mailbox.id, reply.key)
+            )
+            # Outside shadow mode this is written before the mailbox is asked. A call
+            # that was cut off after the mailbox made the draft can then be told from one
+            # that never got that far.
+            await record_draft(
+                conn,
+                self._space,
+                mailbox.id,
+                reply_to=message.provider_id,
+                key=reply.key,
+                body=reply.body,
+                shadow=mailbox.shadow,
+            )
+        if drafter is not None and (before is None or before.provider_draft_id is None):
+            async with asyncio.timeout(self._provider_budget_s):
+                # Only a call that follows one which was cut off looks whether the
+                # mailbox holds the draft by now. The first one has nothing to find.
+                made = await drafter.find_draft(reply) if before is not None else None
+                if made is None:
+                    made = await drafter.create_draft(reply)
+            if made is None:
+                return ToolAnswer(MESSAGE_GONE, is_error=True)
+            async with self._engine.begin() as conn:
+                await note_draft_made(conn, self._space, mailbox.id, reply.key, made)
+        answer: dict[str, Any] = {
+            "mailbox_id": mailbox.id,
+            "id": message.provider_id,
+            "action": "create_draft",
+            # The same for the same text in answer to the same message.
+            "draft_id": reply.key,
+            "applied": not mailbox.shadow,
+        }
+        if mailbox.shadow:
+            answer["note"] = SHADOW_NOTE
+        log.info(
+            "mail_action", mailbox_id=mailbox.id, action="create_draft", applied=not mailbox.shadow
+        )
+        return ToolAnswer(_text(answer))
+
+    async def _draft_found(self, wanted: CreateDraftInput) -> ToolAnswer:
+        made_of = await self._reply(wanted)
+        if isinstance(made_of, str):
+            return ToolAnswer(made_of, is_error=True)
+        mailbox, _, reply = made_of
+        drafter = self._reach.drafting(mailbox)
+        if drafter is None:
+            return ToolAnswer(NO_DRAFTS_YET, is_error=True)
+        async with asyncio.timeout(self._provider_budget_s):
+            found = await drafter.find_draft(reply)
+        return ToolAnswer(_text({"mailbox_id": mailbox.id, "found": found is not None}))
 
     async def _change(
         self, mailbox_id: str, message_id: str, action: MailAction, labels: Sequence[str] = ()

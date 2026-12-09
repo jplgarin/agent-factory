@@ -22,12 +22,14 @@ from core.domain.tool import ToolDefinition, validation_problems
 from integrations.mail.tools import (
     APPLY_LABELS_TOOL,
     ARCHIVE_TOOL,
+    CREATE_DRAFT_TOOL,
     GET_MESSAGE_TOOL,
     LIST_LABELS_TOOL,
     MARK_READ_TOOL,
     SEARCH_TOOL,
     ApplyLabelsInput,
     ArchiveInput,
+    CreateDraftInput,
     GetMessageInput,
     ListLabelsInput,
     MarkReadInput,
@@ -119,6 +121,8 @@ class MailWork(Protocol):
 
     async def archive(self, wanted: ArchiveInput) -> ToolAnswer: ...
 
+    async def create_draft(self, wanted: CreateDraftInput) -> ToolAnswer: ...
+
 
 def mail_routes(work: MailWork) -> tuple[Route, ...]:
     return (
@@ -128,10 +132,11 @@ def mail_routes(work: MailWork) -> tuple[Route, ...]:
         Route(MARK_READ_TOOL, work.mark_read),
         Route(APPLY_LABELS_TOOL, work.apply_labels),
         Route(ARCHIVE_TOOL, work.archive),
+        Route(CREATE_DRAFT_TOOL, work.create_draft),
     )
 
 
 def mail_server(work: MailWork) -> Server[Any]:
-    """The mail server of one space: the tools that read and the tools that change a
-    message. No tool that sends or deletes is among them."""
+    """The mail server of one space: the tools that read, the tools that change a message
+    and the one that writes a draft. No tool that sends or deletes is among them."""
     return build_server(SERVER_NAME, mail_routes(work))
