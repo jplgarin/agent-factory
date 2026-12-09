@@ -215,19 +215,32 @@ Gmail cannot be told that a request is the same one made again. A call can be cu
 after Gmail made the draft and before this system knew, and the call is then made again.
 So that this does not leave two drafts:
 
-1. The reply carries a `Message-ID` of its own, made from its `draft_id`.
-2. Before Gmail is asked, a row says that this draft is to be made
+1. Before Gmail is asked, a row says that this draft is to be made
    ([what is recorded](#what-is-recorded)). After Gmail answered, the row gets the ID Gmail
    gave the draft.
-3. A call that finds the row with Gmail's ID asks Gmail nothing and answers that the draft
+2. A call that finds the row with Gmail's ID asks Gmail nothing and answers that the draft
    is there.
-4. A call that finds the row without it follows one that was cut off. It first asks Gmail
-   for a draft with that `Message-ID` (`users.drafts.list` with `rfc822msgid:`), and makes
-   one only if Gmail finds none. If Gmail cannot be asked, no draft is made.
+3. A call that finds the row without it follows one that was cut off. It first looks for
+   the draft in the mailbox, and makes one only if it is not there. If Gmail cannot be
+   asked, no draft is made.
 
-- **What is left open**: two calls for the same draft at the same moment, or a draft that
-  Gmail made and does not find yet. Either can leave the same draft twice. Neither is
-  sent, and the owner deletes one.
+How the draft is looked for: the drafts of the mailbox are listed (`users.drafts.list`),
+and the ones in the thread of the message that is answered are opened (`users.drafts.get`).
+A draft is the reply if it is plain text and nothing else, names the same message in
+`In-Reply-To`, and says the same text.
+
+- **A draft is not found by the `Message-ID` it was handed.** The first version looked for
+  it that way, and the real mailbox did not find it
+  ([what the first real draft showed](#what-the-first-real-draft-showed-2026-12-09)). The
+  reply still carries a `Message-ID` made from its `draft_id`, for a mailbox that keeps
+  it. Gmail is not asked about it.
+- **What is left open**: two calls for the same draft at the same moment can each make it.
+  A reply that joined no thread cannot be found again, and neither can a draft whose text
+  the owner has changed since. Each of these can leave the same draft twice after a call
+  that was cut off. Neither is sent, and the owner deletes one.
+- **A mailbox with more than 5,000 drafts, or a thread with more than 20,** is not looked
+  through to the end. The tool then makes no draft and answers that the provider did not
+  answer, because it cannot know.
 - **A draft the owner deleted is not made again** by a call with the same text. The record
   says the mailbox was given it, and a tool does not put back what its owner threw away.
 - **The draft is not in the copy.** The copy holds the inbox and sent mail, and a draft is
@@ -540,20 +553,21 @@ message, and sends nothing:
 ```
 mail.create_draft: applied
 asked again: the same draft
-found again in the mailbox by its Message-ID: yes
+found again in the mailbox: yes
 look at the mailbox: its drafts hold a reply to the message, once; nothing was sent, and the draft can be deleted
 ```
 
 - **The text of the draft is fixed**, like the subject it looks for. It says that the
   check wrote it and that nothing was sent.
 - **It asks for the same draft twice**, which is what a call made again does, and then
-  asks the mailbox whether it finds the draft by the `Message-ID` it was given. That last
-  line is what [a call that was cut off](#a-draft-in-a-gmail-mailbox-outside-shadow-mode)
-  relies on, and nothing but a real mailbox can show it.
-- **`no` on the last line** can mean that Gmail needs a moment before it finds a new
-  draft. Run again a minute later: the draft is not made a second time, and the question is
-  asked again. If it stays `no`, the lookup does not work as Google's pages suggest, and
-  that is worth reporting.
+  looks for the draft among the drafts of the mailbox. That last line is what
+  [a call that was cut off](#a-draft-in-a-gmail-mailbox-outside-shadow-mode) relies on,
+  and nothing but a real mailbox can show it.
+- **`no` on the last line** means the draft was not found the way the code looks for it.
+  Run again after looking at the drafts: the draft is not made a second time, and the
+  question is asked again. Report what the mailbox shows.
+- **Run on a draft that is there already**, the check makes nothing and only looks. So
+  it can be run again after an update without sending the mailbox a new message.
 - **While the mailbox is in shadow mode** the check prints `recorded only`, and the
   mailbox is asked nothing.
 - **Afterwards** the draft can be deleted by hand. Nothing else was made, and the message
@@ -663,24 +677,58 @@ mailbox he sent it a message with the subject of the check.
   say which message it was.
 - **Not said by the owner**: whether the two messages show as read. The tools answered
   `applied` for it.
-- **Not seen yet**: the line of the sync after the iCloud message was archived, which
-  should say that one message is gone from the copy. The check was run a few minutes
-  before that sync.
+- **The copy let go of the archived iCloud message at the next sync.** The first sync
+  after the check, at 21:00 UTC, said `"gone": 1`. It also fetched and stored one message.
+  The line does not say which.
+
+## What the first real draft showed (2026-12-09)
+
+The owner ran [the check that writes one draft](#trying-the-tool-that-writes-a-draft) on
+his personal Gmail mailbox, a few minutes after M5a-4d-1 was merged. No real draft had
+been written by the tools before. The check then still looked for the draft by the
+`Message-ID` it had handed to Gmail.
+
+| | What the check printed |
+| --- | --- |
+| Before the message was in the copy | `no message with the subject`. Nothing written. |
+| In shadow mode | `mail.create_draft: recorded only` |
+| With `shadow: false`, three runs in a row | `applied`, `asked again: the same draft`, `found again in the mailbox by its Message-ID: no`, each time |
+
+- **Google took `users.drafts.create` as the code sends it.** `applied` is said only once
+  Gmail has answered with the ID of a draft and that ID is written down. So migration
+  `0010` was applied too, and the worker's role may write to `mail_drafts`.
+- **One request made the draft.** The second call of the first run, and both later runs,
+  were answered from the record. Gmail was not asked to make anything again.
+- **Gmail did not find the draft by the `Message-ID` it was handed**, in three runs. Google's
+  pages do not say what Gmail does with that header. A report from another project says
+  that Gmail gives a draft a `Message-ID` of its own each time it is saved
+  ([one mailbox, 2026-09-26](https://github.com/rust-works/omni-dev/issues/1966)). Whether that is the cause here, or a search
+  that does not reach drafts, the check could not tell.
+- **So the draft is looked for another way now**: by its thread, the message it answers
+  and its text, which do not depend on that header
+  ([how](#a-draft-in-a-gmail-mailbox-outside-shadow-mode)). The fake Gmail of the tests
+  now gives a draft a `Message-ID` of its own, so the old way fails there as it did here.
+- **Shadow mode is kept for each mailbox apart.** `af mailboxes` showed the Gmail mailbox
+  as `LIVE` and the iCloud one in shadow mode.
+- **Not said by the owner yet**: whether the mailbox shows the draft, once, and inside
+  the conversation of the message it answers.
+- **Not seen yet**: the new way of looking, on the real mailbox. The same check says it.
 
 ## Not verified
 
 - **One real message of each mailbox has been changed, on purpose.** That is all. No run
   has called these tools on real mail, every mailbox is in shadow mode, and no agent
   exists yet.
-- **No real draft has been written.** `users.drafts.create` and `users.drafts.list` are
-  written from Google's reference and its guide to drafts, read on 2026-12-09, and tested
-  against the fake. [The check with `--draft`](#trying-the-tool-that-writes-a-draft) is
-  how to write the first one.
-- **That Gmail keeps the `Message-ID` a draft is given, and finds the draft by it.**
-  Gmail's help describes `rfc822msgid:` for messages, and the reference says a search of
-  drafts takes the same words. Neither says it for a draft made through the API, or how
-  soon after. The check asks exactly this. Until it has said yes, a call that was cut off
-  could leave the same draft twice.
+- **One real draft has been written, by the check.** No run has drafted on real mail.
+- **That a draft is found again in a real mailbox.** `users.drafts.list` without a search
+  and `users.drafts.get` are written from Google's reference, read on 2026-12-09, and
+  tested against the fake. It rests on Gmail keeping a draft's thread, its `In-Reply-To`
+  and its text as they were handed over, and on `full` giving the text of a draft inside
+  the answer. [The check with `--draft`](#trying-the-tool-that-writes-a-draft) says
+  whether it does. Until it has said yes, a call that was cut off could leave the same
+  draft twice.
+- **What Gmail does with the `Message-ID` a draft is handed.** Not found by it is all that
+  was seen.
 - **What Gmail answers when the thread a draft is to join is gone.** The code takes a
   `404` for it, as for a message that is gone. Any other refusal is answered as a provider
   that did not answer, and no draft is made.
@@ -718,7 +766,7 @@ mailbox he sent it a message with the subject of the check.
 | Changing one message at Gmail: each of the three changes, a label made once, Gmail's own labels never given by name, nothing deleted | `tests/unit/test_mail_changing.py` |
 | Changing one message over IMAP: marking as read, filing under a label, no message lost when a step fails, no other message touched, every command on a short list | `tests/unit/test_imap_changing.py` |
 | A reply put together by code: one recipient taken from the message, a subject on one line, a `Message-ID` written exactly or not at all, nothing a sender wrote turned into a header, the same text the same draft | `tests/unit/test_mail_reply.py` |
-| Writing a draft at Gmail and finding it again: the one request, the thread, every answer that is not a draft, nothing sent | `tests/unit/test_mail_drafting.py` |
+| Writing a draft at Gmail and finding it again by its thread, what it answers and its text: the one request that makes it, a draft of the owner's not taken for it, pages of drafts, every answer that is not a draft, nothing sent | `tests/unit/test_mail_drafting.py` |
 | The tools' definitions, what a draft takes and does not take, the MCP server inside the worker, a connection for each call | `tests/unit/test_mail_server.py` |
 | Finding messages and labels in the copy, the record of changes and the record of drafts, with the worker's real role | `tests/db/test_mail_store.py` |
 | What the tools do, with a real database: every answer and every refusal, both providers, shadow mode and outside it, a draft made once when a call is cut off, and an agent that uses them through the real workflow | `tests/db/workflows/test_mail_tools.py` |
