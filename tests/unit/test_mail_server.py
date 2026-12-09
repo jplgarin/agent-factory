@@ -78,15 +78,15 @@ class Work:
 
     async def mark_read(self, wanted: MarkReadInput) -> ToolAnswer:
         self.asked.append(wanted)
-        return ToolAnswer('{"applied":false}')
+        return ToolAnswer('{"did":"mark_read"}')
 
     async def apply_labels(self, wanted: ApplyLabelsInput) -> ToolAnswer:
         self.asked.append(wanted)
-        return ToolAnswer('{"applied":false}')
+        return ToolAnswer('{"did":"apply_labels"}')
 
     async def archive(self, wanted: ArchiveInput) -> ToolAnswer:
         self.asked.append(wanted)
-        return ToolAnswer('{"applied":false}')
+        return ToolAnswer('{"did":"archive"}')
 
 
 def serving(work: Work) -> McpToolServer:
@@ -288,13 +288,14 @@ async def test_a_change_reaches_the_work_with_its_labels() -> None:
     work = Work()
     async with serving(work) as server:
         executor = McpToolExecutor(Space.PERSONAL, (server,))
-        for tool, more in (
-            ("mail.mark_read", {}),
-            ("mail.apply_labels", {"labels": ["AF/finance", "AF/travel"]}),
-            ("mail.archive", {}),
+        for tool, more, did in (
+            ("mail.mark_read", {}, "mark_read"),
+            ("mail.apply_labels", {"labels": ["AF/finance", "AF/travel"]}, "apply_labels"),
+            ("mail.archive", {}, "archive"),
         ):
             output = await executor.execute(command(tool, message_id="m1", **more))
-            assert (output.text, output.is_error) == ('{"applied":false}', False)
+            # Each tool reaches the work that carries its name, and no other.
+            assert (output.text, output.is_error) == (f'{{"did":"{did}"}}', False)
     read, labelled, archived = work.asked
     assert isinstance(read, MarkReadInput)
     assert isinstance(labelled, ApplyLabelsInput)
