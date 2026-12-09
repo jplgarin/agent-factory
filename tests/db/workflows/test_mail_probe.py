@@ -1,6 +1,7 @@
 """The check the owner runs inside a worker's container (apps/worker/mail_probe.py): it
 reads a mailbox's newest messages through the mail tools and prints numbers, and nothing
-out of a message."""
+out of a message. With `--change` it tries the three tools that change a message on the
+one message its owner sent for that, and on no other."""
 
 from collections.abc import AsyncIterator
 from email.message import EmailMessage
@@ -12,7 +13,16 @@ from pydantic import SecretStr
 from apps.shared.settings import WorkerSettings
 from apps.worker import mail_probe, mail_tools
 from apps.worker.mail_messages import SyncMailbox, SyncOutcome
-from apps.worker.mail_probe import main, probe, run
+from apps.worker.mail_probe import (
+    CHANGED,
+    CHECK_SUBJECT,
+    IN_SHADOW_MODE,
+    NOTHING_TO_TRY,
+    change,
+    main,
+    probe,
+    run,
+)
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from integrations.mail.server import SERVER_NAME, mail_server
@@ -20,6 +30,7 @@ from integrations.mail.tools import MAIL_TOOLS
 from integrations.mcp_client.client import McpToolExecutor, McpToolServer
 from tests.db.conftest import Database
 from tests.db.workflows.conftest import MailAuth
+from tests.fixtures.gmail_fake import rate_limited
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "config.example"
 # What must not come out of the check.
@@ -133,6 +144,131 @@ async def test_the_check_of_a_mailbox_the_space_does_not_have_ends_at_once(
     assert (lines, went_well) == ([f"mail.search: {mail_tools.NO_SUCH_MAILBOX}"], False)
 
 
+# The check that changes one message
+
+
+async def _synced(mail: MailAuth, box: str) -> None:
+    synced = await mail.sync.sync(SyncMailbox(space=mail.space, mailbox_id=box))
+    assert synced.outcome is SyncOutcome.OK
+
+
+UNTOUCHED = ["INBOX", "UNREAD", "CATEGORY_PERSONAL"]
+
+
+async def test_in_shadow_mode_the_change_check_records_and_changes_nothing(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    box = mail_auth.add_mailbox()
+    await mail_auth.authorise(box)
+    mail_auth.gmail.deliver("m1", subject=CHECK_SUBJECT)
+    await _synced(mail_auth, box)
+    lines, went_well = await change(tools, mail_auth.space, box)
+    assert went_well is True
+    assert lines == [
+        "mail.apply_labels: recorded only",
+        "mail.mark_read: recorded only",
+        "mail.archive: recorded only",
+        *IN_SHADOW_MODE,
+    ]
+    assert "shadow: false" in IN_SHADOW_MODE[1]
+    assert mail_auth.gmail.writes == []
+    assert mail_auth.gmail.messages["m1"]["labelIds"] == UNTOUCHED
+
+
+async def test_the_change_check_changes_the_one_message_sent_for_it_and_no_other(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    gmail = mail_auth.gmail
+    box = mail_auth.add_mailbox(shadow=False)
+    await mail_auth.authorise(box)
+    # An older one of the same kind, the one to take, and messages that only look like it.
+    gmail.deliver("older", subject=CHECK_SUBJECT, days_old=3)
+    gmail.deliver("m1", subject="Agent-Factory Check", days_old=1)
+    gmail.deliver("reply", subject=f"Re: {CHECK_SUBJECT}", days_old=0.5)
+    gmail.deliver("about", subject=f"the {CHECK_SUBJECT} went well", days_old=0.4)
+    gmail.deliver("private", subject=SUBJECT, sender=SENDER, days_old=0.3)
+    gmail.deliver("sent", subject=CHECK_SUBJECT, labels=("SENT",), days_old=0.1)
+    await _synced(mail_auth, box)
+    lines, went_well = await change(tools, mail_auth.space, box)
+    assert went_well is True
+    assert lines == [
+        "mail.apply_labels: applied",
+        "mail.mark_read: applied",
+        "mail.archive: applied",
+        CHANGED,
+    ]
+    assert gmail.labels == {"Label_1": "AF/check"}
+    assert gmail.messages["m1"]["labelIds"] == ["CATEGORY_PERSONAL", "Label_1"]
+    for other in ("older", "reply", "about", "private"):
+        assert gmail.messages[other]["labelIds"] == UNTOUCHED, other
+    assert gmail.messages["sent"]["labelIds"] == ["SENT"]
+    assert gmail.count("messages.modify") == 3
+    printed = "\n".join(lines)
+    for private in (SUBJECT, SENDER, "sam.secret", "m1"):
+        assert private not in printed
+
+
+async def test_the_change_check_files_an_icloud_message_under_its_label(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    kept = [m for m in mail_auth.mailboxes if m.provider is not MailProviderKind.ICLOUD]
+    mail_auth.mailboxes[:] = kept
+    box = mail_auth.add_mailbox(MailProviderKind.ICLOUD, shadow=False)
+    imap = mail_auth.imap
+    other = imap.deliver(subject=SUBJECT)
+    imap.deliver(subject=CHECK_SUBJECT)
+    await _synced(mail_auth, box)
+    lines, went_well = await change(tools, mail_auth.space, box)
+    assert went_well is True
+    assert lines == [
+        "mail.apply_labels: applied",
+        "mail.mark_read: applied",
+        "mail.archive: applied, filed under AF/check",
+        CHANGED,
+    ]
+    with imap.lock:
+        assert list(imap.folders["INBOX"].messages) == [other]
+        assert imap.folders["INBOX"].messages[other].flags == set()
+        [filed] = imap.folders["AF/check"].messages.values()
+        assert filed.flags == {"\\Seen"}
+        assert {"EXPUNGE", "CLOSE"}.isdisjoint(imap.verbs())
+
+
+async def test_the_change_check_without_a_message_sent_for_it_says_what_to_do(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    box = mail_auth.add_mailbox(shadow=False)
+    await mail_auth.authorise(box)
+    mail_auth.gmail.deliver("m1", subject=f"Re: {CHECK_SUBJECT}")
+    await _synced(mail_auth, box)
+    lines, went_well = await change(tools, mail_auth.space, box)
+    assert (lines, went_well) == (list(NOTHING_TO_TRY), False)
+    assert CHECK_SUBJECT in NOTHING_TO_TRY[0]
+    assert mail_auth.gmail.writes == []
+    lines, went_well = await change(tools, mail_auth.space, "nobody")
+    assert (lines, went_well) == ([f"mail.search: {mail_tools.NO_SUCH_MAILBOX}"], False)
+
+
+async def test_the_change_check_says_which_change_could_not_be_made(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    gmail = mail_auth.gmail
+    box = mail_auth.add_mailbox(shadow=False)
+    await mail_auth.authorise(box)
+    gmail.deliver("m1", subject=CHECK_SUBJECT)
+    await _synced(mail_auth, box)
+    gmail.fail("messages.modify", rate_limited())
+    lines, went_well = await change(tools, mail_auth.space, box)
+    assert went_well is False
+    # The other two were made, and nothing is said about how the mailbox looks now.
+    assert lines == [
+        f"mail.apply_labels: {mail_tools.RATE_LIMITED}",
+        "mail.mark_read: applied",
+        "mail.archive: applied",
+    ]
+    assert gmail.messages["m1"]["labelIds"] == ["CATEGORY_PERSONAL"]
+
+
 def _settings(database: Database, space: Space = Space.PERSONAL) -> WorkerSettings:
     return WorkerSettings.model_validate(
         {
@@ -153,6 +289,9 @@ async def test_the_check_builds_its_tools_from_the_workers_own_settings(database
     assert lines[-1] == f"mail.list_labels: {mail_tools.NOT_CONNECTED}"
     lines, went_well = await run(_settings(database), "synaption_workspace", 3)
     assert (lines, went_well) == ([f"mail.search: {mail_tools.NO_SUCH_MAILBOX}"], False)
+    # Asked to try the changes, it looks for the message to try them on, and finds none.
+    lines, went_well = await run(_settings(database), "personal_gmail", 3, changing=True)
+    assert (lines, went_well) == (list(NOTHING_TO_TRY), False)
 
 
 def test_the_command_prints_the_lines_and_ends_with_how_it_went(
@@ -163,10 +302,12 @@ def test_the_command_prints_the_lines_and_ends_with_how_it_went(
     monkeypatch.setenv("AF_DATABASE_URL", settings.database_url.get_secret_value())
     monkeypatch.setenv("AF_REDIS_URL", "redis://:pw@127.0.0.1:1/0")
     monkeypatch.setenv("AF_CONFIG_DIR", str(EXAMPLE))
-    asked: list[tuple[str, int]] = []
+    asked: list[tuple[str, int, bool]] = []
 
-    async def stood_in(_: WorkerSettings, mailbox_id: str, count: int) -> tuple[list[str], bool]:
-        asked.append((mailbox_id, count))
+    async def stood_in(
+        _: WorkerSettings, mailbox_id: str, count: int, *, changing: bool
+    ) -> tuple[list[str], bool]:
+        asked.append((mailbox_id, count, changing))
         return ["one line", "another"], mailbox_id == "personal_gmail"
 
     logged: list[tuple[str, dict[str, str]]] = []
@@ -178,7 +319,13 @@ def test_the_command_prints_the_lines_and_ends_with_how_it_went(
     # Only what nobody foresaw is logged: the rest is in what is printed.
     assert logged == [("ERROR", {"service": "mail-probe", "space": "personal"})]
     assert main(["personal_icloud", "--count", "3"]) == 1
-    assert asked == [("personal_gmail", 10), ("personal_icloud", 3)]
-    assert capsys.readouterr().out == "one line\nanother\n" * 2
+    # Changing a message is asked for in so many words, and not otherwise.
+    assert main(["personal_gmail", "--change"]) == 0
+    assert asked == [
+        ("personal_gmail", 10, False),
+        ("personal_icloud", 3, False),
+        ("personal_gmail", 10, True),
+    ]
+    assert capsys.readouterr().out == "one line\nanother\n" * 3
     with pytest.raises(SystemExit):
         main(["personal_gmail", "--count", "51"])
