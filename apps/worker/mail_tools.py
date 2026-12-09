@@ -50,7 +50,6 @@ from core.mail.models import MailAction, MessageContent, MessageMeta
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
-    MailDrafter,
     MailNotPossibleError,
     MailRateLimitedError,
     MailUnavailableError,
@@ -124,10 +123,6 @@ NO_LABEL = (
     " archived into the folder of its label, so give it one with mail.apply_labels first"
 )
 NOT_POSSIBLE = "the mailbox's server has no safe way to do this"
-NO_DRAFTS_YET = (
-    "writing a draft into this kind of mailbox is not built yet;"
-    " it can only be recorded while the mailbox is in shadow mode"
-)
 NO_ADDRESS = "the message has no address a reply can go to"
 NOT_RECEIVED = (
     "the message was sent from this mailbox; a reply is written to a message the mailbox was sent"
@@ -424,14 +419,14 @@ class MailTools:
 
     async def _reply(
         self, wanted: CreateDraftInput
-    ) -> tuple[Mailbox, MessageMeta, ReplyDraft] | str:
-        """The reply the model's text makes, with the mailbox and the message it answers,
-        or why there is none. The model gave the text. Who the reply goes to and what it
-        is called come from the message that is answered."""
+    ) -> tuple[Mailbox, Sequence[Mailbox], MessageMeta, ReplyDraft] | str:
+        """The reply the model's text makes, with the mailbox, the others of its space and
+        the message it answers, or why there is none. The model gave the text. Who the
+        reply goes to and what it is called come from the message that is answered."""
         found = self._mailbox(wanted.mailbox_id)
         if isinstance(found, str):
             return found
-        mailbox, _ = found
+        mailbox, mailboxes = found
         async with self._engine.connect() as conn:
             message = await get_message(conn, self._space, mailbox.id, wanted.message_id)
         if message is None:
@@ -447,7 +442,7 @@ class MailTools:
             original=message,
             body=wanted.body,
         )
-        return NO_ADDRESS if reply is None else (mailbox, message, reply)
+        return NO_ADDRESS if reply is None else (mailbox, mailboxes, message, reply)
 
     async def _draft(self, wanted: CreateDraftInput) -> ToolAnswer:
         """Write a reply to a message of the copy into the mailbox's drafts, or in shadow
@@ -455,39 +450,39 @@ class MailTools:
         made_of = await self._reply(wanted)
         if isinstance(made_of, str):
             return ToolAnswer(made_of, is_error=True)
-        mailbox, message, reply = made_of
-        drafter: MailDrafter | None = None
+        mailbox, mailboxes, message, reply = made_of
+
+        async def write_down() -> None:
+            async with self._engine.begin() as conn:
+                await record_draft(
+                    conn,
+                    self._space,
+                    mailbox.id,
+                    reply_to=message.provider_id,
+                    key=reply.key,
+                    body=reply.body,
+                    shadow=mailbox.shadow,
+                )
+
+        before = None
         if not mailbox.shadow:
-            # Asked before anything is written down, so that a kind of mailbox without
-            # drafts leaves no record of one that is to be made.
-            drafter = self._reach.drafting(mailbox)
-            if drafter is None:
-                return ToolAnswer(NO_DRAFTS_YET, is_error=True)
-        async with self._engine.begin() as conn:
-            before = (
-                None
-                if mailbox.shadow
-                else await draft_on_record(conn, self._space, mailbox.id, reply.key)
-            )
-            # Outside shadow mode this is written before the mailbox is asked. A call
-            # that was cut off after the mailbox made the draft can then be told from one
-            # that never got that far.
-            await record_draft(
-                conn,
-                self._space,
-                mailbox.id,
-                reply_to=message.provider_id,
-                key=reply.key,
-                body=reply.body,
-                shadow=mailbox.shadow,
-            )
-        if drafter is not None and (before is None or before.provider_draft_id is None):
-            async with asyncio.timeout(self._provider_budget_s):
-                # Only a call that follows one which was cut off looks whether the
-                # mailbox holds the draft by now. The first one has nothing to find.
-                made = await drafter.find_draft(reply) if before is not None else None
-                if made is None:
-                    made = await drafter.create_draft(reply)
+            async with self._engine.connect() as conn:
+                before = await draft_on_record(conn, self._space, mailbox.id, reply.key)
+        if mailbox.shadow or (before is not None and before.provider_draft_id is not None):
+            # Only recorded, or in the mailbox already: the provider is asked nothing.
+            await write_down()
+        else:
+            async with self._reach.drafting(mailbox, mailboxes) as drafter:
+                # Written before the mailbox is asked, and after it is known that it can
+                # be reached. A call that was cut off after the mailbox made the draft
+                # can then be told from one that never got that far.
+                await write_down()
+                async with asyncio.timeout(self._provider_budget_s):
+                    # Only a call that follows one which was cut off looks whether the
+                    # mailbox holds the draft by now. The first one has nothing to find.
+                    made = await drafter.find_draft(reply) if before is not None else None
+                    if made is None:
+                        made = await drafter.create_draft(reply)
             if made is None:
                 return ToolAnswer(MESSAGE_GONE, is_error=True)
             async with self._engine.begin() as conn:
@@ -511,12 +506,10 @@ class MailTools:
         made_of = await self._reply(wanted)
         if isinstance(made_of, str):
             return ToolAnswer(made_of, is_error=True)
-        mailbox, _, reply = made_of
-        drafter = self._reach.drafting(mailbox)
-        if drafter is None:
-            return ToolAnswer(NO_DRAFTS_YET, is_error=True)
-        async with asyncio.timeout(self._provider_budget_s):
-            found = await drafter.find_draft(reply)
+        mailbox, mailboxes, _, reply = made_of
+        async with self._reach.drafting(mailbox, mailboxes) as drafter:
+            async with asyncio.timeout(self._provider_budget_s):
+                found = await drafter.find_draft(reply)
         return ToolAnswer(_text({"mailbox_id": mailbox.id, "found": found is not None}))
 
     async def _change(

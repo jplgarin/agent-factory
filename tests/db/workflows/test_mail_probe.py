@@ -6,7 +6,9 @@ that message into the drafts, and sends nothing."""
 
 import json
 from collections.abc import AsyncIterator
+from email import message_from_bytes
 from email.message import EmailMessage
+from email.policy import default
 from pathlib import Path
 
 import pytest
@@ -419,14 +421,45 @@ async def test_the_draft_check_says_why_no_draft_could_be_written(
     lines, went_well = await draft(tools, mail_auth.space, box, asked)
     assert (lines, went_well) == ([f"mail.create_draft: {mail_tools.RATE_LIMITED}"], False)
     assert gmail.drafts == {}
-    # A kind of mailbox that has no drafts built yet.
+
+
+async def test_the_draft_check_writes_one_draft_into_an_icloud_mailbox(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
     kept = [m for m in mail_auth.mailboxes if m.provider is not MailProviderKind.ICLOUD]
     mail_auth.mailboxes[:] = kept
-    icloud = mail_auth.add_mailbox(MailProviderKind.ICLOUD, shadow=False)
-    mail_auth.imap.deliver(subject=CHECK_SUBJECT)
-    await _synced(mail_auth, icloud)
-    lines, went_well = await draft(tools, mail_auth.space, icloud, asked)
-    assert (lines, went_well) == ([f"mail.create_draft: {mail_tools.NO_DRAFTS_YET}"], False)
+    box = mail_auth.add_mailbox(MailProviderKind.ICLOUD, shadow=False)
+    imap = mail_auth.imap
+    other = imap.deliver(subject=SUBJECT)
+    sent_for_it = imap.deliver(subject=CHECK_SUBJECT)
+    await _synced(mail_auth, box)
+    lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
+    assert (lines, went_well) == (MADE, True)
+    with imap.lock:
+        [written] = imap.folders["Drafts"].messages.values()
+        assert written.flags == {"\\Draft", "\\Seen"}
+        kept_as = message_from_bytes(written.raw or b"", policy=default)
+        assert isinstance(kept_as, EmailMessage)
+        assert kept_as.get_content().strip() == CHECK_DRAFT
+        # Both messages of the inbox are where they were, as they were.
+        assert {u: m.flags for u, m in imap.folders["INBOX"].messages.items()} == {
+            other: set(),
+            sent_for_it: set(),
+        }
+        assert {"EXPUNGE", "CLOSE", "UID STORE", "UID COPY"}.isdisjoint(imap.verbs())
+    # Run again: the same lines, and no second draft.
+    lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
+    assert (lines, went_well) == (MADE, True)
+    with imap.lock:
+        assert len(imap.folders["Drafts"].messages) == 1
+    # A server that marks no folder for drafts is given none.
+    with imap.lock:
+        imap.folders["Drafts"].marks = ()
+    lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
+    assert (lines, went_well) == (
+        [*MADE[:2], f"could not look for it in the mailbox: {mail_tools.NOT_POSSIBLE}"],
+        False,
+    )
 
 
 def _settings(database: Database, space: Space = Space.PERSONAL) -> WorkerSettings:

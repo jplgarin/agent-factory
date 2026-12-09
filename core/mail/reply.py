@@ -16,9 +16,11 @@ understand is simply not answered.
 
 import hashlib
 import re
+from datetime import datetime
 from email.headerregistry import HeaderRegistry, MessageIDHeader
 from email.message import EmailMessage
 from email.policy import SMTP, EmailPolicy
+from email.utils import format_datetime
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -175,13 +177,16 @@ def _policy() -> "EmailPolicy[EmailMessage]":
 _POLICY = _policy()
 
 
-def as_message(reply: ReplyDraft) -> bytes:
-    """The reply as a message a mail server takes (RFC 5322). It has no date: the
-    provider gives it one when it is sent."""
+def as_message(reply: ReplyDraft, *, date: datetime | None = None) -> bytes:
+    """The reply as a message a mail server takes (RFC 5322). Without `date` it has
+    none: Gmail gives a draft its own. A server that keeps a message exactly as it was
+    handed over, as an IMAP server does, is given the moment the draft was written."""
     message = EmailMessage(policy=_POLICY)
     message["From"] = reply.sender
     message["To"] = reply.to
     message["Subject"] = reply.subject
+    if date is not None:
+        message["Date"] = format_datetime(date)
     message["Message-ID"] = reply.message_id
     if reply.in_reply_to is not None:
         message["In-Reply-To"] = reply.in_reply_to

@@ -155,3 +155,20 @@ Where that departs from the items above, it says so here.
   owner's iCloud mailbox, on one message sent for it: Apple made the folder, confirmed the
   copy with `COPYUID`, and the message left the inbox
   ([MAIL_TOOLS.md](../MAIL_TOOLS.md#what-the-first-real-change-showed-2026-12-09)).
+
+## Amendment 2026-12-09: a draft is a message appended to the drafts' folder
+
+Decided while building M5a-4d-2. The decision above did not speak of drafts.
+
+- **`mail.create_draft` appends one message** to the folder the server marks as the one
+  for drafts (`\Drafts`, RFC 6154), with the flags `\Draft` and `\Seen`. `APPEND` is the
+  one command this adds to what the tools may send.
+- **The folder is never guessed from a name, and never made.** A server that marks none
+  gets no draft.
+- **A draft is found again by its `Message-ID`**, with a search of that folder opened
+  read-only. An IMAP server keeps a message as it was handed over, which Gmail does not
+  ([MAIL_TOOLS.md](../MAIL_TOOLS.md#what-the-first-real-draft-showed-2026-12-09)).
+- **It is in the same module** as the other things that change a mailbox,
+  `integrations/mail/imap_changes.py`, and uses a connection of its own, like they do.
+- **Tested** against the project's IMAP server, which now takes an `APPEND` and searches by
+  a header. **Not tried against Apple's server.**

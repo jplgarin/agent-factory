@@ -6,11 +6,13 @@ folder read-only and sends no command that changes anything. Whatever changes a 
 is in this module, so that there is one place to read to know what can happen to a
 message.
 
-Two things can:
+Three things can:
 
 - A message is marked as read: the flag `\\Seen` is added to it.
 - A message is filed: it is moved out of the inbox into the folder that is named like its
   label, `AF/finance` for the label of that name. The folder is made if it is missing.
+- A reply is put into the folder the server marks as the one for drafts. It is a new
+  message there, marked as a draft. Nothing is sent, and no other folder is appended to.
 
 An IMAP server has folders and no labels, so a label changes nothing here. This system
 keeps it, and filing the message is what makes it show in the mailbox.
@@ -18,19 +20,23 @@ keeps it, and filing the message is what makes it show in the mailbox.
 Nothing here deletes a message. Moving one takes a copy that the server confirms, and only
 then is the message in the inbox removed, by its own number (UID EXPUNGE, RFC 4315). The
 two commands that would remove every message somebody marked for deletion, EXPUNGE and
-CLOSE, are never sent. Neither is one that deletes or renames a folder, or one that
-appends a message. A server that offers neither MOVE (RFC 6851) nor UID EXPUNGE is not
-asked to move anything.
+CLOSE, are never sent. Neither is one that deletes or renames a folder. A server that
+offers neither MOVE (RFC 6851) nor UID EXPUNGE is not asked to move anything.
+
+A draft is found again by the Message-ID it was given: an IMAP server keeps a message as
+it was handed over, so a search of the drafts' folder for that header finds it.
 """
 
 import asyncio
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from imapclient.exceptions import IMAPClientAbortError, IMAPClientError
 
 from core.mail.provider import MailNotPossibleError, MailUnavailableError
+from core.mail.reply import ReplyDraft, as_message
 from integrations.mail.imap import (
     INBOX,
     INBOX_KEY,
@@ -42,6 +48,11 @@ from integrations.mail.imap import (
 )
 
 DELETED = "\\Deleted"
+DRAFT = "\\Draft"
+# What the ID of a draft begins with, where the ID of a message begins with its folder.
+DRAFTS_KEY = "drafts"
+# RFC 4315, APPENDUID: the UIDVALIDITY of the folder appended to, and the new message.
+_APPENDED = re.compile(rb"\[APPENDUID (?P<validity>\d{1,10}) (?P<uid>\d{1,10})\]")
 MOVE, UIDPLUS = b"MOVE", b"UIDPLUS"
 # Every folder this makes or files into is under this one.
 ROOT = "AF"
@@ -170,6 +181,56 @@ class ChangingSession(ImapSession):
                 self._client.uid_expunge([uid])
             return True
 
+    def _drafts_folder(self) -> str:
+        """The folder the server marks as the one for drafts. Known once logged in."""
+        self._opened()
+        if self._drafts is None:
+            # Not guessed from a name: a reply put into the wrong folder is one its
+            # owner never finds.
+            raise MailNotPossibleError("no folder marked for drafts")
+        return self._drafts
+
+    def _find(self, reply: ReplyDraft) -> str | None:
+        folder = self._drafts_folder()
+        with talking("no answer"):
+            answer = self._client.select_folder(folder, readonly=True)
+            # What is remembered about the open folder is about the inbox or sent mail.
+            self._open_folder = None
+            validity = answer.get(b"UIDVALIDITY")
+            if not isinstance(validity, int) or validity < 0:
+                raise MailUnavailableError("no UIDVALIDITY")
+            found = self._client.search(["HEADER", "Message-ID", reply.message_id])
+        uids = sorted(uid for uid in found if isinstance(uid, int))
+        # The same draft twice, after two calls at the same moment: the older one.
+        return f"{DRAFTS_KEY}.{validity}.{uids[0]}" if uids else None
+
+    def find_draft(self, reply: ReplyDraft) -> str | None:
+        """The ID of the draft that carries this reply's Message-ID, or None if the
+        drafts' folder holds none. Asked read-only."""
+        with self._busy:
+            return self._find(reply)
+
+    def append_draft(self, reply: ReplyDraft, written_at: datetime) -> str:
+        """Put the reply into the drafts' folder, as a message of its own that is marked
+        as a draft and as read. Returns its ID."""
+        with self._busy:
+            folder = self._drafts_folder()
+            with talking("no answer"):
+                said = self._client.append(
+                    folder,
+                    as_message(reply, date=written_at),
+                    flags=(DRAFT, SEEN),
+                    msg_time=written_at,
+                )
+            named = _APPENDED.search(said) if isinstance(said, bytes) else None
+            if named is not None:
+                return f"{DRAFTS_KEY}.{int(named['validity'])}.{int(named['uid'])}"
+            # A server that does not say where it put the message. It is looked for.
+            there = self._find(reply)
+            if there is None:
+                raise MailUnavailableError("a draft the server did not confirm")
+            return there
+
     def _copied(self, uid: int, folder: str) -> bool:
         """Copy a message of the open folder into another, and say whether the server
         confirmed the copy (RFC 4315)."""
@@ -207,11 +268,14 @@ class ChangingSession(ImapSession):
 
 
 class ImapWriter:
-    """Implements `MailWriter` over one `ChangingSession`. Close it when the change is
-    made."""
+    """Implements `MailWriter` and `MailDrafter` over one `ChangingSession`. Close it when
+    the change is made."""
 
-    def __init__(self, session: ChangingSession) -> None:
+    def __init__(
+        self, session: ChangingSession, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    ) -> None:
         self._session = session
+        self._clock = clock
 
     async def close(self) -> None:
         # Not given up when the caller is: a connection must not stay open because a
@@ -228,3 +292,11 @@ class ImapWriter:
 
     async def archive(self, provider_id: str, under: str | None = None) -> bool:
         return await asyncio.to_thread(self._session.file, provider_id, under)
+
+    async def find_draft(self, reply: ReplyDraft) -> str | None:
+        return await asyncio.to_thread(self._session.find_draft, reply)
+
+    async def create_draft(self, reply: ReplyDraft) -> str | None:
+        # Never None: a reply needs no thread here, so a message that left the mailbox
+        # since the last sync is still answered.
+        return await asyncio.to_thread(self._session.append_draft, reply, self._clock())

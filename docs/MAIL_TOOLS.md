@@ -16,7 +16,7 @@ kept up to date is in [MAIL_SYNC.md](MAIL_SYNC.md).
 | Reading one message, and the labels, from a provider | `integrations/mail/gmail.py`, `integrations/mail/imap.py` |
 | Changing one message at a provider | `integrations/mail/gmail.py`, `integrations/mail/imap_changes.py` |
 | A reply put together by code: who it goes to, its subject, what it answers | `core/mail/reply.py` |
-| Writing a draft at a provider | `integrations/mail/gmail.py` |
+| Writing a draft at a provider | `integrations/mail/gmail.py`, `integrations/mail/imap_changes.py` |
 | Finding messages in the copy | `db/mail.py` |
 | The record of what the tools did, or would have done | `db/mail.py`, migration `0009` |
 | The record of the replies they drafted, or would have drafted | `db/mail.py`, migration `0010` |
@@ -295,10 +295,37 @@ system, and archiving a message is what files it under its label.
   and still opens every folder read-only.
 - **The copy lets go of an archived message at the next sync**, because it holds the
   inbox and sent mail. After that the tools no longer find the message.
-- **`mail.create_draft` is not built for an iCloud mailbox yet.** In shadow mode it
-  records the reply like for any mailbox. Outside it the tool answers that writing a draft
-  into this kind of mailbox is not built, before it writes anything down. It is the next
-  part of the plan.
+
+### A draft in an iCloud mailbox outside shadow mode
+
+`mail.create_draft` hands the server one new message: `APPEND` into the folder the server
+marks as the one for drafts (`\Drafts`, RFC 6154), with the flags `\Draft` and `\Seen`.
+The reply is the same one a Gmail mailbox would get, with one header more: the date it was
+written, because an IMAP server keeps a message exactly as it was handed over and adds
+nothing.
+
+| | Sent to the server |
+| --- | --- |
+| Writing the draft | `APPEND` |
+| Looking for it after a call that was cut off | `EXAMINE` of the drafts' folder, `UID SEARCH HEADER Message-ID` |
+
+- **Nothing is sent, and no message that is there is touched.** One message is added to
+  one folder. No folder is opened for writing, and nothing is stored, copied, moved or
+  removed.
+- **Only the folder the server marks for drafts is appended to.** It is not guessed from a
+  name. A server that marks none gets no draft, and the tool answers that the server has
+  no safe way to do this. No folder is made for drafts.
+- **A draft is found again by the `Message-ID` it was given**, which an IMAP server keeps.
+  That is the difference to Gmail, which gives a draft one of its own. What is written
+  down first and when the mailbox is asked is the same for both
+  ([the steps](#a-draft-in-a-gmail-mailbox-outside-shadow-mode)).
+- **The ID of a draft** is `drafts`, the folder's UIDVALIDITY and the number the server
+  gave the message, as the server says them in its answer (`APPENDUID`, RFC 4315). A
+  server that does not say is asked by a search.
+- **A reply joins a conversation by naming the message it answers**, as any mail program's
+  reply does. There is no thread to name, so a message that has left the mailbox since
+  the last sync is still answered.
+- **One connection for one draft**, logged in and out again, like for a change.
 
 ### What is recorded
 
@@ -437,10 +464,9 @@ message, an address or a provider's own words.
 | `the mailbox's copy holds no message with this ID ...` | Not in the copy, or gone from it |
 | `the message no longer exists in the mailbox` | Deleted since the last sync |
 | `the message has no label yet; this mailbox has folders and no labels, and a message is archived into the folder of its label, so give it one with mail.apply_labels first` | An iCloud message that was given no label is to be archived |
-| `the mailbox's server has no safe way to do this` | A server that can neither move a message nor remove one by its number. Apple's can do the second. |
+| `the mailbox's server has no safe way to do this` | A server that can neither move a message nor remove one by its number. Apple's can do the second. Or, for a draft, a server that marks no folder as the one for drafts. |
 | `the message was sent from this mailbox; a reply is written to a message the mailbox was sent` | A draft was asked for in answer to sent mail |
 | `the message has no address a reply can go to` | Its sender line does not hold exactly one plain address, written as a name and the address in angle brackets or as the address alone |
-| `writing a draft into this kind of mailbox is not built yet; it can only be recorded while the mailbox is in shadow mode` | A draft for an iCloud mailbox outside shadow mode |
 | `the tool failed and gave no result` | Something nobody foresaw. The log has the kind of error and where. |
 
 A tool waits at most 20 seconds for a provider.
@@ -539,7 +565,7 @@ look at the mailbox: the message is read, out of the inbox and under AF/check
 ### Trying the tool that writes a draft
 
 With `--draft` the command writes one reply into the drafts, in answer to the same kind of
-message, and sends nothing:
+message, and sends nothing. It works for a Gmail mailbox and for an iCloud one:
 
 1. Send the mailbox a message whose subject is exactly `agent-factory check`, and wait for
    the next sync. A message that `--change` archived is no longer in the inbox, so this
@@ -753,6 +779,13 @@ found again in the mailbox: yes
   that can move a message.
 - **Whether Apple removes a message as soon as it is marked for deletion**, and whether it
   keeps a list of shown folders. The code does not depend on either.
+- **No draft has been written into a real iCloud mailbox.** What the tools send is
+  written from RFC 3501, RFC 4315 and RFC 6154 and tested against this project's own IMAP
+  server. Not seen at Apple: whether it marks a folder for drafts, whether it takes the
+  `APPEND` and says where it put the message, whether a search by `Message-ID` finds the
+  draft, and whether Apple's mail apps show it as a draft that can be opened, changed and
+  sent. [The check with `--draft`](#trying-the-tool-that-writes-a-draft) says the first
+  three. The last is for the owner to look at.
 - **What Gmail answers when a label of that name is already there.** Its reference does not
   say. The adapter does not depend on it: after any refusal it looks whether the label is
   there, and takes it.
@@ -778,6 +811,7 @@ found again in the mailbox: yes
 | Changing one message at Gmail: each of the three changes, a label made once, Gmail's own labels never given by name, nothing deleted | `tests/unit/test_mail_changing.py` |
 | Changing one message over IMAP: marking as read, filing under a label, no message lost when a step fails, no other message touched, every command on a short list | `tests/unit/test_imap_changing.py` |
 | A reply put together by code: one recipient taken from the message, a subject on one line, a `Message-ID` written exactly or not at all, nothing a sender wrote turned into a header, the same text the same draft | `tests/unit/test_mail_reply.py` |
+| Writing a draft over IMAP and finding it again: one message appended to the folder the server marks for drafts, no folder guessed or made, no other message touched, every answer that is not a draft | `tests/unit/test_imap_drafting.py` |
 | Writing a draft at Gmail and finding it again by its thread, what it answers and its text: the one request that makes it, a draft of the owner's not taken for it, pages of drafts, every answer that is not a draft, nothing sent | `tests/unit/test_mail_drafting.py` |
 | The tools' definitions, what a draft takes and does not take, the MCP server inside the worker, a connection for each call | `tests/unit/test_mail_server.py` |
 | Finding messages and labels in the copy, the record of changes and the record of drafts, with the worker's real role | `tests/db/test_mail_store.py` |

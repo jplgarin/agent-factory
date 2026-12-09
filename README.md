@@ -18,8 +18,8 @@ mail kept up to date every five minutes, for Gmail and for iCloud Mail over IMAP
 ([docs/MAIL_SYNC.md](docs/MAIL_SYNC.md)). Both have run against a real mailbox. The tools
 an agent reads mail with exist too: search, read one message, list the labels
 ([docs/MAIL_TOOLS.md](docs/MAIL_TOOLS.md)). So do the tools that file a message: mark it as
-read, label it, take it out of the inbox. And one that writes a reply into the drafts of a
-Gmail mailbox: the model gives the text, and code decides who it goes to. Every mailbox is in
+read, label it, take it out of the inbox. And one that writes a reply into a mailbox's
+drafts: the model gives the text, and code decides who it goes to. Every mailbox is in
 shadow mode, where these record what they would do and change nothing, until its owner
 switches that off. No tool deletes or sends. The only agents so far are the two
 orchestrators, which
