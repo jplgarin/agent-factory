@@ -83,6 +83,11 @@ def test_a_mailbox_is_in_shadow_mode_unless_its_file_says_otherwise(tmp_path: Pa
     # In the example every mailbox is, and none of them says so: it is how one starts.
     for space in Space:
         assert all(mailbox.shadow for mailbox in load_mailboxes(EXAMPLE, space))
+    # And so is a mailbox that anything else builds without saying.
+    built = Mailbox(
+        id="a", space=Space.PERSONAL, provider=MailProviderKind.GMAIL, address="a@example.com"
+    )
+    assert built.shadow is True
 
 
 @pytest.mark.parametrize("value", ["0", "'false'", "'no'", "null", "1", "'off'", "[]", "maybe"])
