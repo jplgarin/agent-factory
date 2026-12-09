@@ -1564,6 +1564,8 @@ async def test_a_mailbox_the_space_does_not_have_is_refused_by_the_tool_itself(
         assert refusal(await tool(wanted)) == mail_tools.NO_SUCH_MAILBOX  # type: ignore[arg-type]
     for answer in await every_change(mail_auth.tools, "nobody"):
         assert refusal(answer) == mail_tools.NO_SUCH_MAILBOX
+    for ask in (mail_auth.tools.create_draft, mail_auth.tools.draft_found):
+        assert refusal(await ask(answering("nobody"))) == mail_tools.NO_SUCH_MAILBOX
     # A mailbox the configuration names for the other space is not this worker's either.
     other = Space.SYNAPTION if mail_auth.space is Space.PERSONAL else Space.PERSONAL
     stray = Mailbox(
@@ -1590,6 +1592,7 @@ async def test_a_configuration_that_cannot_be_read_stops_every_tool(
             await tools.get_message(GetMessageInput(mailbox_id=box, message_id="m1")),
             await tools.list_labels(ListLabelsInput(mailbox_id=box)),
             *await every_change(tools, box),
+            await tools.create_draft(answering(box)),
         ):
             assert refusal(answer) == mail_tools.NO_CONFIGURATION
 
