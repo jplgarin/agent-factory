@@ -1,12 +1,14 @@
 """The stored copy of a mailbox (SPEC 5.2): what the database itself guarantees, and the sync
 of `core.mail.sync` running against the real tables with the worker's real role. And the
-record of what the mail tools did to a message, or in shadow mode would have done.
+record of what the mail tools did to a message, or in shadow mode would have done, and of
+the replies they drafted.
 
 The sync itself is tested in memory in tests/unit/test_mail_sync.py. Here the same steps
 write through `db.mail.MailStore`, to show that the store keeps the promises the sync relies
 on: a step that runs twice leaves the same rows, and what is seen is told apart by time.
 """
 
+import hashlib
 import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -24,11 +26,14 @@ from core.mail.sync import SyncLimits, SyncReport, sync_mailbox
 from db.engine import create_engine
 from db.mail import (
     ACTIONS_TABLE,
+    DRAFTS_TABLE,
     MESSAGES_TABLE,
     SYNC_STATE_TABLE,
+    DraftRecord,
     MailStore,
     MessageFilter,
     clear_refusal,
+    draft_on_record,
     find_messages,
     get_message,
     is_refused,
@@ -36,7 +41,9 @@ from db.mail import (
     labels_in_use,
     mark_refused,
     message_counts,
+    note_draft_made,
     record_action,
+    record_draft,
     sync_summaries,
 )
 from db.mailbox_credentials import (
@@ -52,7 +59,7 @@ from tests.db.catalog import sqlstate
 from tests.db.conftest import Database
 from tests.unit.mail_fakes import NOW, FakeMailbox, message
 
-TABLES = (MESSAGES_TABLE, SYNC_STATE_TABLE, ACTIONS_TABLE)
+TABLES = (MESSAGES_TABLE, SYNC_STATE_TABLE, ACTIONS_TABLE, DRAFTS_TABLE)
 OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
 CHECK, DENIED = "23514", "42501"
 
@@ -377,6 +384,199 @@ async def test_an_action_that_makes_no_sense_does_not_fit_the_table(
     worker: asyncpg.Connection, mailbox: str, message: str, action: str, labels: list[str]
 ) -> None:
     assert await _refused(worker, ACTION_SQL, mailbox, message, action, labels, True) == CHECK
+
+
+# The replies the tools drafted, or would have drafted
+
+KEY, OTHER_KEY = "a1" * 32, "b2" * 32
+TEXT = "Friday works for me."
+DRAFT_SQL = (
+    "INSERT INTO mail_drafts (space, mailbox_id, draft_key, shadow, reply_to, body_hash, last_at)"
+    " VALUES ('personal', $1, $2, $3, $4, $5, now())"
+)
+
+
+def _hash(body: str = TEXT) -> bytes:
+    return hashlib.sha256(body.encode()).digest()
+
+
+async def _drafts(worker: asyncpg.Connection, box: str) -> list[asyncpg.Record]:
+    return await worker.fetch(
+        "SELECT draft_key, shadow, reply_to, body_hash, provider_draft_id, first_at, last_at"
+        " FROM mail_drafts WHERE mailbox_id = $1 ORDER BY draft_key, shadow",
+        box,
+    )
+
+
+async def _draft(
+    engine: AsyncEngine, box: str, *, shadow: bool, key: str = KEY, body: str = TEXT
+) -> None:
+    async with engine.begin() as conn:
+        await record_draft(conn, OWN, box, reply_to="m1", key=key, body=body, shadow=shadow)
+
+
+async def _on_record(engine: AsyncEngine, box: str, key: str = KEY) -> DraftRecord | None:
+    async with engine.connect() as conn:
+        return await draft_on_record(conn, OWN, box, key)
+
+
+async def test_a_draft_is_recorded_once_and_its_text_is_kept_where_retention_reaches_it(
+    engine: AsyncEngine, worker: asyncpg.Connection, box: str
+) -> None:
+    for _ in range(2):
+        await _draft(engine, box, shadow=True)
+    [row] = await _drafts(worker, box)
+    assert (row["draft_key"], row["shadow"], row["reply_to"], row["provider_draft_id"]) == (
+        KEY,
+        True,
+        "m1",
+        None,
+    )
+    assert row["body_hash"] == _hash()
+    assert row["last_at"] > row["first_at"]
+    # The row holds no text. The text is in `message_content`, under its hash, once.
+    texts = await worker.fetch(
+        "SELECT content FROM message_content WHERE content_hash = $1", _hash()
+    )
+    assert [bytes(found["content"]) for found in texts] == [TEXT.encode()]
+    assert TEXT not in str(dict(row))
+    # Recorded only: nothing says that a mailbox holds it, or is to hold it.
+    assert await _on_record(engine, box) is None
+
+
+async def test_a_draft_that_is_to_be_made_is_told_from_one_the_mailbox_holds(
+    engine: AsyncEngine, worker: asyncpg.Connection, box: str
+) -> None:
+    assert await _on_record(engine, box) is None
+    await _draft(engine, box, shadow=False)
+    # Asked for, and not known to be there: a call may have been cut off.
+    assert await _on_record(engine, box) == DraftRecord(provider_draft_id=None)
+    async with engine.begin() as conn:
+        await note_draft_made(conn, OWN, box, KEY, "r1")
+    assert await _on_record(engine, box) == DraftRecord(provider_draft_id="r1")
+    # Asked for again, it is the same draft in the same place.
+    await _draft(engine, box, shadow=False)
+    assert await _on_record(engine, box) == DraftRecord(provider_draft_id="r1")
+    # Of two calls that each made it, the first to say so is the one on record.
+    async with engine.begin() as conn:
+        await note_draft_made(conn, OWN, box, KEY, "r2")
+    assert await _on_record(engine, box) == DraftRecord(provider_draft_id="r1")
+    [row] = await _drafts(worker, box)
+    assert row["last_at"] > row["first_at"]
+
+
+async def test_what_was_only_recorded_and_what_was_made_are_two_rows(
+    engine: AsyncEngine, worker: asyncpg.Connection, box: str
+) -> None:
+    await _draft(engine, box, shadow=True)
+    await _draft(engine, box, shadow=False)
+    await _draft(engine, box, shadow=False, key=OTHER_KEY, body="Another text.")
+    async with engine.begin() as conn:
+        await note_draft_made(conn, OWN, box, KEY, "r1")
+    rows = await _drafts(worker, box)
+    assert [(r["draft_key"], r["shadow"], r["provider_draft_id"]) for r in rows] == [
+        (KEY, False, "r1"),
+        # Saying that the mailbox holds a draft says nothing about the one that was
+        # only recorded, or about another draft.
+        (KEY, True, None),
+        (OTHER_KEY, False, None),
+    ]
+    # The same key in another mailbox is another draft.
+    other_box = _box()
+    assert await _on_record(engine, other_box) is None
+    await _draft(engine, other_box, shadow=False)
+    async with engine.begin() as conn:
+        await note_draft_made(conn, OWN, other_box, KEY, "r9")
+    assert await _on_record(engine, box) == DraftRecord(provider_draft_id="r1")
+    assert await _on_record(engine, box, OTHER_KEY) == DraftRecord(provider_draft_id=None)
+
+
+async def test_a_worker_records_drafts_only_for_its_own_space(
+    database: Database, engine: AsyncEngine, worker: asyncpg.Connection, box: str
+) -> None:
+    with pytest.raises(DBAPIError):
+        async with engine.begin() as conn:
+            await record_draft(
+                conn, OTHER, box, reply_to="m1", key=KEY, body="Not for here.", shadow=False
+            )
+    assert await _drafts(worker, box) == []
+    # The text went nowhere either: the whole step is one transaction.
+    assert (
+        await worker.fetchval(
+            "SELECT count(*) FROM message_content WHERE content_hash = $1",
+            _hash("Not for here."),
+        )
+        == 0
+    )
+    await _draft(engine, box, shadow=False)
+    async with engine.begin() as conn:
+        # Named by the other space, this draft is not there to be marked or read.
+        await note_draft_made(conn, OTHER, box, KEY, "r1")
+        assert await draft_on_record(conn, OTHER, box, KEY) is None
+    assert await _on_record(engine, box) == DraftRecord(provider_draft_id=None)
+    other = await database.connect(OTHER.db_role)
+    try:
+        assert await _drafts(other, box) == []
+    finally:
+        await other.close()
+
+
+async def test_a_worker_cannot_rewrite_a_recorded_draft(
+    worker: asyncpg.Connection, box: str
+) -> None:
+    assert await _refused(worker, DRAFT_SQL, box, KEY, False, "m1", _hash()) is None
+    own = f"WHERE mailbox_id = '{box}'"
+    for change in (
+        f"draft_key = '{OTHER_KEY}'",
+        "reply_to = 'm2'",
+        "body_hash = sha256('another text')",
+        # A draft that was only recorded cannot be turned into one that was made, or back.
+        "shadow = true",
+        "first_at = now() - interval '1 year'",
+    ):
+        assert await _refused(worker, f"UPDATE mail_drafts SET {change} {own}") == DENIED, change
+    assert await _refused(worker, f"DELETE FROM mail_drafts {own}") == DENIED
+    # Where the draft is cannot be claimed when the row is written, and when it was first
+    # asked for is the database's to say.
+    claimed = DRAFT_SQL.replace("last_at)", "last_at, provider_draft_id)").replace(
+        "now())", "now(), 'r1')"
+    )
+    assert await _refused(worker, claimed, box, OTHER_KEY, False, "m1", _hash()) == DENIED
+    backdated = DRAFT_SQL.replace("last_at)", "last_at, first_at)").replace(
+        "now())", "now(), now() - interval '1 year')"
+    )
+    assert await _refused(worker, backdated, box, OTHER_KEY, False, "m1", _hash()) == DENIED
+    mark = f"UPDATE mail_drafts SET provider_draft_id = 'r1', last_at = now() {own}"
+    assert await _refused(worker, mark) is None
+
+
+@pytest.mark.parametrize(
+    ("mailbox", "key", "reply_to", "body_hash"),
+    [
+        ("Not-An-ID", KEY, "m1", _hash()),
+        ("box_a", KEY[:-1], "m1", _hash()),
+        ("box_a", KEY + "a", "m1", _hash()),
+        ("box_a", KEY.upper(), "m1", _hash()),
+        ("box_a", "g" * 64, "m1", _hash()),
+        ("box_a", KEY, "", _hash()),
+        ("box_a", KEY, "m" * 201, _hash()),
+        ("box_a", KEY, "m1", _hash()[:-1]),
+        ("box_a", KEY, "m1", b""),
+    ],
+)
+async def test_a_draft_that_makes_no_sense_does_not_fit_the_table(
+    worker: asyncpg.Connection, mailbox: str, key: str, reply_to: str, body_hash: bytes
+) -> None:
+    assert await _refused(worker, DRAFT_SQL, mailbox, key, False, reply_to, body_hash) == CHECK
+
+
+@pytest.mark.parametrize(("shadow", "draft_id"), [(True, "r1"), (False, ""), (False, "r" * 201)])
+async def test_only_a_draft_that_was_made_has_a_place_in_the_mailbox(
+    worker: asyncpg.Connection, box: str, shadow: bool, draft_id: str
+) -> None:
+    assert await _refused(worker, DRAFT_SQL, box, KEY, shadow, "m1", _hash()) is None
+    mark = "UPDATE mail_drafts SET provider_draft_id = $1 WHERE mailbox_id = $2"
+    assert await _refused(worker, mark, draft_id, box) == CHECK
 
 
 # The shape of a row

@@ -5,6 +5,7 @@ sync in `core.mail.sync` writes through. Each of its steps is one transaction, a
 an upsert or a mark, so a step that runs twice leaves the same rows.
 """
 
+import hashlib
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,7 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from core.domain.space import Space
 from core.mail.models import MailAction, MessageMeta, SyncPhase, SyncState
-from db.models import MailActionRow, MailMessageRow, MailSyncStateRow
+from db.models import (
+    MailActionRow,
+    MailDraftRow,
+    MailMessageRow,
+    MailSyncStateRow,
+    MessageContentRow,
+)
 
 MESSAGES_TABLE = "mail_messages"
 SYNC_STATE_TABLE = "mail_sync_state"
@@ -391,6 +398,101 @@ async def label_given(
         )
     ).scalar_one_or_none()
     return labels[0] if labels else None
+
+
+DRAFTS_TABLE = "mail_drafts"
+
+
+@dataclass(frozen=True)
+class DraftRecord:
+    """What is on record about a draft that was to be put into a mailbox."""
+
+    # The provider's ID of the draft. None while it is not known that the mailbox holds
+    # it: an earlier call may have been cut off before it could say so.
+    provider_draft_id: str | None
+
+
+async def record_draft(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    *,
+    reply_to: str,
+    key: str,
+    body: str,
+    shadow: bool,
+) -> None:
+    """Write down a draft: the message it answers and its text. The same draft asked for
+    again is the same row, and only the time it was last asked for moves. The text goes
+    to `message_content`, where retention can delete it (PLAN G2).
+
+    With `shadow` the draft was only recorded. Without it this says that the draft is to
+    be in the mailbox, and `note_draft_made` says that it is."""
+    content = body.encode()
+    digest = hashlib.sha256(content).digest()
+    await conn.execute(
+        insert(MessageContentRow)
+        .values(space=space, content_hash=digest, content=content)
+        .on_conflict_do_nothing()
+    )
+    await conn.execute(
+        insert(MailDraftRow)
+        .values(
+            space=space,
+            mailbox_id=mailbox_id,
+            draft_key=key,
+            shadow=shadow,
+            reply_to=reply_to,
+            body_hash=digest,
+            last_at=func.now(),
+        )
+        .on_conflict_do_update(
+            index_elements=[
+                MailDraftRow.space,
+                MailDraftRow.mailbox_id,
+                MailDraftRow.draft_key,
+                MailDraftRow.shadow,
+            ],
+            set_={"last_at": func.now()},
+        )
+    )
+
+
+async def draft_on_record(
+    conn: AsyncConnection, space: Space, mailbox_id: str, key: str
+) -> DraftRecord | None:
+    """What is known about a draft that was to be put into the mailbox, or None if no
+    call has got that far. A draft that was only recorded in shadow mode is not this."""
+    row = (
+        await conn.execute(
+            select(MailDraftRow.provider_draft_id).where(
+                MailDraftRow.space == space,
+                MailDraftRow.mailbox_id == mailbox_id,
+                MailDraftRow.draft_key == key,
+                MailDraftRow.shadow.is_(False),
+            )
+        )
+    ).one_or_none()
+    return None if row is None else DraftRecord(provider_draft_id=row.provider_draft_id)
+
+
+async def note_draft_made(
+    conn: AsyncConnection, space: Space, mailbox_id: str, key: str, provider_draft_id: str
+) -> None:
+    """Write down that the mailbox holds the draft, and under which ID. An ID that is
+    written down already stays: of two calls that each made the draft at the same
+    moment, the first to say so is the one on record."""
+    await conn.execute(
+        update(MailDraftRow)
+        .where(
+            MailDraftRow.space == space,
+            MailDraftRow.mailbox_id == mailbox_id,
+            MailDraftRow.draft_key == key,
+            MailDraftRow.shadow.is_(False),
+            MailDraftRow.provider_draft_id.is_(None),
+        )
+        .values(provider_draft_id=provider_draft_id, last_at=func.now())
+    )
 
 
 async def seen_since(
