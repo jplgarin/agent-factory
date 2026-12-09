@@ -5,9 +5,14 @@ Three tools read. They look at the copy of a mailbox the sync keeps, and at one 
 the provider when its text is asked for.
 
 Three tools change a message, each in a way the owner can undo: mark it as read, give it
-labels, take it out of the inbox. None deletes and none sends. In shadow mode, which a
-mailbox is in unless its owner switches it off, they record what they would do and change
-nothing (SPEC 5.2).
+labels, take it out of the inbox. One writes a reply into the mailbox's drafts, where it
+stays until the owner sends it or throws it away. None deletes and none sends. In shadow
+mode, which a mailbox is in unless its owner switches it off, they record what they would
+do and change nothing (SPEC 5.2).
+
+A draft is a reply to a message the mailbox was sent, and the tool takes its text and
+nothing else. Who it goes to and what it is called are decided by code, from the message
+that is answered (`core/mail/reply.py`).
 
 Every tool names its mailbox by ID, and the policy engine lets an agent name only the
 mailboxes its space's configuration gives it (`mailboxes` in `agents.yaml`). A label must
@@ -22,6 +27,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from core.domain.mail import MAILBOX_ID_PATTERN
 from core.domain.tool import ArgumentLimit, LimitMatch, ToolDefinition, ToolRisk
 from core.mail.models import MAX_ACTION_LABELS
+from core.mail.reply import MAX_DRAFT_CHARS, NOT_TEXT
 
 SEARCH = "mail.search"
 GET_MESSAGE = "mail.get_message"
@@ -29,6 +35,7 @@ LIST_LABELS = "mail.list_labels"
 MARK_READ = "mail.mark_read"
 APPLY_LABELS = "mail.apply_labels"
 ARCHIVE = "mail.archive"
+CREATE_DRAFT = "mail.create_draft"
 
 # The permission that says which mailboxes an agent may name.
 MAILBOXES_PERMISSION = "mailboxes"
@@ -270,7 +277,41 @@ ARCHIVE_TOOL = _change(
     ArchiveInput,
 )
 
-# The mail tools that change a message. Each can be undone by the owner.
-WRITE_TOOLS = (MARK_READ_TOOL, APPLY_LABELS_TOOL, ARCHIVE_TOOL)
+
+class CreateDraftInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    mailbox_id: str = _MAILBOX
+    message_id: str = Field(
+        min_length=1,
+        max_length=MAX_MESSAGE_ID_CHARS,
+        description="The ID of the message to answer, as mail.search gives it.",
+    )
+    body: str = Field(
+        min_length=1,
+        max_length=MAX_DRAFT_CHARS,
+        description=(
+            "The text of the reply, as plain text. Only the text: who the reply goes to and"
+            " its subject are taken from the message that is answered."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _is_text(self) -> Self:
+        if NOT_TEXT.search(self.body) is not None or not self.body.strip():
+            raise ValueError("the body is not text")
+        return self
+
+
+CREATE_DRAFT_TOOL = _change(
+    CREATE_DRAFT,
+    "Write a reply to one message into the mailbox's drafts. Nothing is sent: the draft"
+    " stays there until the owner sends it or throws it away. The reply goes to the"
+    " address the message came from. Asking again with the same text makes no second draft.",
+    CreateDraftInput,
+)
+
+# The mail tools that change a mailbox. Each can be undone by the owner.
+WRITE_TOOLS = (MARK_READ_TOOL, APPLY_LABELS_TOOL, ARCHIVE_TOOL, CREATE_DRAFT_TOOL)
 # Every mail tool a space is given.
 MAIL_TOOLS = (*READ_TOOLS, *WRITE_TOOLS)

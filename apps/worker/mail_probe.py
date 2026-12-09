@@ -20,6 +20,14 @@ It takes the newest message of the inbox whose subject is exactly `agent-factory
 gives it the label `AF/check`, marks it as read and archives it. No other message is
 touched, and there is no way to name another one. While the mailbox is in shadow mode the
 tools only record, and the check says so.
+
+With `--draft` it tries the tool that writes a draft, on the same kind of message:
+
+    docker compose exec worker-personal python -m apps.worker.mail_probe personal_gmail --draft
+
+It writes a reply with a fixed text to that message into the mailbox's drafts, asks for
+the same draft again, and then asks the mailbox whether it finds the draft by the
+Message-ID it was given. Nothing is sent, and the draft can be deleted afterwards.
 """
 
 import argparse
@@ -27,6 +35,7 @@ import asyncio
 import json
 import sys
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -38,6 +47,7 @@ from apps.worker.assembly import (
     GOOGLE_TIMEOUT_S,
     build_engine,
     build_mail_parts,
+    build_mail_tools,
     build_tool_servers,
     open_tools,
 )
@@ -45,15 +55,18 @@ from core.domain.space import Space
 from core.domain.tool import ToolDefinition
 from core.runtime.ports import ToolExecutor, ToolOutput
 from core.runtime.state import CallTool
+from integrations.mail.server import ToolAnswer
 from integrations.mail.tools import (
     APPLY_LABELS_TOOL,
     ARCHIVE_TOOL,
+    CREATE_DRAFT_TOOL,
     GET_MESSAGE_TOOL,
     LIST_LABELS_TOOL,
     MARK_READ_TOOL,
     MAX_SEARCH_RESULTS,
     MAX_TEXT_CHARS,
     SEARCH_TOOL,
+    CreateDraftInput,
 )
 
 DEFAULT_COUNT = 10
@@ -71,6 +84,18 @@ IN_SHADOW_MODE = (
     " run this again and set it back",
 )
 CHANGED = f"look at the mailbox: the message is read, out of the inbox and under {CHECK_LABEL}"
+# The text of the draft the check writes. It cannot be chosen either.
+CHECK_DRAFT = (
+    "This reply was written by the agent-factory check. Nothing was sent. You can delete it."
+)
+DRAFTED = (
+    "look at the mailbox: its drafts hold a reply to the message, once;"
+    " nothing was sent, and the draft can be deleted"
+)
+NOT_FOUND_AGAIN = (
+    "the mailbox may need a moment before it finds a new draft: run this again,"
+    " and report it if the answer stays no"
+)
 
 
 class _Caller:
@@ -145,10 +170,9 @@ async def probe(
     return lines, unread == 0 and not labels.is_error
 
 
-async def change(tools: ToolExecutor, space: Space, mailbox_id: str) -> tuple[list[str], bool]:
-    """Label, mark as read and archive the one message the owner sent for this. Returns
-    what to print, and whether every call did its work."""
-    caller = _Caller(tools, space)
+async def _sent_for_this(caller: _Caller, mailbox_id: str) -> str | list[str]:
+    """The ID of the one message the owner sent to try things on, or what to print if
+    there is none."""
     found = await caller.call(
         SEARCH_TOOL,
         mailbox_id=mailbox_id,
@@ -157,7 +181,7 @@ async def change(tools: ToolExecutor, space: Space, mailbox_id: str) -> tuple[li
         limit=MAX_SEARCH_RESULTS,
     )
     if found.is_error:
-        return [f"mail.search: {found.text}"], False
+        return [f"mail.search: {found.text}"]
     # The whole subject and nothing else, so that a reply to it or a message that only
     # speaks of it is not taken. The newest comes first.
     sent_for_this = [
@@ -165,9 +189,16 @@ async def change(tools: ToolExecutor, space: Space, mailbox_id: str) -> tuple[li
         for message in json.loads(found.text)["messages"]
         if message["subject"].strip().casefold() == CHECK_SUBJECT
     ]
-    if not sent_for_this:
-        return list(NOTHING_TO_TRY), False
-    target = sent_for_this[0]
+    return sent_for_this[0] if sent_for_this else list(NOTHING_TO_TRY)
+
+
+async def change(tools: ToolExecutor, space: Space, mailbox_id: str) -> tuple[list[str], bool]:
+    """Label, mark as read and archive the one message the owner sent for this. Returns
+    what to print, and whether every call did its work."""
+    caller = _Caller(tools, space)
+    target = await _sent_for_this(caller, mailbox_id)
+    if not isinstance(target, str):
+        return target, False
     lines: list[str] = []
     refused, applied = 0, 0
     # In this order: where a mailbox has folders, a message is archived into the folder
@@ -191,8 +222,50 @@ async def change(tools: ToolExecutor, space: Space, mailbox_id: str) -> tuple[li
     return lines, refused == 0
 
 
+async def draft(
+    tools: ToolExecutor,
+    space: Space,
+    mailbox_id: str,
+    found_again: Callable[[CreateDraftInput], Awaitable[ToolAnswer]],
+) -> tuple[list[str], bool]:
+    """Write a reply to the one message the owner sent for this into the drafts, twice,
+    and ask the mailbox whether it finds it. Returns what to print, and whether every
+    call did its work."""
+    caller = _Caller(tools, space)
+    target = await _sent_for_this(caller, mailbox_id)
+    if not isinstance(target, str):
+        return target, False
+    wanted = {"mailbox_id": mailbox_id, "message_id": target, "body": CHECK_DRAFT}
+    first = await caller.call(CREATE_DRAFT_TOOL, **wanted)
+    if first.is_error:
+        return [f"{CREATE_DRAFT_TOOL.name}: {first.text}"], False
+    said = json.loads(first.text)
+    if not said["applied"]:
+        return [f"{CREATE_DRAFT_TOOL.name}: recorded only", *IN_SHADOW_MODE], True
+    lines = [f"{CREATE_DRAFT_TOOL.name}: applied"]
+    second = await caller.call(CREATE_DRAFT_TOOL, **wanted)
+    if second.is_error:
+        return [*lines, f"asked again: {second.text}"], False
+    same = json.loads(second.text)["draft_id"] == said["draft_id"]
+    lines.append(f"asked again: {'the same draft' if same else 'ANOTHER DRAFT'}")
+    # What a call that was cut off relies on: that the mailbox finds a draft by the
+    # Message-ID this system gave it.
+    looked = await found_again(CreateDraftInput(**wanted))
+    if looked.is_error:
+        return [*lines, f"found again in the mailbox: {looked.text}"], False
+    there = bool(json.loads(looked.text)["found"])
+    lines.append(f"found again in the mailbox by its Message-ID: {'yes' if there else 'no'}")
+    lines.append(DRAFTED if there else NOT_FOUND_AGAIN)
+    return lines, same and there
+
+
 async def run(
-    settings: WorkerSettings, mailbox_id: str, count: int, *, changing: bool = False
+    settings: WorkerSettings,
+    mailbox_id: str,
+    count: int,
+    *,
+    changing: bool = False,
+    drafting: bool = False,
 ) -> tuple[list[str], bool]:
     """Build the worker's mail tools from its settings, as the worker does, and probe."""
     engine = build_engine(settings)
@@ -204,6 +277,9 @@ async def run(
             )
             if changing:
                 return await change(tools, settings.space, mailbox_id)
+            if drafting:
+                mail = build_mail_tools(settings, engine, parts)
+                return await draft(tools, settings.space, mailbox_id, mail.draft_found)
             return await probe(tools, settings.space, mailbox_id, count)
     finally:
         await engine.dispose()
@@ -223,7 +299,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar=f"1-{MAX_SEARCH_RESULTS}",
         help="how many messages to read (default: %(default)s)",
     )
-    parser.add_argument(
+    instead = parser.add_mutually_exclusive_group()
+    instead.add_argument(
         "--change",
         action="store_true",
         help=(
@@ -231,12 +308,22 @@ def main(argv: list[str] | None = None) -> int:
             " instead; in shadow mode this only records"
         ),
     )
+    instead.add_argument(
+        "--draft",
+        action="store_true",
+        help=(
+            f'write a reply to the newest message with the subject "{CHECK_SUBJECT}" into the'
+            " drafts instead, and send nothing; in shadow mode this only records"
+        ),
+    )
     args = parser.parse_args(argv)
     settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
     # Why a tool could not do its work is in what is printed. Only what nobody foresaw
     # is worth a log line here.
     configure_logging("ERROR", service="mail-probe", space=settings.space.value)
-    lines, went_well = asyncio.run(run(settings, args.mailbox_id, args.count, changing=args.change))
+    lines, went_well = asyncio.run(
+        run(settings, args.mailbox_id, args.count, changing=args.change, drafting=args.draft)
+    )
     print("\n".join(lines))
     return 0 if went_well else 1
 

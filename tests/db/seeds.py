@@ -276,6 +276,18 @@ async def _mail_action(conn: asyncpg.Connection, space: Space) -> None:
     )
 
 
+async def _mail_draft(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO mail_drafts (space, mailbox_id, draft_key, shadow, reply_to, body_hash,"
+        " last_at) VALUES ($1, $2, $3, true, $4, $5, now())",
+        space.value,
+        f"box_{uuid.uuid4().hex[:12]}",
+        uuid.uuid4().hex + uuid.uuid4().hex,
+        uuid.uuid4().hex,
+        hashlib.sha256(b"a synthetic draft").digest(),
+    )
+
+
 async def _mail_sync_state(conn: asyncpg.Connection, space: Space) -> None:
     await mail_sync_state(conn, space)
 
@@ -303,4 +315,5 @@ SEEDS: dict[str, Seed] = {
     "mail_sync_state": _mail_sync_state,
     "mail_messages": _mail_message,
     "mail_actions": _mail_action,
+    "mail_drafts": _mail_draft,
 }

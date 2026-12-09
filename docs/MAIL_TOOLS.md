@@ -1,10 +1,10 @@
 # Mail tools
 
-How an agent reads mail and files it (SPEC 5.1, M5a-4 in the plan). Six tools exist. Three
-read. Three change one message: mark it as read, give it labels, take it out of the inbox.
-None deletes and none sends. The three that change a message leave a mailbox alone while it
-is in [shadow mode](#shadow-mode), and every mailbox is in it until its owner switches it
-off.
+How an agent reads mail, files it and drafts a reply (SPEC 5.1, M5a-4 in the plan). Seven
+tools exist. Three read. Three change one message: mark it as read, give it labels, take it
+out of the inbox. One writes a reply into the mailbox's drafts. None deletes and none sends.
+The four that change something leave a mailbox alone while it is in
+[shadow mode](#shadow-mode), and every mailbox is in it until its owner switches it off.
 
 What a mailbox is and how it is connected is in [MAILBOXES.md](MAILBOXES.md). How its copy is
 kept up to date is in [MAIL_SYNC.md](MAIL_SYNC.md).
@@ -15,8 +15,11 @@ kept up to date is in [MAIL_SYNC.md](MAIL_SYNC.md).
 | A message's text out of its parts | `integrations/mail/content.py` |
 | Reading one message, and the labels, from a provider | `integrations/mail/gmail.py`, `integrations/mail/imap.py` |
 | Changing one message at a provider | `integrations/mail/gmail.py`, `integrations/mail/imap_changes.py` |
+| A reply put together by code: who it goes to, its subject, what it answers | `core/mail/reply.py` |
+| Writing a draft at a provider | `integrations/mail/gmail.py` |
 | Finding messages in the copy | `db/mail.py` |
 | The record of what the tools did, or would have done | `db/mail.py`, migration `0009` |
+| The record of the replies they drafted, or would have drafted | `db/mail.py`, migration `0010` |
 | The MCP server | `integrations/mail/server.py` |
 | What the tools do, inside a space's worker | `apps/worker/mail_tools.py` |
 | A check the owner can run | `apps/worker/mail_probe.py` |
@@ -31,16 +34,17 @@ kept up to date is in [MAIL_SYNC.md](MAIL_SYNC.md).
 | `mail.mark_read` | Marks one message of the copy as read | Only outside shadow mode |
 | `mail.apply_labels` | Gives one message of the copy labels that begin with `AF/` | Only outside shadow mode |
 | `mail.archive` | Takes one message of the copy out of the inbox. The message stays in the mailbox. | Only outside shadow mode |
+| `mail.create_draft` | Writes a reply to one message of the copy into the mailbox's drafts. Nothing is sent. | Only outside shadow mode |
 
 The three that read are `read` tools without an external effect, and all three hand back
 text that other people wrote. So their output is fenced as untrusted and **a run that calls
 one of them is tainted**: it can call no tool that reaches outside the system for the rest
 of its life ([RUNTIME.md](RUNTIME.md)).
 
-The three that change a message are `write` tools without an external effect: nothing
-leaves the mailbox, and the owner can undo each of them. No approval is asked for them.
-Their answer is this system's own words, so it is not fenced and does not taint a run. A
-tainted run may still call them
+The other four are `write` tools without an external effect: nothing leaves the mailbox,
+and the owner can undo each of them. A draft is undone by deleting it. No approval is asked
+for them. Their answer is this system's own words, so it is not fenced and does not taint a
+run. A tainted run may still call them
 ([what that means](#what-a-message-could-talk-an-agent-into)).
 
 **Every tool names its mailbox by ID.** The policy engine lets an agent name only the
@@ -123,6 +127,43 @@ No agent uses these tools yet. The email agent arrives in M5b.
 - **The answer says which of the two happened**: `"applied": true`, or `"applied": false`
   with a note that the mailbox is in shadow mode and nothing was changed.
 
+### `mail.create_draft`
+
+| Argument | |
+| --- | --- |
+| `mailbox_id`, `message_id` | Required. The message to answer, by the ID `mail.search` gives. |
+| `body` | Required. The text of the reply: plain text, 1 to 10,000 characters |
+
+The tool takes a text and nothing else. Everything else about the reply is decided by
+code, from the message that is answered (`core/mail/reply.py`):
+
+| Part of the reply | Where it comes from |
+| --- | --- |
+| Who it goes to | The one address the message came from. `Reply-To` is not looked at: the copy does not even hold it. |
+| Who it is from | The mailbox's own address, from the space's configuration |
+| Its subject | `Re:` and the subject of the message, on one line, at most 200 characters. A subject that is a reply already is kept as it is. |
+| Which message it answers | `In-Reply-To` and `References` name the message's own `Message-ID`, and in Gmail the draft joins its thread |
+| Copies, files | None. The tool has no argument for a recipient, a copy, a subject or a file, and a call that names one is not a valid call. |
+
+- **Nothing is sent.** The reply is put into the mailbox's drafts and stays there until the
+  owner sends it or deletes it. No tool sends, and none is registered that could.
+- **Only a message the mailbox was sent is answered**: one that is in the copy and is not
+  mail the owner sent. A draft, spam or an ID that is none is not in the copy.
+- **A reply goes to exactly one address.** A message whose sender line holds no address, or
+  more than one, or one with characters outside plain ASCII, is not answered. The tool says
+  so.
+- **Nothing a sender wrote can add a recipient or a header.** A line end in a subject
+  becomes a space. A `Message-ID` is written only if it is of the plain kind, a word on
+  each side of one `@`. A message with another kind is answered without naming it, and
+  that draft stands alone, outside the thread.
+- **The text stays text.** Lines that look like headers are part of the reply. Characters
+  that are not text, such as an escape character, make the call invalid.
+- **The same text in answer to the same message is the same draft.** The answer carries a
+  `draft_id` that is made of the two, so asking again makes no second draft, whichever run
+  asks. Another text is another draft, and the first one stays.
+- **The answer does not repeat the text**: the mailbox's ID, the message's ID, `draft_id`,
+  and `"applied": true` or `"applied": false` with the note about shadow mode.
+
 ## Shadow mode
 
 SPEC 5.2 asks that the email agent starts by recording what it would do and changing
@@ -131,6 +172,8 @@ nothing. That is kept as a property of each mailbox.
 - **Every mailbox is in shadow mode.** A tool that would change a message checks that the
   message is in the copy, writes down what it would do, and answers that nothing was
   changed. The provider is asked nothing, not even for its labels.
+- **A draft is recorded with its text**, so that the owner can read what would have been
+  put into the mailbox. The provider is asked nothing here either.
 - **Only the owner switches it off**, with `shadow: false` on the mailbox in the space's
   `mailboxes.yaml` ([MAILBOXES.md](MAILBOXES.md#which-mailboxes-exist)). No tool, agent,
   API route or command can.
@@ -161,6 +204,39 @@ nothing. That is kept as a property of each mailbox.
   else that happens in the mailbox. Until then `mail.search` shows the message as it was.
 - **A message that has left the mailbox since the last sync** is answered with `the message
   no longer exists in the mailbox`, and nothing is recorded.
+
+### A draft in a Gmail mailbox outside shadow mode
+
+`mail.create_draft` sends Gmail one request: `users.drafts.create`, with the whole reply as
+a message and the thread of the message it answers. The draft then shows in the owner's
+drafts, in that conversation.
+
+Gmail cannot be told that a request is the same one made again. A call can be cut off
+after Gmail made the draft and before this system knew, and the call is then made again.
+So that this does not leave two drafts:
+
+1. The reply carries a `Message-ID` of its own, made from its `draft_id`.
+2. Before Gmail is asked, a row says that this draft is to be made
+   ([what is recorded](#what-is-recorded)). After Gmail answered, the row gets the ID Gmail
+   gave the draft.
+3. A call that finds the row with Gmail's ID asks Gmail nothing and answers that the draft
+   is there.
+4. A call that finds the row without it follows one that was cut off. It first asks Gmail
+   for a draft with that `Message-ID` (`users.drafts.list` with `rfc822msgid:`), and makes
+   one only if Gmail finds none. If Gmail cannot be asked, no draft is made.
+
+- **What is left open**: two calls for the same draft at the same moment, or a draft that
+  Gmail made and does not find yet. Either can leave the same draft twice. Neither is
+  sent, and the owner deletes one.
+- **A draft the owner deleted is not made again** by a call with the same text. The record
+  says the mailbox was given it, and a tool does not put back what its owner threw away.
+- **The draft is not in the copy.** The copy holds the inbox and sent mail, and a draft is
+  neither. `mail.search` does not find it.
+- **A message that has left the mailbox since the last sync** has no thread to join. The
+  tool answers that the message no longer exists.
+- **The adapter still has no method that sends.** `users.drafts.send` and
+  `users.messages.send` are not called anywhere, and the fake Gmail of the tests answers
+  neither.
 
 ### What a tool does to an iCloud mailbox outside shadow mode
 
@@ -206,6 +282,10 @@ system, and archiving a message is what files it under its label.
   and still opens every folder read-only.
 - **The copy lets go of an archived message at the next sync**, because it holds the
   inbox and sent mail. After that the tools no longer find the message.
+- **`mail.create_draft` is not built for an iCloud mailbox yet.** In shadow mode it
+  records the reply like for any mailbox. Outside it the tool answers that writing a draft
+  into this kind of mailbox is not built, before it writes anything down. It is the next
+  part of the plan.
 
 ### What is recorded
 
@@ -227,6 +307,23 @@ and when it was first and last asked for. Nothing out of a message is in it.
 - **Nothing shows the owner these rows yet.** That arrives with the email agent in M5b. The
   record is what the decision to switch shadow mode off will rest on.
 
+A draft, made or only recorded, is one row of `mail_drafts`: the mailbox, the `draft_id`,
+the ID of the message it answers, the hash of its text, whether the mailbox was in shadow
+mode, when it was first and last asked for, and the ID Gmail gave the draft once the
+mailbox holds it.
+
+- **The text is not in the row.** It is in `message_content`, under its hash, where the
+  retention job of M7 can delete it without touching the record ([PLAN.md](PLAN.md), G2).
+  It is this system's only copy of a text an agent wrote, and it can quote the mail the
+  agent read.
+- **The same draft asked for again is the same row.** Recorded only and made are two rows.
+- **A row of a made draft without Gmail's ID** is a draft that was asked for and is not
+  known to be in the mailbox: the call was cut off, Gmail refused, or the message was
+  gone. The next call for it looks before it makes anything.
+- **A worker adds rows, moves the time and fills in Gmail's ID.** It cannot change what a
+  draft answers or says, turn a recorded one into a made one, or delete a row
+  ([DATABASE.md](DATABASE.md)).
+
 ## What a message could talk an agent into
 
 A run that has read mail is tainted, and may still call the three tools that change a
@@ -243,6 +340,25 @@ labelled or taken out of the inbox. What stands in the way of more than that:
 
 Whether the email agent calls these tools itself, or code applies the agent's verdict to
 the one message it was given, is a decision for M5b. It is recorded in the plan.
+
+A tainted run may also call `mail.create_draft`. So a message could talk the model into
+drafting a reply with any text in it: a link the sender wants passed on, or what the model
+read in other messages of the mailbox ([PLAN.md](PLAN.md), G7). What stands in the way of
+harm:
+
+- **The reply goes to the sender of the message that is answered, and to nobody else.**
+  The model cannot name a recipient, and nothing in a message can.
+- **It is a draft.** Nothing sends it. It leaves the mailbox only if the owner sends it,
+  and a draft an agent wrote is to be read like a message from a stranger before it is
+  sent.
+- One draft for each call, only in answer to a message of the copy that the mailbox was
+  sent, in the mailboxes the agent was given.
+- Every draft is recorded, with its text.
+- Shadow mode, until the owner has seen what the agent would write.
+
+This is why a tool that sends has to show the owner the whole text and the recipient when
+it asks for approval, and send exactly what was approved. That tool is not built yet
+([PLAN.md](PLAN.md)).
 
 ## From a message to text
 
@@ -309,6 +425,9 @@ message, an address or a provider's own words.
 | `the message no longer exists in the mailbox` | Deleted since the last sync |
 | `the message has no label yet; this mailbox has folders and no labels, and a message is archived into the folder of its label, so give it one with mail.apply_labels first` | An iCloud message that was given no label is to be archived |
 | `the mailbox's server has no safe way to do this` | A server that can neither move a message nor remove one by its number. Apple's can do the second. |
+| `the message was sent from this mailbox; a reply is written to a message the mailbox was sent` | A draft was asked for in answer to sent mail |
+| `the message has no address a reply can go to` | Its sender line does not hold exactly one plain address, written as a name and the address in angle brackets or as the address alone |
+| `writing a draft into this kind of mailbox is not built yet; it can only be recorded while the mailbox is in shadow mode` | A draft for an iCloud mailbox outside shadow mode |
 | `the tool failed and gave no result` | Something nobody foresaw. The log has the kind of error and where. |
 
 A tool waits at most 20 seconds for a provider.
@@ -326,6 +445,11 @@ A tool waits at most 20 seconds for a provider.
 - **A change is kept in `mail_actions`**, made or only recorded
   ([what is recorded](#what-is-recorded)). The answer of such a tool holds the mailbox's
   ID, the message's ID, the labels and whether it was applied.
+- **A draft is kept in `mail_drafts`, and its text in `message_content`.** The tool's
+  answer, the worker's log, the audit log and the run's rows hold none of the text: a
+  step keeps the hash of a call's arguments. The text does travel through Temporal's
+  history of the run, as every model request and tool call does
+  ([ORCHESTRATION.md](ORCHESTRATION.md)).
 - **The worker's log** holds `mail_action` with the mailbox's ID, which change it was and
   whether it was applied. It holds `mail_tool_refused` with the tool, the mailbox's ID and
   the sentence above, and `mail_tool_failed` with the kind of error and where it was raised.
@@ -399,6 +523,42 @@ look at the mailbox: the message is read, out of the inbox and under AF/check
 - It was run on both of the owner's mailboxes on 2026-12-09
   ([what it showed](#what-the-first-real-change-showed-2026-12-09)).
 
+### Trying the tool that writes a draft
+
+With `--draft` the command writes one reply into the drafts, in answer to the same kind of
+message, and sends nothing:
+
+1. Send the mailbox a message whose subject is exactly `agent-factory check`, and wait for
+   the next sync. A message that `--change` archived is no longer in the inbox, so this
+   needs one that is.
+2. Run:
+
+   ```sh
+   docker compose exec worker-personal python -m apps.worker.mail_probe personal_gmail --draft
+   ```
+
+```
+mail.create_draft: applied
+asked again: the same draft
+found again in the mailbox by its Message-ID: yes
+look at the mailbox: its drafts hold a reply to the message, once; nothing was sent, and the draft can be deleted
+```
+
+- **The text of the draft is fixed**, like the subject it looks for. It says that the
+  check wrote it and that nothing was sent.
+- **It asks for the same draft twice**, which is what a call made again does, and then
+  asks the mailbox whether it finds the draft by the `Message-ID` it was given. That last
+  line is what [a call that was cut off](#a-draft-in-a-gmail-mailbox-outside-shadow-mode)
+  relies on, and nothing but a real mailbox can show it.
+- **`no` on the last line** can mean that Gmail needs a moment before it finds a new
+  draft. Run again a minute later: the draft is not made a second time, and the question is
+  asked again. If it stays `no`, the lookup does not work as Google's pages suggest, and
+  that is worth reporting.
+- **While the mailbox is in shadow mode** the check prints `recorded only`, and the
+  mailbox is asked nothing.
+- **Afterwards** the draft can be deleted by hand. Nothing else was made, and the message
+  it answers is as it was.
+
 ## Things to know
 
 - **The tools read whatever the copy holds**, of the mailboxes an agent was given, and can
@@ -417,6 +577,19 @@ look at the mailbox: the message is read, out of the inbox and under AF/check
   stays marked for deletion until a mail program removes it.
 - **A change that ran into the time limit may have been made all the same**, without
   being recorded. The call that follows finds the message as it is by then.
+- **A message is answered while the copy holds it.** An archived Gmail message stays in
+  the copy and can still be answered. The copy of an iCloud mailbox lets go of an archived
+  message at the next sync, and the tools no longer find it. A triage that archives and
+  drafts has to draft first. Recorded in the plan for M5b.
+- **A mailbox whose own address is not plain ASCII writes no reply.** The tool fails, and
+  the worker's log says where. Addresses at Gmail and iCloud are plain.
+- **The same text in answer to the same message is one draft for good.** A second run
+  that writes the same words gets the first run's draft, also after the owner deleted it.
+  A changed word makes a new draft and leaves the old one in the mailbox: no tool deletes
+  a draft or changes one.
+- **A reply's subject is cut at 200 characters.** Gmail puts a draft into a conversation
+  by its thread and its subject, so a reply to a message with a longer subject may show
+  apart from it. Not seen on a real mailbox.
 - **An iCloud message costs a login.** That is fine for an agent that reads a few. The
   triage of M5b will read every new message, and should keep a connection open for a run
   of them. Recorded in the plan.
@@ -499,6 +672,22 @@ mailbox he sent it a message with the subject of the check.
 - **One real message of each mailbox has been changed, on purpose.** That is all. No run
   has called these tools on real mail, every mailbox is in shadow mode, and no agent
   exists yet.
+- **No real draft has been written.** `users.drafts.create` and `users.drafts.list` are
+  written from Google's reference and its guide to drafts, read on 2026-12-09, and tested
+  against the fake. [The check with `--draft`](#trying-the-tool-that-writes-a-draft) is
+  how to write the first one.
+- **That Gmail keeps the `Message-ID` a draft is given, and finds the draft by it.**
+  Gmail's help describes `rfc822msgid:` for messages, and the reference says a search of
+  drafts takes the same words. Neither says it for a draft made through the API, or how
+  soon after. The check asks exactly this. Until it has said yes, a call that was cut off
+  could leave the same draft twice.
+- **What Gmail answers when the thread a draft is to join is gone.** The code takes a
+  `404` for it, as for a message that is gone. Any other refusal is answered as a provider
+  that did not answer, and no draft is made.
+- **Whether Gmail shows the draft inside the conversation** of the message it answers,
+  and with the mailbox's own address as its sender. Google's guide says a draft joins a
+  thread when it names the thread, carries `In-Reply-To` and `References`, and its
+  subject matches.
 - **An archive on iCloud that is cut off between its steps** has been seen only against
   this project's own IMAP server. So has a copy that Apple does not confirm, and a server
   that can move a message.
@@ -528,10 +717,12 @@ mailbox he sent it a message with the subject of the check.
 | Reading one message and the labels from Gmail and over IMAP, leaving the message as it was | `tests/unit/test_mail_reading.py` |
 | Changing one message at Gmail: each of the three changes, a label made once, Gmail's own labels never given by name, nothing deleted | `tests/unit/test_mail_changing.py` |
 | Changing one message over IMAP: marking as read, filing under a label, no message lost when a step fails, no other message touched, every command on a short list | `tests/unit/test_imap_changing.py` |
-| The tools' definitions, the MCP server inside the worker, a connection for each call | `tests/unit/test_mail_server.py` |
-| Finding messages and labels in the copy, and the record of changes, with the worker's real role | `tests/db/test_mail_store.py` |
-| What the tools do, with a real database: every answer and every refusal, both providers, shadow mode and outside it, and an agent that uses them through the real workflow | `tests/db/workflows/test_mail_tools.py` |
+| A reply put together by code: one recipient taken from the message, a subject on one line, a `Message-ID` written exactly or not at all, nothing a sender wrote turned into a header, the same text the same draft | `tests/unit/test_mail_reply.py` |
+| Writing a draft at Gmail and finding it again: the one request, the thread, every answer that is not a draft, nothing sent | `tests/unit/test_mail_drafting.py` |
+| The tools' definitions, what a draft takes and does not take, the MCP server inside the worker, a connection for each call | `tests/unit/test_mail_server.py` |
+| Finding messages and labels in the copy, the record of changes and the record of drafts, with the worker's real role | `tests/db/test_mail_store.py` |
+| What the tools do, with a real database: every answer and every refusal, both providers, shadow mode and outside it, a draft made once when a call is cut off, and an agent that uses them through the real workflow | `tests/db/workflows/test_mail_tools.py` |
 | The `shadow` key of a mailbox | `tests/unit/test_mailboxes.py` |
-| The owner's check, and that with `--change` it changes the one message sent for it and no other | `tests/db/workflows/test_mail_probe.py` |
+| The owner's check, that with `--change` it changes the one message sent for it and no other, and that with `--draft` it writes one draft and sends nothing | `tests/db/workflows/test_mail_probe.py` |
 | A worker's tools as its settings build them | `tests/unit/test_worker_assembly.py` |
-| Each worker of the running stack starts with its six mail tools, and the check runs in its container | `tests/integration/test_stack.py` |
+| Each worker of the running stack starts with its seven mail tools, and the check runs in its container | `tests/integration/test_stack.py` |

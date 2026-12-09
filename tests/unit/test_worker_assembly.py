@@ -124,6 +124,7 @@ async def test_a_workers_tools_are_the_mail_tools_served_inside_it(space: Space)
             assert catalog.tools.names() == (
                 "mail.apply_labels",
                 "mail.archive",
+                "mail.create_draft",
                 "mail.get_message",
                 "mail.list_labels",
                 "mail.mark_read",

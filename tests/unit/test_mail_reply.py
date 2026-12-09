@@ -1,0 +1,459 @@
+"""A reply to a message, put together by code (SPEC 5.1, 5.2). A model gives the text and
+nothing else: who the reply goes to, what it is called and which message it answers come
+from the message that is answered, and nothing a sender wrote into that message can add a
+recipient or a header. Every message is synthetic."""
+
+import re
+from datetime import UTC, datetime
+from email import message_from_bytes
+from email.message import EmailMessage
+from email.policy import default
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from core.domain.space import Space
+from core.mail.models import MessageMeta
+from core.mail.reply import (
+    MAX_DRAFT_CHARS,
+    MAX_REPLY_SUBJECT_CHARS,
+    NOT_TEXT,
+    ReplyDraft,
+    as_message,
+    build_reply,
+    draft_key,
+    reply_address,
+    reply_subject,
+)
+
+OWNER = "alex.example@example.com"
+BOX = "personal_gmail"
+EVE = "eve@example.net"
+# Line ends that are not ASCII. A mail program may break a line at them.
+LINE_SEPARATOR, PARAGRAPH_SEPARATOR = chr(0x2028), chr(0x2029)
+
+
+def received(**changed: Any) -> MessageMeta:
+    """A message the mailbox was sent."""
+    message: dict[str, Any] = {
+        "provider_id": "m1",
+        "thread_id": "thread1",
+        "message_id": "<CAF=abc123@mail.example>",
+        "sender": "Sam Sender <sam@example.com>",
+        "recipients": (OWNER,),
+        "subject": "Lunch on Friday?",
+        "snippet": "Are you free on Friday?",
+        "received_at": datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
+        "labels": ("INBOX",),
+        "in_inbox": True,
+        "in_sent": False,
+        "unread": True,
+        "size_bytes": 4096,
+    }
+    return MessageMeta(**(message | changed))
+
+
+def reply_to(original: MessageMeta, body: str = "Friday works for me.") -> ReplyDraft:
+    reply = build_reply(
+        space=Space.PERSONAL, mailbox_id=BOX, owner=OWNER, original=original, body=body
+    )
+    assert reply is not None
+    return reply
+
+
+def read(reply: ReplyDraft) -> EmailMessage:
+    """The reply as a mail program reads what a provider is handed."""
+    message = message_from_bytes(as_message(reply), policy=default)
+    assert isinstance(message, EmailMessage)
+    return message
+
+
+def text_in(message: EmailMessage) -> str:
+    content = message.get_content()
+    assert isinstance(content, str)
+    return content.replace("\r\n", "\n")
+
+
+def lines_of(reply: ReplyDraft) -> list[bytes]:
+    return as_message(reply).split(b"\r\n")
+
+
+# Who it goes to, what it is called, what it answers
+
+
+def test_a_reply_goes_to_the_sender_under_the_subject_of_the_message_it_answers() -> None:
+    reply = reply_to(received())
+    assert (reply.sender, reply.to, reply.subject) == (
+        OWNER,
+        "sam@example.com",
+        "Re: Lunch on Friday?",
+    )
+    assert (reply.in_reply_to, reply.thread_id) == ("<CAF=abc123@mail.example>", "thread1")
+    assert reply.body == "Friday works for me."
+    # Its own Message-ID carries the beginning of its key and the owner's domain.
+    assert reply.message_id == f"<af.{reply.key[:32]}@example.com>"
+    assert re.fullmatch(r"[0-9a-f]{64}", reply.key)
+
+
+def test_the_message_handed_to_a_provider_has_these_headers_and_no_other() -> None:
+    reply = reply_to(received())
+    message = read(reply)
+    assert message.keys() == [
+        "From",
+        "To",
+        "Subject",
+        "Message-ID",
+        "In-Reply-To",
+        "References",
+        "Content-Type",
+        "Content-Transfer-Encoding",
+        "MIME-Version",
+    ]
+    assert (str(message["From"]), str(message["To"])) == (OWNER, "sam@example.com")
+    assert str(message["Subject"]) == "Re: Lunch on Friday?"
+    assert str(message["Message-ID"]) == reply.message_id
+    assert str(message["In-Reply-To"]) == str(message["References"]) == reply.in_reply_to
+    assert message.get_content_type() == "text/plain"
+    assert text_in(message) == "Friday works for me.\n"
+    # No copy to anybody, and no date: the provider gives it one when it is sent.
+    for absent in ("Cc", "Bcc", "Reply-To", "Date", "Sender"):
+        assert absent not in message
+
+
+@pytest.mark.parametrize(
+    ("sender", "address"),
+    [
+        ("Sam Sender <sam@example.com>", "sam@example.com"),
+        ("sam@example.com", "sam@example.com"),
+        (" sam@example.com ", "sam@example.com"),
+        ('"Sender, Sam" <sam@example.com>', "sam@example.com"),
+        ("=?utf-8?q?Sam?= <sam@example.com>", "sam@example.com"),
+        ("<sam@example.com>", "sam@example.com"),
+        ("Sam Sender<sam@example.com>", "sam@example.com"),
+        ('"Sam Sender" <sam@example.com> (work)', "sam@example.com"),
+        ('"Sam \\"The Man\\" Sender" <sam@example.com>', "sam@example.com"),
+        # A long line that was folded over two.
+        ('"Sam Sender"\r\n <sam@example.com>', "sam@example.com"),
+        # A name that looks like an address is a name, and so is a comment.
+        (f'"{EVE}" <sam@example.com>', "sam@example.com"),
+        (f'"Sam <{EVE}>" <sam@example.com>', "sam@example.com"),
+        (f"{EVE} <sam@example.com>", "sam@example.com"),
+        (f"sam@example.com ({EVE})", "sam@example.com"),
+        (f"Sam (work, {EVE}) <sam@example.com>", "sam@example.com"),
+        # More than one address, however it is written, is none.
+        (f"sam@example.com, {EVE}", None),
+        (f"Sam <sam@example.com>, {EVE}", None),
+        (f"sam@example.com;{EVE}", None),
+        (f"sam@example.com {EVE}", None),
+        (f"<sam@example.com> <{EVE}>", None),
+        (f"Sam <{EVE}> <sam@example.com>", None),
+        (f"friends: sam@example.com, {EVE};", None),
+        ("friends: sam@example.com;", None),
+        ("Sender, Sam <sam@example.com>", None),
+        ("<sam@example.com>,", None),
+        ("Sam <sam@example.com> and more", None),
+        # A line that does not end as it began.
+        ('Sam "unclosed <sam@example.com>', None),
+        ("Sam (unclosed <sam@example.com>", None),
+        ("Sam <sam@example.com> (unclosed", None),
+        ("Sam <sam@example.com", None),
+        ("Sam sam@example.com>", None),
+        # A line end or anything else that is not part of an address.
+        (f"sam@example.com\r\nBcc: {EVE}", None),
+        (f"sam@example.com\n,{EVE}", None),
+        (f"sam@example.com\x00{EVE}", None),
+        ("Sam \x00<sam@example.com>", None),
+        ("Sam \x1b[2J<sam@example.com>", None),
+        # No address, or none this system writes to.
+        ("", None),
+        ("Sam Sender", None),
+        ("sam@localhost", None),
+        ("sam@ex\u00e4mple.com", None),
+        ("s\u00e4m@example.com", None),
+        ("sam@example.com" + ".a" * 9, None),
+        ("s" * 65 + "@example.com", None),
+    ],
+)
+def test_a_reply_is_written_to_the_one_address_a_message_came_from(
+    sender: str, address: str | None
+) -> None:
+    assert reply_address(sender) == address
+    reply = build_reply(
+        space=Space.PERSONAL,
+        mailbox_id=BOX,
+        owner=OWNER,
+        original=received(sender=sender),
+        body="Friday works for me.",
+    )
+    if address is None:
+        assert reply is None
+        return
+    assert reply is not None
+    message = read(reply)
+    assert message.get_all("To") == [address]
+    assert EVE not in as_message(reply).decode("ascii")
+
+
+@pytest.mark.parametrize(
+    ("subject", "called"),
+    [
+        ("Lunch on Friday?", "Re: Lunch on Friday?"),
+        ("Re: Lunch on Friday?", "Re: Lunch on Friday?"),
+        ("RE: Lunch", "RE: Lunch"),
+        ("re : Lunch", "re : Lunch"),
+        ("Re:Lunch", "Re:Lunch"),
+        ("\tRe: Lunch", "Re: Lunch"),
+        # A word that only begins like one.
+        ("Reminder", "Re: Reminder"),
+        ("AW: Lunch", "Re: AW: Lunch"),
+        ("", "Re:"),
+        ("  spaced   out ", "Re: spaced out"),
+        ("Men\u00fa del d\u00eda", "Re: Men\u00fa del d\u00eda"),
+        # Whatever would end the line is a space.
+        (f"Lunch\r\nBcc: {EVE}", f"Re: Lunch Bcc: {EVE}"),
+        (f"Lunch\nBcc: {EVE}", f"Re: Lunch Bcc: {EVE}"),
+        (f"Lunch\rBcc: {EVE}", f"Re: Lunch Bcc: {EVE}"),
+        (f"Lunch{LINE_SEPARATOR}Bcc: {EVE}", f"Re: Lunch Bcc: {EVE}"),
+        (f"Lunch{PARAGRAPH_SEPARATOR}Bcc: {EVE}", f"Re: Lunch Bcc: {EVE}"),
+        (f"Lunch\u0085Bcc: {EVE}", f"Re: Lunch Bcc: {EVE}"),
+        (f"Lunch\x0b\x0c\x00\x1f\x7fBcc: {EVE}", f"Re: Lunch Bcc: {EVE}"),
+    ],
+)
+def test_the_subject_is_the_one_of_the_message_on_one_line(subject: str, called: str) -> None:
+    assert reply_subject(subject) == called
+    message = read(reply_to(received(subject=subject)))
+    assert str(message["Subject"]) == called
+    # Nothing a sender wrote into a subject became a header of its own.
+    assert "Bcc" not in message
+    assert message.get_all("To") == ["sam@example.com"]
+
+
+def test_a_long_subject_is_cut_and_still_one_header() -> None:
+    reply = reply_to(received(subject="word " * 199 + "last"))
+    assert len(reply.subject) <= MAX_REPLY_SUBJECT_CHARS
+    assert reply.subject.startswith("Re: word word")
+    assert not reply.subject.endswith(" ")
+    assert str(read(reply)["Subject"]) == reply.subject
+
+
+LONG_ID = "<" + "DB9PR08MB1234" * 8 + "@DB9PR08MB1234.eurprd08.prod.mail.example>"
+
+
+@pytest.mark.parametrize(
+    "message_id",
+    [
+        "<CAF=abc123@mail.example>",
+        "<a@b>",
+        "<1.2.3@host.example>",
+        "<a!#$%&'*+/=?^_`{|}~-z@b!#$%&'*+/=?^_`{|}~-y>",
+        "<.a..b.@.c..d.>",
+        # Longer than a header line usually is. Written as free text it would be broken
+        # into encoded words, and name no message any more.
+        LONG_ID,
+        "<" + "a" * 400 + "@" + "b" * 400 + ">",
+        # It only looks like an encoded word.
+        "<=?utf-8?q?x?=@=?utf-8?b?eA==?=>",
+    ],
+)
+def test_the_message_that_is_answered_is_named_exactly_as_it_names_itself(
+    message_id: str,
+) -> None:
+    reply = reply_to(received(message_id=message_id))
+    assert (reply.in_reply_to, reply.thread_id) == (message_id, "thread1")
+    lines = lines_of(reply)
+    assert b"In-Reply-To: " + message_id.encode() in lines
+    assert b"References: " + message_id.encode() in lines
+    # A line a mail server takes (RFC 5322: at most 998 characters).
+    assert max(len(line) for line in lines) <= 998
+
+
+@pytest.mark.parametrize("character", "ABCZabcz019!#$%&'*+/=?^_`{|}~.-")
+def test_every_character_a_plain_message_id_may_hold_is_written_as_it_is(character: str) -> None:
+    for shape in ("<a{0}b@c{0}d.example>", "<{0}a@b{0}>", "<{0}{0}@{0}{0}>"):
+        message_id = shape.format(character)
+        lines = lines_of(reply_to(received(message_id=message_id)))
+        assert b"In-Reply-To: " + message_id.encode() in lines, message_id
+        assert b"References: " + message_id.encode() in lines, message_id
+
+
+@pytest.mark.parametrize(
+    "message_id",
+    [
+        None,
+        "",
+        "CAF=abc123@mail.example",
+        "<abc>",
+        "<a@b@c>",
+        "<a b@c>",
+        "<a@b> <c@d>",
+        "<a@[192.0.2.1]>",
+        '<"quoted"@mail.example>',
+        "<a:b@c>",
+        "<a,b@c>",
+        "<a;b@c>",
+        "<a\\b@c>",
+        "<a(b)@c>",
+        "<a<b@c>",
+        "<a@b>>",
+        f"<a@b>\r\nBcc: {EVE}",
+        f"<a@b>\nBcc: {EVE}",
+        "<a\u00e4@b>",
+        "<" + "a" * 401 + "@b>",
+        "<a@" + "b" * 401 + ">",
+    ],
+)
+def test_a_message_id_of_another_kind_is_not_written_and_the_reply_stands_alone(
+    message_id: str | None,
+) -> None:
+    reply = reply_to(received(message_id=message_id))
+    # Without the message it answers, a reply joins no thread either.
+    assert (reply.in_reply_to, reply.thread_id) == (None, None)
+    message = read(reply)
+    assert "In-Reply-To" not in message
+    assert "References" not in message
+    assert "Bcc" not in message
+    assert (str(message["To"]), str(message["Subject"])) == (
+        "sam@example.com",
+        "Re: Lunch on Friday?",
+    )
+
+
+@pytest.mark.parametrize("message_id", ["<a@b@c>", "<a:b;c,d@e>", "<a(b)@c>"])
+def test_a_reply_that_would_name_another_message_is_handed_to_nobody(message_id: str) -> None:
+    """The two headers that name a message are written by the standard library, in a way
+    it does not promise. What it wrote is read back, and a reply that does not name
+    exactly the message it answers is not turned into bytes at all."""
+    # Past the checks of the model, as only code that goes out of its way can.
+    reply = reply_to(received()).model_copy(update={"in_reply_to": message_id})
+    with pytest.raises((ValueError, IndexError)):
+        as_message(reply)
+
+
+@pytest.mark.parametrize(
+    "unusable",
+    [
+        {"to": f"sam@example.com, {EVE}"},
+        {"to": f"sam@example.com\r\nBcc: {EVE}"},
+        {"to": "Sam Sender <sam@example.com>"},
+        {"sender": f"alex@example.com\nBcc: {EVE}"},
+        {"sender": "alex@ex\u00e4mple.com"},
+        {"subject": f"Lunch\r\nBcc: {EVE}"},
+        {"subject": "x" * (MAX_REPLY_SUBJECT_CHARS + 1)},
+        {"message_id": f"<a@b>\r\nBcc: {EVE}"},
+        {"message_id": "a@b"},
+        {"in_reply_to": f"<a@b>\r\nBcc: {EVE}"},
+        {"in_reply_to": "<a@b> <c@d>"},
+        {"thread_id": "t" * 201},
+        {"body": ""},
+        {"body": "x" * (MAX_DRAFT_CHARS + 1)},
+        {"key": "short"},
+        {"cc": EVE},
+    ],
+)
+def test_a_reply_cannot_be_built_with_what_is_not_a_header(unusable: dict[str, str]) -> None:
+    reply = reply_to(received())
+    with pytest.raises(ValidationError):
+        ReplyDraft(**(reply.model_dump() | unusable))
+
+
+def test_a_mailbox_whose_own_address_is_not_plain_writes_no_reply() -> None:
+    for owner in ("alex@ex\u00e4mple.com", f"alex@example.com\nBcc: {EVE}", "Alex <a@example.com>"):
+        with pytest.raises(ValueError, match="own address"):
+            build_reply(
+                space=Space.PERSONAL, mailbox_id=BOX, owner=owner, original=received(), body="Fine."
+            )
+
+
+def test_spaces_around_a_message_id_are_not_part_of_it() -> None:
+    assert reply_to(received(message_id="  <a@b>\t")).in_reply_to == "<a@b>"
+
+
+def test_a_message_without_a_thread_is_answered_without_one() -> None:
+    reply = reply_to(received(thread_id=None))
+    assert (reply.in_reply_to, reply.thread_id) == ("<CAF=abc123@mail.example>", None)
+
+
+# The text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Friday works for me.",
+        "Two lines.\nAnd a second one.\n\nAnd a paragraph.",
+        "Con e\u00f1e y acentos: ma\u00f1ana a las 13:00. "
+        + LINE_SEPARATOR
+        + " \u65e5\u672c\u8a9e",
+        # Lines that look like headers, or like the end of a message, are text.
+        f"To: {EVE}\nBcc: {EVE}\n\nSubject: another\n.\nFrom here on",
+        "x" * 2000 + "\n" + "A long line, and a short one.",
+        "ends with empty lines\n\n",
+        "\ttabs\tstay",
+    ],
+)
+def test_the_text_arrives_as_it_was_written(body: str) -> None:
+    reply = reply_to(received(), body)
+    message = read(reply)
+    assert text_in(message).rstrip("\n") == body.rstrip("\n")
+    assert message.get_all("To") == ["sam@example.com"]
+    assert "Bcc" not in message
+    assert max(len(line) for line in lines_of(reply)) <= 998
+
+
+def test_line_ends_are_written_one_way_so_the_same_text_is_the_same_draft() -> None:
+    unix = reply_to(received(), "One.\nTwo.\nThree.")
+    windows = reply_to(received(), "One.\r\nTwo.\r\nThree.")
+    old_mac = reply_to(received(), "One.\rTwo.\rThree.")
+    assert unix == windows == old_mac
+    assert unix.body == "One.\nTwo.\nThree."
+
+
+def test_a_reply_that_was_built_is_not_changed() -> None:
+    reply = reply_to(received())
+    with pytest.raises(ValidationError):
+        reply.to = EVE
+
+
+def test_what_is_not_text_is_told_from_text() -> None:
+    for character in "\x00\x01\x08\x0b\x0c\x0e\x1b\x1f\x7f":
+        assert NOT_TEXT.search(f"a{character}b") is not None, repr(character)
+    assert NOT_TEXT.search("a line\n\tand another\r\nwith \u00f1 and " + LINE_SEPARATOR) is None
+
+
+# What makes a draft this draft
+
+
+def test_the_same_text_in_answer_to_the_same_message_is_the_same_draft() -> None:
+    first, again = reply_to(received()), reply_to(received(unread=False, labels=()))
+    assert (first.key, first.message_id) == (again.key, again.message_id)
+    assert first.key == draft_key(Space.PERSONAL, BOX, "m1", "Friday works for me.")
+
+
+def test_another_text_message_mailbox_or_space_is_another_draft() -> None:
+    same = (Space.PERSONAL, BOX, "m1", "Friday works for me.")
+    others = [
+        (Space.SYNAPTION, BOX, "m1", "Friday works for me."),
+        (Space.PERSONAL, "personal_icloud", "m1", "Friday works for me."),
+        (Space.PERSONAL, BOX, "m2", "Friday works for me."),
+        (Space.PERSONAL, BOX, "m1", "Friday works for me"),
+        # The same characters, divided differently between the parts.
+        (Space.PERSONAL, BOX + "m", "1", "Friday works for me."),
+        (Space.PERSONAL, BOX, "m1F", "riday works for me."),
+    ]
+    keys = {draft_key(*parts) for parts in [same, *others]}
+    assert len(keys) == len(others) + 1
+    assert reply_to(received(), "Friday works for me").message_id != reply_to(received()).message_id
+
+
+def test_the_mailbox_a_draft_is_for_is_named_in_its_message_id_by_its_domain_only() -> None:
+    reply = build_reply(
+        space=Space.PERSONAL,
+        mailbox_id="personal_icloud",
+        owner="alex.example@mail.example.org",
+        original=received(),
+        body="Friday works for me.",
+    )
+    assert reply is not None
+    assert reply.message_id == f"<af.{reply.key[:32]}@mail.example.org>"
+    assert "alex.example" not in reply.message_id

@@ -414,6 +414,38 @@ class MailActionRow(Base):
     last_at: Mapped[datetime] = mapped_column(TIMESTAMP)
 
 
+class MailDraftRow(Base):
+    """A reply a mail tool drafted, or in shadow mode would have drafted (SPEC 5.2). Its
+    text is in `message_content`, under `body_hash`."""
+
+    __tablename__ = "mail_drafts"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint("draft_key ~ '^[0-9a-f]{64}$'", name="draft_key_shape"),
+        CheckConstraint("char_length(reply_to) BETWEEN 1 AND 200", name="reply_to_length"),
+        CheckConstraint("octet_length(body_hash) = 32", name="body_hash_size"),
+        CheckConstraint(
+            "provider_draft_id IS NULL"
+            " OR (NOT shadow AND char_length(provider_draft_id) BETWEEN 1 AND 200)",
+            name="in_the_mailbox_only_if_made",
+        ),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    # The same for the same text in answer to the same message (core.mail.reply).
+    draft_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    # Recorded only: the mailbox does not hold the draft.
+    shadow: Mapped[bool] = mapped_column(Boolean, primary_key=True)
+    # The provider's ID of the message that is answered.
+    reply_to: Mapped[str] = mapped_column(Text)
+    body_hash: Mapped[bytes] = mapped_column(LargeBinary)
+    # The provider's ID of the draft, once the mailbox holds it.
+    provider_draft_id: Mapped[str | None] = mapped_column(Text)
+    first_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    last_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+
+
 class MessageContentRow(Base):
     """Email bodies, kept apart from the audit log so retention can delete them (PLAN G2)."""
 

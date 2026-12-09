@@ -28,6 +28,7 @@ from integrations.mail.server import (
 from integrations.mail.tools import (
     APPLY_LABELS_TOOL,
     ARCHIVE_TOOL,
+    CREATE_DRAFT_TOOL,
     GET_MESSAGE_TOOL,
     LABEL_LIMIT,
     LIST_LABELS_TOOL,
@@ -39,6 +40,7 @@ from integrations.mail.tools import (
     WRITE_TOOLS,
     ApplyLabelsInput,
     ArchiveInput,
+    CreateDraftInput,
     GetMessageInput,
     ListLabelsInput,
     MarkReadInput,
@@ -88,6 +90,10 @@ class Work:
         self.asked.append(wanted)
         return ToolAnswer('{"did":"archive"}')
 
+    async def create_draft(self, wanted: CreateDraftInput) -> ToolAnswer:
+        self.asked.append(wanted)
+        return ToolAnswer('{"did":"create_draft"}')
+
 
 def serving(work: Work) -> McpToolServer:
     return McpToolServer.in_process(Space.PERSONAL, SERVER_NAME, MAIL_TOOLS, mail_server(work))
@@ -125,11 +131,12 @@ def test_three_mail_tools_read() -> None:
         assert tool.argument_limits == (MAILBOX_LIMIT,)
 
 
-def test_three_mail_tools_change_a_message_and_none_sends_or_deletes() -> None:
+def test_four_mail_tools_change_a_mailbox_and_none_sends_or_deletes() -> None:
     assert [tool.name for tool in WRITE_TOOLS] == [
         "mail.mark_read",
         "mail.apply_labels",
         "mail.archive",
+        "mail.create_draft",
     ]
     assert (*READ_TOOLS, *WRITE_TOOLS) == MAIL_TOOLS
     for tool in WRITE_TOOLS:
@@ -138,12 +145,12 @@ def test_three_mail_tools_change_a_message_and_none_sends_or_deletes() -> None:
         # Nothing leaves the mailbox, so a run that has read mail may still do it.
         assert tool.external_effect is False
         assert tool.returns_untrusted is False
-        # Doing one twice leaves the message as doing it once.
+        # Doing one twice leaves the mailbox as doing it once.
         assert tool.idempotent is True
         assert tool.argument_limits[0] == MAILBOX_LIMIT
         assert "shadow mode" in tool.description
     # Only labelling takes labels, and which ones is for the policy engine too.
-    assert [tool.argument_limits[1:] for tool in WRITE_TOOLS] == [(), (LABEL_LIMIT,), ()]
+    assert [tool.argument_limits[1:] for tool in WRITE_TOOLS] == [(), (LABEL_LIMIT,), (), ()]
     assert (LABEL_LIMIT.argument, LABEL_LIMIT.permission, LABEL_LIMIT.match) == (
         "labels",
         "label_prefixes",
@@ -180,6 +187,57 @@ def test_the_tools_take_no_label_that_is_not_this_systems_own(labels: Any) -> No
     arguments = {"mailbox_id": "personal_gmail", "message_id": "m1", "labels": labels}
     with pytest.raises(ToolArgumentsError):
         APPLY_LABELS_TOOL.validate_arguments(arguments)
+
+
+def test_a_draft_is_a_message_to_answer_and_a_text_and_nothing_else() -> None:
+    """Who a reply goes to and what it is called are not the model's to say, so the tool
+    has no argument for either."""
+    assert set(CreateDraftInput.model_fields) == {"mailbox_id", "message_id", "body"}
+    assert "Nothing is sent" in CREATE_DRAFT_TOOL.description
+    text = "Dear Sam,\n\n\tFriday works for me.\r\nSee you at one."
+    arguments = CREATE_DRAFT_TOOL.validate_arguments(
+        {"mailbox_id": "personal_gmail", "message_id": "m1", "body": text}
+    )
+    assert arguments == {"mailbox_id": "personal_gmail", "message_id": "m1", "body": text}
+    longest = {"mailbox_id": "personal_gmail", "message_id": "m" * 200, "body": "x" * 10_000}
+    assert CREATE_DRAFT_TOOL.validate_arguments(longest) == longest
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {},
+        {"body": ""},
+        {"body": " \n\t "},
+        {"body": "x" * 10_001},
+        {"body": 7},
+        {"body": ["Friday works for me."]},
+        # Not text.
+        {"body": "Friday\x00works"},
+        {"body": "Friday\x1b[2Jworks"},
+        {"body": "Friday\x08works"},
+        {"body": "Friday\x7fworks"},
+        # Everything else a message has is decided by code.
+        {"body": "Fine.", "to": "eve@example.net"},
+        {"body": "Fine.", "cc": "eve@example.net"},
+        {"body": "Fine.", "bcc": ["eve@example.net"]},
+        {"body": "Fine.", "subject": "Another subject"},
+        {"body": "Fine.", "reply_to": "eve@example.net"},
+        {"body": "Fine.", "thread_id": "thread9"},
+        {"body": "Fine.", "attachments": ["/etc/passwd"]},
+        {"body": "Fine.", "send": True},
+        {"body": "Fine.", "labels": ["AF/x"]},
+    ],
+)
+def test_a_draft_takes_a_text_and_no_recipient_subject_or_file(more: dict[str, Any]) -> None:
+    arguments = {"mailbox_id": "personal_gmail", "message_id": "m1", **more}
+    with pytest.raises(ToolArgumentsError):
+        CREATE_DRAFT_TOOL.validate_arguments(arguments)
+    for missing in ("mailbox_id", "message_id"):
+        without = {"mailbox_id": "personal_gmail", "message_id": "m1", "body": "Fine."}
+        del without[missing]
+        with pytest.raises(ToolArgumentsError):
+            CREATE_DRAFT_TOOL.validate_arguments(without)
 
 
 def test_labels_travel_as_a_list() -> None:
@@ -297,14 +355,17 @@ async def test_a_change_reaches_the_work_with_its_labels() -> None:
             ("mail.mark_read", {}, "mark_read"),
             ("mail.apply_labels", {"labels": ["AF/finance", "AF/travel"]}, "apply_labels"),
             ("mail.archive", {}, "archive"),
+            ("mail.create_draft", {"body": "Friday works for me."}, "create_draft"),
         ):
             output = await executor.execute(command(tool, message_id="m1", **more))
             # Each tool reaches the work that carries its name, and no other.
             assert (output.text, output.is_error) == (f'{{"did":"{did}"}}', False)
-    read, labelled, archived = work.asked
+    read, labelled, archived, drafted = work.asked
     assert isinstance(read, MarkReadInput)
     assert isinstance(labelled, ApplyLabelsInput)
     assert isinstance(archived, ArchiveInput)
+    assert isinstance(drafted, CreateDraftInput)
+    assert (drafted.message_id, drafted.body) == ("m1", "Friday works for me.")
     assert labelled.labels == ("AF/finance", "AF/travel")
     assert (archived.mailbox_id, archived.message_id) == ("personal_gmail", "m1")
 
