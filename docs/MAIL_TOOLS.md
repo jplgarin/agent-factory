@@ -210,17 +210,47 @@ mail.list_labels: 23 labels
   the tests exercise it: several calls at once, a call that takes too long, a connection
   that breaks. An update of the library that changes it would fail those tests.
 
+## What the first real read showed (2026-12-08)
+
+The check was run on the owner's machine a few minutes after M5a-4a was merged, on a
+personal Gmail mailbox and a personal iCloud mailbox: first on 10 and 3 messages, then on
+50 and 10. Nothing of this part had met a real mailbox before. The figures are what the
+second run printed.
+
+| | Gmail | iCloud |
+| --- | --- | --- |
+| Messages asked for, the newest | 50 | 10 |
+| Read | 50 | 10 |
+| Text as the sender wrote it | 39 | 9 |
+| Text taken out of a web page | 11 | 1 |
+| Text cut at the most one call hands over, 30,000 characters | 1 | 0 |
+| Shortest and longest text | 6 and over 30,000 characters | 6 and 21,465 characters |
+| Read only in part | 0 | 0 |
+| Labels listed | 15 | 4 marks |
+
+- **Every message was read.** Gmail's answer in `full` format carried the text of each of
+  the fifty inside it, and 256 KB reached the whole of each of the ten iCloud messages.
+- **The worker started with its three mail tools** and stayed healthy, with the mail server
+  inside it.
+- **Ten iCloud messages were read over ten logins in a row**, and Apple took them.
+- **The newest message of each mailbox has 6 characters of text.** The owner had sent a
+  message from the Gmail mailbox to the iCloud one that evening, so this is probably the
+  same message read through both providers. That was not confirmed.
+- **None of the sixty messages had a file, as far as the tools said.** Whether that is so
+  in the mailboxes was not checked. So a real message with a file is still to be seen.
+
 ## Not verified
 
-- **None of this has read a real mailbox.** The fakes answer with the shapes of Google's
-  reference and of RFC 3501. Real mail is more varied than any test: odd character sets,
-  broken pages, parts in an order nobody expects. The check above is there to find that
-  out, and what it shows is to be recorded here.
+- **Sixty real messages have been read, and real mail is more varied than that.** Odd
+  character sets, broken pages, parts in an order nobody expects. The fakes answer with the
+  shapes of Google's reference and of RFC 3501.
+- **A real message with a file**, one read only in part, and one that could not be read.
+  The sample held none, so these are seen only against the fakes.
 - **That Gmail gives every text part inside the answer.** Its reference says a part's data
-  can be handed out apart. How large a text has to be for that is not said.
+  can be handed out apart. How large a text has to be for that is not said. The fifty
+  messages read had theirs inside.
 - **That 256 KB reach the text of every iCloud message.** A message that carries its files
   before its text would be read without it, and would say that only its beginning was read.
-- **How Apple takes several logins in a few seconds.**
 
 ## Tests
 
