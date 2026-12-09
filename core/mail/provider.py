@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Protocol
 
 from core.mail.models import Changes, Listing, MessageContent, MessageMeta
+from core.mail.reply import ReplyDraft
 
 
 class MailError(Exception):
@@ -120,4 +121,19 @@ class MailWriter(Protocol):
         """Take the message out of the inbox. It stays in the mailbox. On a server that
         has folders and no labels, the message goes to the folder that is named like the
         label `under`, which has to be given."""
+        ...
+
+
+class MailDrafter(Protocol):
+    """Writes into a mailbox's drafts. Nothing here sends anything: a draft stays where it
+    is until the owner sends it or throws it away."""
+
+    async def find_draft(self, reply: ReplyDraft) -> str | None:
+        """The provider's ID of the draft that carries this reply's Message-ID, or None
+        if the mailbox holds none."""
+        ...
+
+    async def create_draft(self, reply: ReplyDraft) -> str | None:
+        """Put the reply into the mailbox's drafts. Returns the provider's ID of the
+        draft, or None if the message it answers no longer exists."""
         ...

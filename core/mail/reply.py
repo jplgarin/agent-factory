@@ -1,0 +1,199 @@
+"""A reply to a message, put together by code (SPEC 5.1, 5.2).
+
+A model writes the text of a reply and nothing else. Who the reply goes to, what it is
+called and which message it answers are taken from the message that is answered. So
+nothing a model was talked into can address mail to somebody else, and nothing a sender
+wrote into a header can add a recipient or a header of its own.
+
+A reply goes to the address the message came from. A `Reply-To` header is not looked at:
+the copy does not hold it, and a reply that goes where the sender's address says is the
+harder one to divert.
+
+A sender line is read here, by two patterns, and not by the standard library: what that
+makes of an odd line has changed between versions of Python, and a line this does not
+understand is simply not answered.
+"""
+
+import hashlib
+import re
+from email.headerregistry import HeaderRegistry, MessageIDHeader
+from email.message import EmailMessage
+from email.policy import SMTP, EmailPolicy
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from core.domain.space import Space
+from core.mail.models import MessageMeta
+
+MAX_DRAFT_CHARS = 10_000
+MAX_REPLY_SUBJECT_CHARS = 200
+KEY_CHARS = 64
+MAX_THREAD_ID_CHARS = 200
+# How much of the key a draft's Message-ID carries: 128 bits.
+_ID_KEY_CHARS = 32
+
+# One plain address, in ASCII. Stricter than what a mailbox may be configured with.
+_ADDRESS = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63}){1,8}"
+)
+# The two ways a sender line may be written: a name and the address in angle brackets, or
+# the address alone. A name may hold quoted text and comments. A comma or a semicolon
+# outside of those would begin a second address, and such a line is not understood.
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
+_COMMENT = r"\([^()]*\)"
+_NAMED = re.compile(rf'(?:{_QUOTED}|{_COMMENT}|[^"(),;<>])*<([^<>\s]+)>(?:\s*{_COMMENT})?')
+_BARE = re.compile(rf'([^\s"(),;<>]+)(?:\s*{_COMMENT})?')
+# A Message-ID of the plain kind (RFC 5322): the characters of a word and dots on both
+# sides of one `@`. Nearly every mail program writes these. A message with another kind
+# is answered without naming it, and the draft stands alone.
+_WORD = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]"
+_MESSAGE_ID = re.compile(rf"<{_WORD}{{1,400}}@{_WORD}{{1,400}}>")
+# Everything a header must not carry: line ends first of all.
+_NOT_IN_A_HEADER = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]+")
+_REPLY_PREFIX = re.compile(r"re\s*:", re.IGNORECASE)
+# Not text: everything below a space but a line end and a tab.
+NOT_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+class ReplyDraft(BaseModel):
+    """A reply that is ready to be put into a mailbox's drafts. Only `body` was written by
+    a model."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # The same for the same text in answer to the same message, whoever asks and when.
+    key: str = Field(pattern=rf"^[0-9a-f]{{{KEY_CHARS}}}$")
+    # The mailbox's own address.
+    sender: str
+    to: str
+    subject: str
+    body: str = Field(min_length=1, max_length=MAX_DRAFT_CHARS)
+    # The draft's own Message-ID. It carries the key, so that a draft that was made can
+    # be found again in the mailbox.
+    message_id: str
+    # The Message-ID of the message that is answered, if it has a usable one.
+    in_reply_to: str | None = None
+    # The provider's thread of that message, where the provider has threads.
+    thread_id: str | None = Field(default=None, max_length=MAX_THREAD_ID_CHARS)
+
+    @model_validator(mode="after")
+    def _fits_its_headers(self) -> Self:
+        """Whoever builds a reply, what becomes a header is of the shape of one."""
+        named = [self.message_id, *([self.in_reply_to] if self.in_reply_to is not None else [])]
+        if (
+            _ADDRESS.fullmatch(self.sender) is None
+            or _ADDRESS.fullmatch(self.to) is None
+            or any(_MESSAGE_ID.fullmatch(message_id) is None for message_id in named)
+            or _NOT_IN_A_HEADER.search(self.subject) is not None
+            or len(self.subject) > MAX_REPLY_SUBJECT_CHARS
+        ):
+            raise ValueError("not a reply a mail server takes")
+        return self
+
+
+def draft_key(space: Space, mailbox_id: str, provider_id: str, body: str) -> str:
+    """What makes a draft this draft: the message it answers and its text."""
+    digest = hashlib.sha256()
+    for part in (space.value, mailbox_id, provider_id, body):
+        encoded = part.encode()
+        # Each part with its length, so that no two sets of parts read the same.
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+    return digest.hexdigest()
+
+
+def reply_address(sender: str) -> str | None:
+    """The one address a message came from, or None if its sender line does not hold
+    exactly one, written in one of the two usual ways."""
+    # A long line is folded over several. Its line ends are spaces.
+    line = " ".join(sender.split())
+    if _NOT_IN_A_HEADER.search(line) is not None:
+        return None
+    found = _NAMED.fullmatch(line) or _BARE.fullmatch(line)
+    if found is None:
+        return None
+    address = found[1]
+    return address if _ADDRESS.fullmatch(address) else None
+
+
+def reply_subject(subject: str) -> str:
+    """`Re:` and the subject of the message that is answered, on one line."""
+    one_line = " ".join(_NOT_IN_A_HEADER.sub(" ", subject).split())
+    if _REPLY_PREFIX.match(one_line) is None:
+        one_line = f"Re: {one_line}".rstrip()
+    return one_line[:MAX_REPLY_SUBJECT_CHARS].rstrip()
+
+
+def text_of(body: str) -> str:
+    """A model's text with its line ends written one way."""
+    return body.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def build_reply(
+    *, space: Space, mailbox_id: str, owner: str, original: MessageMeta, body: str
+) -> ReplyDraft | None:
+    """The reply to `original` with this text, or None if the message has no address a
+    reply can go to. `owner` is the mailbox's own address."""
+    if _ADDRESS.fullmatch(owner) is None:
+        # A matter of the space's configuration, and not of the message.
+        raise ValueError("the mailbox's own address is not a plain one")
+    to = reply_address(original.sender)
+    if to is None:
+        return None
+    text = text_of(body)
+    key = draft_key(space, mailbox_id, original.provider_id, text)
+    answered = original.message_id.strip() if original.message_id else ""
+    in_reply_to = answered if _MESSAGE_ID.fullmatch(answered) else None
+    return ReplyDraft(
+        key=key,
+        sender=owner,
+        to=to,
+        subject=reply_subject(original.subject),
+        body=text,
+        message_id=f"<af.{key[:_ID_KEY_CHARS]}@{owner.rpartition('@')[2]}>",
+        in_reply_to=in_reply_to,
+        # A thread is joined by naming the message that is answered. Without that the
+        # draft stands alone.
+        thread_id=original.thread_id if in_reply_to else None,
+    )
+
+
+def _policy() -> "EmailPolicy[EmailMessage]":
+    # In quotes: the class takes its parameter in the type stubs only.
+    # Python writes a header it does not know as free text, and free text that is too
+    # long for one line as encoded words. A long Message-ID written like that names no
+    # message any more. These two headers hold a Message-ID and are written as one.
+    headers = HeaderRegistry()
+    for name in ("in-reply-to", "references"):
+        # The registry makes the header's class out of this one and its own base, as it
+        # does for `Message-ID` itself. The type stubs ask for the finished class.
+        headers.map_to_type(name, MessageIDHeader)  # pyright: ignore[reportArgumentType]
+    return SMTP.clone(header_factory=headers)
+
+
+_POLICY = _policy()
+
+
+def as_message(reply: ReplyDraft) -> bytes:
+    """The reply as a message a mail server takes (RFC 5322). It has no date: the
+    provider gives it one when it is sent."""
+    message = EmailMessage(policy=_POLICY)
+    message["From"] = reply.sender
+    message["To"] = reply.to
+    message["Subject"] = reply.subject
+    message["Message-ID"] = reply.message_id
+    if reply.in_reply_to is not None:
+        message["In-Reply-To"] = reply.in_reply_to
+        message["References"] = reply.in_reply_to
+    message.set_content(reply.body)
+    written = message.as_bytes()
+    if reply.in_reply_to is not None:
+        # How the standard library writes these two headers is its own business, and
+        # this relies on it. A reply that would name another message, or none, is not
+        # handed to anybody.
+        named = reply.in_reply_to.encode("ascii")
+        lines = written.split(b"\r\n")
+        if b"In-Reply-To: " + named not in lines or b"References: " + named not in lines:
+            raise ValueError("a Message-ID that was not written as it is")
+    return written
