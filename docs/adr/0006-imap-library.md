@@ -112,3 +112,44 @@ from fetching flags for a window.
   taken over, and new mail and mail that left were found. A kept message read again
   because its flags changed has not been seen yet
   ([MAIL_SYNC.md](../MAIL_SYNC.md#what-following-apples-record-showed-2026-12-08)).
+
+## Amendment 2026-12-09: what M5a-4c built
+
+The three tools that change a message now work on an iCloud mailbox
+([MAIL_TOOLS.md](../MAIL_TOOLS.md#what-a-tool-does-to-an-icloud-mailbox-outside-shadow-mode)).
+Where that departs from the items above, it says so here.
+
+- **Item 2, keywords: none is set, and `PERMANENTFLAGS` is not asked for.** This departs
+  from the item. A label has to be kept in the database in any case, for a server that
+  keeps no keywords, and whether Apple's keeps them was never measured. A keyword would
+  be a second place for the same fact. So `mail.apply_labels` changes nothing at the
+  server: it asks whether the message is there, and the label is kept in the record of
+  what the tools did (`mail_actions`). If a reason for keywords appears, such as a mail
+  program that shows them, this can be taken up again.
+- **Item 3, archive, is built as written.** A server with `MOVE` gets `UID MOVE`. Apple's
+  gets `UID COPY`, then `\Deleted` on that one message, then `UID EXPUNGE` of that one
+  UID. The message is marked only after the server has confirmed the copy with `COPYUID`
+  (RFC 4315) naming that message. The library does not hand back that confirmation, so
+  it is read from the connection underneath it, after throwing away any older one.
+- **Which folder.** The item says `AF/<category>` and not where the category comes from.
+  It is the label the message was given last, read from `mail_actions`. A message that
+  was given none is not archived, and the tool says that it needs a label first. The
+  folder is made if it is missing, and a folder that differs only in its letters is used
+  as it is.
+- **Item 4 holds, and goes further.** A plain `EXPUNGE` is never sent, and neither is
+  `CLOSE`, which does the same to a folder opened for writing. A connection ends with
+  `LOGOUT`. For a server with neither `MOVE` nor `UIDPLUS` the item says to record the
+  archive and do nothing. Built instead: the tool refuses, and nothing is recorded as
+  done. Apple's server has `UIDPLUS`, so this is not its case.
+- **A message marked `\Deleted` is not filed.** Its copy would carry the mark, and the
+  copy would be what another mail program removes.
+- **Item 5, `Message-ID` plus folder, is not built.** A message is still named by its
+  folder, the folder's `UIDVALIDITY` and its UID. A label is kept under that name, so a
+  folder that is numbered anew forgets the labels of its messages.
+- **A module of its own.** What changes a mailbox is in `integrations/mail/imap_changes.py`.
+  The sync and the tools that read use `integrations/mail/imap.py`, which still opens every
+  folder with `EXAMINE` and sends nothing that changes one.
+- **Tested** against the project's IMAP server on a local socket, which now does what
+  `EXPUNGE` and `CLOSE` do, so that a test would lose a message if either were sent.
+  **Not tried against Apple's server.** A first real change, made on purpose with the owner
+  looking, is in the plan for before shadow mode is switched off for a mailbox.

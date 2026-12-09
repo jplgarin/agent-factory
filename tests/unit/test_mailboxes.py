@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.space_config import ConfigFileError
-from core.domain.mail import CHANGEABLE, Mailbox, MailProviderKind
+from core.domain.mail import Mailbox, MailProviderKind
 from core.domain.space import Space
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "config.example"
@@ -97,24 +97,17 @@ def test_shadow_mode_is_switched_only_by_a_plain_true_or_false(tmp_path: Path, v
         load_mailboxes(write(tmp_path, text), Space.PERSONAL)
 
 
-def test_a_mailbox_whose_tools_are_not_built_cannot_leave_shadow_mode(tmp_path: Path) -> None:
-    text = "mailboxes: [{id: a, provider: icloud, address: a@example.org, shadow: false}]"
-    with pytest.raises(ConfigFileError) as raised:
-        load_mailboxes(write(tmp_path, text), Space.PERSONAL)
-    assert str(raised.value) == (
-        "spaces/personal/mailboxes.yaml: mailbox a: shadow mode cannot be switched off"
-        " for a mailbox of this kind yet"
+def test_a_mailbox_of_either_kind_can_leave_shadow_mode(tmp_path: Path) -> None:
+    text = (
+        "mailboxes:\n"
+        "  - {id: g, provider: gmail, address: g@example.com, shadow: false}\n"
+        "  - {id: a, provider: icloud, address: a@example.org, shadow: false}\n"
     )
-    # The model refuses it too, whoever builds one.
-    with pytest.raises(ValidationError):
-        Mailbox(
-            id="a",
-            space=Space.PERSONAL,
-            provider=MailProviderKind.ICLOUD,
-            address="a@example.org",
-            shadow=False,
-        )
-    assert {MailProviderKind.GMAIL} == CHANGEABLE
+    mailboxes = load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+    assert [(m.id, m.provider.value, m.shadow) for m in mailboxes] == [
+        ("g", "gmail", False),
+        ("a", "icloud", False),
+    ]
 
 
 SECRET_ADDRESS = "very.private@example.net"

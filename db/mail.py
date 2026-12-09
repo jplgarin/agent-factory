@@ -362,6 +362,37 @@ async def record_action(
     )
 
 
+async def label_given(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    provider_id: str,
+    *,
+    counting_shadow: bool,
+) -> str | None:
+    """The label a message was given last, or None if it was given none. This is for a
+    mailbox that has folders and no labels, where the record of what the tools did is
+    what keeps a message's label.
+
+    Of several labels given in one call, the first by name. With `counting_shadow`, a
+    label that was only recorded counts too: in shadow mode it is what tells where a
+    message would be filed. Without it, only a label given outside shadow mode does."""
+    query = select(MailActionRow.labels).where(
+        MailActionRow.space == space,
+        MailActionRow.mailbox_id == mailbox_id,
+        MailActionRow.provider_id == provider_id,
+        MailActionRow.action == MailAction.APPLY_LABELS.value,
+    )
+    if not counting_shadow:
+        query = query.where(MailActionRow.shadow.is_(False))
+    labels = (
+        await conn.execute(
+            query.order_by(MailActionRow.last_at.desc(), MailActionRow.labels).limit(1)
+        )
+    ).scalar_one_or_none()
+    return labels[0] if labels else None
+
+
 async def seen_since(
     conn: AsyncConnection, space: Space, mailbox_id: str, ids: Collection[str], since: datetime
 ) -> set[str]:

@@ -9,7 +9,8 @@ and only a message that is new or flagged differently is fetched.
 
 Nothing here changes the mailbox. A folder is opened with EXAMINE, which is read-only, a
 header is read with BODY.PEEK, which does not mark the message as read, and no command
-that stores, copies, moves, appends or expunges is ever sent.
+that stores, copies, moves, appends or expunges is ever sent. What changes a message is in
+`integrations/mail/imap_changes.py`, and neither the sync nor a tool that reads uses it.
 
 `imapclient` blocks, so every exchange with the server runs in a thread (ADR 0006).
 Nothing here logs or raises message content, a folder name or the password.
@@ -73,6 +74,8 @@ BODY_BYTES = 262_144
 MESSAGE_ITEMS = ("FLAGS", "INTERNALDATE", "RFC822.SIZE", HEADER_FIELDS)
 INBOX = "INBOX"
 INBOX_KEY = "inbox"
+# Between the parts of a folder's name, for a server that does not say what it uses.
+DEFAULT_SEPARATOR = "/"
 SENT_MARK = b"\\sent"
 SEEN = "\\Seen"
 # Set by the server for one session. It says nothing about the message.
@@ -284,13 +287,22 @@ def uid_sets(uids: Sequence[int]) -> Iterator[str]:
         yield ",".join(parts)
 
 
+def id_parts(provider_id: str) -> tuple[str, int, int] | None:
+    """What a message's ID names: the key of its folder, the folder's UIDVALIDITY and the
+    message's UID. None for something that is not an ID of a message here."""
+    found = _MESSAGE.fullmatch(provider_id)
+    if found is None:
+        return None
+    return found.group("key"), int(found["validity"]), int(found["uid"])
+
+
 def _refusal_code(text: str) -> str | None:
     found = _RESPONSE_CODE.search(text)
     return found.group(1) if found else None
 
 
 @contextmanager
-def _talking(what: str) -> Iterator[None]:
+def talking(what: str) -> Iterator[None]:
     """Turn whatever goes wrong in an exchange with the server into the provider's own
     error, with a fixed word for it. What the library's error says is dropped: it can
     quote the server's answer, and that can quote a message."""
@@ -312,6 +324,10 @@ class ImapSession:
         self._logged_in = False
         self._closed = False
         self._sent: str | None = None
+        # The folders there are, by their names without regard to case, and what the
+        # server puts between the parts of a folder's name. Known after a login.
+        self._folders: dict[str, str] = {}
+        self._separator = DEFAULT_SEPARATOR
         self._facts: ServerFacts | None = None
         # Where both folders stood at the login, if the server numbers every change.
         self._statuses: dict[str, FolderStatus] | None = None
@@ -350,6 +366,15 @@ class ImapSession:
     def _find_sent(self, client: Any) -> tuple[ServerFacts, str | None]:
         folders = client.list_folders()
         names = [str(name) for _, _, name in folders]
+        self._folders = {name.casefold(): name for name in names}
+        self._separator = next(
+            (
+                separator.decode("ascii", errors="replace")
+                for _, separator, _ in folders
+                if isinstance(separator, bytes) and len(separator) == 1
+            ),
+            DEFAULT_SEPARATOR,
+        )
         marked = [
             str(name)
             for flags, _, name in folders
@@ -406,7 +431,7 @@ class ImapSession:
         if self._closed:
             raise MailUnavailableError("closed")
         if self._client is None:
-            with _talking("no connection"):
+            with talking("no connection"):
                 self._client = self._connect(self._account)
             # Times as the server gives them, with their offset.
             self._client.normalise_times = False
@@ -416,7 +441,7 @@ class ImapSession:
                 raise MailUnavailableError("closed")
         if not self._logged_in:
             try:
-                with _talking("no answer"):
+                with talking("no answer"):
                     self._login(self._client)
                     facts, self._sent = self._find_sent(self._client)
                     self._statuses = self._read_statuses(self._client)
@@ -472,7 +497,7 @@ class ImapSession:
         if self._open_folder is not None and self._open_folder[0] == key:
             return self._open_folder
         name = INBOX if key == INBOX_KEY else self._sent
-        with _talking("no answer"):
+        with talking("no answer"):
             answer = self._client.select_folder(name, readonly=True)
         validity, exists = answer.get(b"UIDVALIDITY"), answer.get(b"EXISTS")
         if not isinstance(validity, int) or validity < 0:
@@ -563,7 +588,7 @@ class ImapSession:
             # new message has a number of change too, but finding new mail is not left
             # to an extension. RFC 3501: `n:*` also names the last message when its UID
             # is below n, hence the comparison.
-            with _talking("no answer"):
+            with talking("no answer"):
                 latest = self._client.search(f"UID {plan.old.uidnext}:*")
             new = sorted(uid for uid in map(int, latest) if uid >= plan.old.uidnext)
             kept = {
@@ -581,7 +606,7 @@ class ImapSession:
             if plan.above is None and kept and plan.old.exists != exists - len(new):
                 present: set[int] = set()
                 for uid_set in uid_sets(sorted(kept)):
-                    with _talking("no answer"):
+                    with talking("no answer"):
                         present.update(int(uid) for uid in self._client.search(f"UID {uid_set}"))
                 removed = sorted(kept - present)
             rest = [uid for uid in changed if plan.above is None or uid > plan.above]
@@ -614,14 +639,14 @@ class ImapSession:
             if (key, since) not in self._windows:
                 # Asked once per connection. RFC 3501: SINCE goes by the day a message
                 # arrived, so the window is counted in whole days.
-                with _talking("no answer"):
+                with talking("no answer"):
                     uids = self._client.search(["SINCE", since])
                 self._windows[(key, since)] = sorted((int(uid) for uid in uids), reverse=True)
             rest = [uid for uid in self._windows[(key, since)] if below is None or uid < below]
             chunk = rest[:size]
             flags: dict[int, tuple[str, ...]] = {}
             if chunk:
-                with _talking("no answer"):
+                with talking("no answer"):
                     answer = self._client.fetch(chunk, ["FLAGS"])
                 flags = {
                     int(uid): flag_names(item.get(b"FLAGS", ()))
@@ -642,15 +667,15 @@ class ImapSession:
 
     def message(self, provider_id: str) -> MessageMeta | None:
         """One message without its body, or None if it is no longer there."""
-        found = _MESSAGE.fullmatch(provider_id)
-        if found is None:
+        named = id_parts(provider_id)
+        if named is None:
             return None
-        key, validity, uid = found.group("key"), int(found["validity"]), int(found["uid"])
+        key, validity, uid = named
         with self._busy:
             if key not in self._keys() or self._examine(key) != validity:
                 # A name from before the folder was numbered anew, or of another folder.
                 return None
-            with _talking("no answer"):
+            with talking("no answer"):
                 answer = self._client.fetch([uid], list(MESSAGE_ITEMS))
             item = answer.get(uid)
             if not isinstance(item, dict):
@@ -663,14 +688,14 @@ class ImapSession:
     def content(self, provider_id: str) -> MessageContent | None:
         """What a message says, or None if it is no longer there. Its beginning is read
         with BODY.PEEK, which does not mark it as read."""
-        found = _MESSAGE.fullmatch(provider_id)
-        if found is None:
+        named = id_parts(provider_id)
+        if named is None:
             return None
-        key, validity, uid = found.group("key"), int(found["validity"]), int(found["uid"])
+        key, validity, uid = named
         with self._busy:
             if key not in self._keys() or self._examine(key) != validity:
                 return None
-            with _talking("no answer"):
+            with talking("no answer"):
                 answer = self._client.fetch([uid], [f"BODY.PEEK[]<0.{BODY_BYTES}>", "RFC822.SIZE"])
             item = answer.get(uid)
             if not isinstance(item, dict):

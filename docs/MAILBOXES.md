@@ -51,10 +51,10 @@ mailboxes:
 - A space can hold **one iCloud mailbox**, because it is given one iCloud password.
 - **A mailbox is in shadow mode unless its entry says `shadow: false`**
   ([MAIL_TOOLS.md](MAIL_TOOLS.md#shadow-mode)). Only a plain `true` or `false` is taken: a
-  number or a word in quotes is refused, and not read as one or the other. `shadow: false`
-  is refused for an iCloud mailbox, whose tools are not built yet. Because the file is read
-  each time, the line counts from the next call of a tool, and `af mailboxes` shows the
-  mailbox as `LIVE`.
+  number or a word in quotes is refused, and not read as one or the other. Because the
+  file is read each time, the line counts from the next call of a tool, and
+  `af mailboxes` shows the mailbox as `LIVE`. What the tools then do to an iCloud mailbox
+  is not what they do to a Gmail mailbox: it has folders and no labels.
 
 ## Secrets in the database
 

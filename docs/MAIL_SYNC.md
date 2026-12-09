@@ -182,7 +182,8 @@ is `imapclient` (ADR 0006). A real iCloud mailbox was first connected on 2026-12
   read-only, and never with `SELECT`. A header is read with `BODY.PEEK`, which does not mark
   the message as read. Nothing is stored, flagged, copied, moved, appended or expunged. A
   test runs a sync against an IMAP server that writes down every command, and checks the
-  list.
+  list. The mail tools that change a message use connections of their own, in a module
+  the sync does not use ([MAIL_TOOLS.md](MAIL_TOOLS.md#what-a-tool-does-to-an-icloud-mailbox-outside-shadow-mode)).
 - **Two folders are copied: `INBOX` and the folder of sent mail.** That one is the folder
   named as `sent_folder` in `mailboxes.yaml`, if there is such a folder, and otherwise the
   folder the server marks as `\Sent`. No name is guessed. If neither exists, nothing is
@@ -641,9 +642,9 @@ is marked as gone. Still open:
   and the next run's line `mailbox_synced` has 1 fetched.
 - **What Apple answers to a wrong password**, and whether it carries a code. The first
   login was accepted, so no refusal has been seen.
-- **Whether custom keywords can be kept** (`PERMANENTFLAGS`, ADR 0006 item 2). It takes
-  opening a folder for writing, which this part never does. It is measured with the mail
-  tools.
+- **Whether custom keywords can be kept** (`PERMANENTFLAGS`, ADR 0006 item 2). Never
+  measured, and no longer needed: the mail tools set no keyword (ADR 0006, amendment of
+  2026-12-09).
 - **How Apple takes a login every 5 minutes** over days. Mail programs that check on a
   timer do the same.
 - **That the project's own IMAP server behaves like Apple's everywhere.** It was written

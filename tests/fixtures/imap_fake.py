@@ -2,7 +2,13 @@
 
 It speaks the part of IMAP4rev1 that reading a mailbox takes, the way RFC 3501 words it,
 and writes down every command it is sent. A test can therefore say which commands a sync
-uses, and that it never sends one that changes the mailbox. Everything in it is synthetic.
+uses, and that it never sends one that changes the mailbox.
+
+It also speaks what changing one message takes: STORE, COPY with its confirmation and UID
+EXPUNGE (RFC 4315), MOVE for a server that offers it (RFC 6851), CREATE and SUBSCRIBE. And
+it does what EXPUNGE and CLOSE do to a folder opened for writing, which is to remove every
+message marked for deletion: a test can show that nothing sends them by a message that is
+still there. Everything in it is synthetic.
 """
 
 import re
@@ -64,6 +70,12 @@ MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 READING = frozenset(
     {"CAPABILITY", "LOGIN", "LIST", "STATUS", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
 )
+# What changing one message may take besides. Nothing else is ever to be sent: not EXPUNGE
+# or CLOSE, which remove whatever is marked for deletion, and not DELETE, RENAME or APPEND.
+CHANGING = frozenset(
+    {"SELECT", "UID STORE", "UID COPY", "UID EXPUNGE", "UID MOVE", "CREATE", "SUBSCRIBE"}
+)
+DELETED = "\\Deleted"
 # What Apple's server announces without the record of changes: a server that is kept up to
 # date by passes.
 WITHOUT_RECORD = tuple(name for name in AFTER_LOGIN if name not in ("CONDSTORE", "QRESYNC"))
@@ -73,6 +85,9 @@ _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"|(\S+)')
 _FETCH = re.compile(r"(?P<set>[0-9,:*]+) \((?P<items>.*)\)")
 # RFC 3501: a part of the message, from an octet on and so many octets long.
 _BODY = re.compile(r"BODY\.PEEK\[\]<(?P<start>\d+)\.(?P<length>\d+)>")
+_STORE = re.compile(
+    r"(?P<set>[0-9,:*]+) (?P<how>[+-]?)FLAGS(?P<silent>\.SILENT)? \((?P<flags>[^)]*)\)"
+)
 _FIELDS = re.compile(r"BODY\.PEEK\[HEADER\.FIELDS \((?P<names>[^)]*)\)\]")
 
 
@@ -146,6 +161,8 @@ class _Connection(socketserver.StreamRequestHandler):
             fake.connections += 1
         self._send(fake.greeting)
         selected: FakeFolder | None = None
+        # Whether the open folder was opened for writing.
+        writable = False
         authenticated = False
         # RFC 7162: once a client has asked about numbers of change, the server says
         # them wherever it speaks of a message or a folder.
@@ -212,11 +229,29 @@ class _Connection(socketserver.StreamRequestHandler):
                 self._send(f"{tag} OK NOOP completed")
             elif verb == "LIST":
                 with fake.lock:
+                    between = fake.separator
                     listed = [
-                        f'* LIST ({" ".join(("\\HasNoChildren", *folder.marks))}) "/" "{name}"'
+                        f"* LIST ({' '.join(('\\HasNoChildren', *folder.marks))})"
+                        f' "{between}" "{name}"'
                         for name, folder in fake.folders.items()
                     ]
                 self._send(*listed, f"{tag} OK LIST completed")
+            elif verb == "CREATE":
+                name = (_words(args) or [""])[0]
+                with fake.lock:
+                    taken = not name or name.casefold() in {n.casefold() for n in fake.folders}
+                    if not taken:
+                        fake.folders[name] = FakeFolder(name, uidvalidity=20 + len(fake.folders))
+                self._send(
+                    f"{tag} NO [ALREADYEXISTS] Mailbox exists" if taken else f"{tag} OK CREATE"
+                )
+            elif verb == "SUBSCRIBE":
+                name = (_words(args) or [""])[0]
+                with fake.lock:
+                    known = name in fake.folders
+                    if known:
+                        fake.subscribed.add(name)
+                self._send(f"{tag} OK SUBSCRIBE" if known else f"{tag} NO No such mailbox")
             elif verb == "STATUS":
                 with fake.lock:
                     status = self._status(fake, args)
@@ -233,6 +268,7 @@ class _Connection(socketserver.StreamRequestHandler):
                 if answer is None:
                     self._send(f"{tag} NO [NONEXISTENT] No such mailbox")
                 else:
+                    writable = verb == "SELECT"
                     self._send(*answer, f"{tag} OK [{_ACCESS[verb]}] {verb} completed")
             elif selected is None:
                 self._send(f"{tag} BAD No mailbox selected")
@@ -252,10 +288,125 @@ class _Connection(socketserver.StreamRequestHandler):
                     self._send(f"{tag} BAD Could not parse command")
                 else:
                     self._send(*fetched, f"{tag} OK FETCH completed")
+            elif verb == "UID STORE":
+                with fake.lock:
+                    stored = self._store(selected, args) if writable else None
+                if stored is None:
+                    self._send(f"{tag} NO Mailbox is read-only or the command is not understood")
+                else:
+                    self._send(*stored, f"{tag} OK STORE completed")
+            elif verb in ("UID COPY", "UID MOVE"):
+                with fake.lock:
+                    offered = verb == "UID COPY" or "MOVE" in fake.after_login
+                    moved = (
+                        self._copy(fake, selected, args, verb == "UID MOVE") if offered else None
+                    )
+                if not offered or (verb == "UID MOVE" and not writable):
+                    self._send(f"{tag} BAD Unknown command")
+                elif moved is None:
+                    self._send(f"{tag} NO [TRYCREATE] No such mailbox")
+                else:
+                    self._send(*moved[:-1], f"{tag} OK {moved[-1]}")
+            elif verb == "UID EXPUNGE":
+                with fake.lock:
+                    numbered_uids = "UIDPLUS" in fake.after_login
+                    gone = (
+                        self._expunge(fake, selected, set(self._wanted(selected, args.strip())))
+                        if numbered_uids and writable
+                        else None
+                    )
+                if gone is None:
+                    self._send(f"{tag} BAD Unknown command, or the mailbox is read-only")
+                else:
+                    self._send(*gone, f"{tag} OK EXPUNGE completed")
+            elif verb in ("EXPUNGE", "CLOSE"):
+                # What nothing here is ever to send. Both remove every message of the
+                # folder that somebody marked for deletion.
+                with fake.lock:
+                    gone = self._expunge(fake, selected, set(selected.messages)) if writable else []
+                if verb == "CLOSE":
+                    selected, writable = None, False
+                    self._send(f"{tag} OK CLOSE completed")
+                else:
+                    self._send(*gone, f"{tag} OK EXPUNGE completed")
             else:
-                # STORE, EXPUNGE, COPY, MOVE, APPEND and the rest: not spoken here. A test
-                # that finds one of them in `commands` has found a sync that writes.
+                # APPEND, DELETE, RENAME, a STORE or a COPY without UID, and the rest: not
+                # spoken here. A test that finds one in `commands` has found a mistake.
                 self._send(f"{tag} BAD Unknown command")
+
+    def _store(self, folder: FakeFolder, args: str) -> list[str] | None:
+        """Change the flags of messages. Returns what the server says about each, which
+        is nothing for a silent change, or None for a command it does not understand."""
+        match = _STORE.fullmatch(args.strip())
+        if match is None:
+            return None
+        flags, how = set(match["flags"].split()), match["how"]
+        order = sorted(folder.messages)
+        said: list[str] = []
+        for uid in self._wanted(folder, match["set"]):
+            found = folder.messages[uid]
+            before = set(found.flags)
+            found.flags = (
+                found.flags | flags if how == "+" else found.flags - flags if how == "-" else flags
+            )
+            if found.flags != before:
+                found.modseq = folder.changed()
+            if match["silent"] is None:
+                shown = " ".join(sorted(found.flags))
+                said.append(f"* {order.index(uid) + 1} FETCH (UID {uid} FLAGS ({shown}))")
+        return said
+
+    def _copy(
+        self, fake: "FakeImap", folder: FakeFolder, args: str, move: bool
+    ) -> list[str] | None:
+        """Copy messages into another folder, and for a move take them out of this one.
+        Returns the lines of the answer, the last of them for the tagged one, or None if
+        there is no such folder."""
+        words = _words(args)
+        target = fake.folders.get(words[1]) if len(words) == 2 else None
+        if target is None:
+            return None
+        pairs: list[tuple[int, int]] = []
+        for uid in self._wanted(folder, words[0]):
+            found = folder.messages[uid]
+            copy = FakeMessage(
+                target.uidnext,
+                list(found.headers),
+                set(found.flags),
+                found.internal,
+                found.size,
+                target.changed(),
+                found.raw,
+            )
+            target.messages[copy.uid] = copy
+            target.uidnext += 1
+            pairs.append((uid, copy.uid))
+        word = "MOVE" if move else "COPY"
+        if not pairs or not fake.confirms_copies or "UIDPLUS" not in fake.after_login:
+            # RFC 4315: no confirmation when nothing was copied.
+            return [f"{word} completed"]
+        source = fake.copy_names if fake.copy_names is not None else pairs[0][0]
+        code = f"[COPYUID {target.uidvalidity} {source} {pairs[0][1]}]"
+        if not move:
+            return [f"{code} COPY completed"]
+        # RFC 6851: the confirmation first, then each message as it leaves.
+        gone = self._expunge(fake, folder, {uid for uid, _ in pairs}, marked_only=False)
+        return [f"* OK {code} Moved", *gone, "MOVE completed"]
+
+    @staticmethod
+    def _expunge(
+        fake: "FakeImap", folder: FakeFolder, uids: set[int], *, marked_only: bool = True
+    ) -> list[str]:
+        """Remove messages for good and say so, each by the place it had at that moment."""
+        said: list[str] = []
+        for uid in sorted(uids & set(folder.messages), reverse=True):
+            if marked_only and DELETED not in folder.messages[uid].flags:
+                continue
+            said.append(f"* {sorted(folder.messages).index(uid) + 1} EXPUNGE")
+            del folder.messages[uid]
+            if fake.removal_is_numbered:
+                folder.changed()
+        return said
 
     @staticmethod
     def _opened(folder: FakeFolder, verb: str, numbered: bool) -> list[str]:
@@ -416,6 +567,14 @@ class FakeImap:
     removal_is_numbered: bool = True
     # Answer a fetch of a message's content without the content.
     leaves_out_the_body: bool = False
+    # What stands between the parts of a folder's name.
+    separator: str = "/"
+    # The folders a client asked to be shown.
+    subscribed: set[str] = field(default_factory=set[str])
+    # Say that a copy was made (RFC 4315). Without it the copy is made all the same.
+    confirms_copies: bool = True
+    # Name this message as the one copied, whichever was.
+    copy_names: int | None = None
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     stopping: threading.Event = field(default_factory=threading.Event, repr=False)
     _server: _Server | None = field(default=None, repr=False)

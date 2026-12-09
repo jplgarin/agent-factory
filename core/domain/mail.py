@@ -22,10 +22,6 @@ class MailProviderKind(StrEnum):
     ICLOUD = "icloud"
 
 
-# The kinds of mailbox the tools can change. An iCloud mailbox is not among them yet.
-CHANGEABLE = frozenset({MailProviderKind.GMAIL})
-
-
 class Mailbox(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -73,12 +69,6 @@ class Mailbox(BaseModel):
     def _imap_settings_only_for_imap(self) -> Self:
         if self.provider is not MailProviderKind.ICLOUD and (self.login or self.sent_folder):
             raise ValueError("login and sent_folder are for a mailbox read over IMAP")
-        return self
-
-    @model_validator(mode="after")
-    def _only_what_can_be_changed_leaves_shadow_mode(self) -> Self:
-        if not self.shadow and self.provider not in CHANGEABLE:
-            raise ValueError("shadow mode cannot be switched off for this kind of mailbox yet")
         return self
 
     @property

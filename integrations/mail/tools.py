@@ -257,14 +257,16 @@ MARK_READ_TOOL = _change(MARK_READ, "Mark one message as read.", MarkReadInput)
 APPLY_LABELS_TOOL = _change(
     APPLY_LABELS,
     "Give one message labels. The labels it already has stay. A label that does not exist"
-    " yet is made.",
+    " yet is made. In a mailbox that has folders and no labels, the label is kept by this"
+    " system and shows in the mailbox once the message is archived.",
     ApplyLabelsInput,
     LABEL_LIMIT,
 )
 ARCHIVE_TOOL = _change(
     ARCHIVE,
     "Take one message out of the inbox. The message is not deleted: it stays in the mailbox"
-    " and keeps its labels.",
+    " and keeps its labels. In a mailbox that has folders and no labels, it is moved into"
+    " the folder named like the label it was given last, so give it a label first.",
     ArchiveInput,
 )
 

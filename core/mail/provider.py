@@ -46,6 +46,11 @@ class MailUnavailableError(MailError):
     """No usable answer: the network, a server error or an unexpected reply."""
 
 
+class MailNotPossibleError(MailError):
+    """The mailbox's server has no safe way to do what was asked. Asking again changes
+    nothing."""
+
+
 class MailProvider(Protocol):
     @property
     def follows_changes(self) -> bool:
@@ -104,9 +109,15 @@ class MailWriter(Protocol):
 
     async def add_labels(self, provider_id: str, names: Sequence[str]) -> bool:
         """Give the message these labels, by the names the owner sees. A label that does
-        not exist yet is made."""
+        not exist yet is made.
+
+        Gmail has labels: a message carries any number of them and stays where it is. An
+        IMAP server has folders and no labels. There a label is kept by this system, and
+        this changes nothing at the server: it only says whether the message is there."""
         ...
 
-    async def archive(self, provider_id: str) -> bool:
-        """Take the message out of the inbox. It stays in the mailbox."""
+    async def archive(self, provider_id: str, under: str | None = None) -> bool:
+        """Take the message out of the inbox. It stays in the mailbox. On a server that
+        has folders and no labels, the message goes to the folder that is named like the
+        label `under`, which has to be given."""
         ...
