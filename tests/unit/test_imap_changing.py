@@ -376,11 +376,32 @@ async def test_a_confirmation_that_names_another_message_is_none(fake: FakeImap)
     assert {"UID STORE", "UID EXPUNGE"}.isdisjoint(fake.verbs())
 
 
-async def test_the_confirmation_of_an_earlier_copy_is_not_taken_for_this_one(
+async def test_a_confirmation_that_was_lying_around_is_not_taken_for_this_copy(
     fake: FakeImap,
 ) -> None:
-    """The connection keeps what the server said about a copy until it is asked. Two
-    messages filed on one connection: the first copy is confirmed, the second is not."""
+    """The connection keeps what the server said about a copy until somebody asks. Here
+    the server said it before any copy was asked for, naming this very message, and then
+    does not confirm the copy."""
+    uid = fake.deliver(flags=(SEEN,))
+    fake.said_on_opening = (f"* OK [COPYUID 21 {uid} 1] Left over",)
+    fake.confirms_copies = False
+    async with changing(fake) as writer:
+        with pytest.raises(MailUnavailableError, match=r"^a copy that was not confirmed$"):
+            await writer.archive(inbox(uid), FINANCE)
+    assert flags_in(fake, "INBOX") == {uid: {SEEN}}
+    assert {"UID STORE", "UID EXPUNGE"}.isdisjoint(fake.verbs())
+    # Confirmed for real, the same message is filed.
+    fake.confirms_copies = True
+    async with changing(fake) as writer:
+        assert await writer.archive(inbox(uid), FINANCE) is True
+    assert flags_in(fake, "INBOX") == {}
+
+
+async def test_the_confirmation_of_one_copy_does_not_count_for_the_next(
+    fake: FakeImap,
+) -> None:
+    """Two messages filed on one connection: the first copy is confirmed, the second is
+    not."""
     first, second = fake.deliver(subject="One"), fake.deliver(subject="Two")
     async with changing(fake) as writer:
         assert await writer.archive(inbox(first), FINANCE) is True

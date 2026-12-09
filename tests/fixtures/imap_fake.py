@@ -265,6 +265,8 @@ class _Connection(socketserver.StreamRequestHandler):
                     selected = fake.folders.get(name)
                     says = numbered and selected is not None and fake.numbers_changes(name)
                     answer = None if selected is None else self._opened(selected, verb, says)
+                    if answer is not None:
+                        answer.extend(fake.said_on_opening)
                 if answer is None:
                     self._send(f"{tag} NO [NONEXISTENT] No such mailbox")
                 else:
@@ -575,6 +577,8 @@ class FakeImap:
     confirms_copies: bool = True
     # Name this message as the one copied, whichever was.
     copy_names: int | None = None
+    # Lines the server adds, unasked, when a folder is opened.
+    said_on_opening: tuple[str, ...] = ()
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     stopping: threading.Event = field(default_factory=threading.Event, repr=False)
     _server: _Server | None = field(default=None, repr=False)
