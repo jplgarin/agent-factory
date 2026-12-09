@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 import structlog
@@ -83,6 +83,7 @@ from integrations.mail.imap import (
     Known,
     connect_tls,
 )
+from integrations.mail.imap_changes import ChangingSession, ImapWriter
 
 log = structlog.get_logger(__name__)
 
@@ -254,6 +255,10 @@ class GoogleAccess:
         log.error("mailbox_credential_refused", mailbox_id=credential.mailbox_id)
 
 
+class _Closed(Protocol):
+    async def close(self) -> None: ...
+
+
 class ImapAccess:
     """The app-specific password of this space's iCloud mailbox. It comes from the worker's
     environment, stays in this object, and goes nowhere but to the mail server over TLS."""
@@ -276,6 +281,11 @@ class ImapAccess:
         With `known`, which says what the copy holds, it can follow the server's record
         of changes where the server keeps one."""
         return ImapProvider(ImapSession(self.account_for(mailbox), self.connect), known=known)
+
+    def change(self, mailbox: Mailbox) -> ImapWriter:
+        """Something to change one message of the mailbox with. It connects when first
+        used, and must be closed."""
+        return ImapWriter(ChangingSession(self.account_for(mailbox), self.connect))
 
 
 class MailReach:
@@ -321,25 +331,27 @@ class MailReach:
             raise NoAccessError(SyncOutcome.NOT_CONFIGURED)
         return GmailProvider(self._http, self._access.source(mailbox.id))
 
-    def writer(self, mailbox: Mailbox) -> MailWriter:
-        """Something to change one message of the mailbox with, for a mail tool."""
-        if mailbox.provider is not MailProviderKind.GMAIL:
-            # A mailbox of any other kind cannot leave shadow mode, so no tool gets here
-            # with one. Should that ever change before its tools are built, it stops here.
-            raise NoAccessError(SyncOutcome.NOT_SUPPORTED)
-        return self.gmail(mailbox)
+    def labels_are_folders(self, mailbox: Mailbox) -> bool:
+        """Whether the mailbox's server has folders where Gmail has labels. There a
+        message's label is kept by this system and not by the server, and archiving the
+        message files it in the folder that is named like its label."""
+        return mailbox.provider is MailProviderKind.ICLOUD
 
-    def imap(
-        self, mailbox: Mailbox, mailboxes: Sequence[Mailbox], known: Known | None = None
-    ) -> ImapProvider:
-        """A provider for an iCloud mailbox, not yet connected."""
+    def _password(self, mailboxes: Sequence[Mailbox]) -> ImapAccess:
+        """The password for the space's iCloud mailbox, if it is clear whose it is."""
         if self._imap is None:
             raise NoAccessError(SyncOutcome.NOT_CONFIGURED)
         if sum(1 for other in mailboxes if other.provider is MailProviderKind.ICLOUD) > 1:
             # Which of them the one password belongs to, nothing here can tell. Trying it
             # on each would be a wrong password for all but one.
             raise NoAccessError(SyncOutcome.NOT_CONFIGURED, SEVERAL_ICLOUD)
-        return self._imap.open(mailbox, known)
+        return self._imap
+
+    def imap(
+        self, mailbox: Mailbox, mailboxes: Sequence[Mailbox], known: Known | None = None
+    ) -> ImapProvider:
+        """A provider for an iCloud mailbox, not yet connected."""
+        return self._password(mailboxes).open(mailbox, known)
 
     async def password_refused(self, mailbox_id: str, code: str | None) -> None:
         """The mail server refuses the password: note it, once, with an entry in the audit
@@ -365,28 +377,47 @@ class MailReach:
         log.error("mailbox_credential_refused", mailbox_id=mailbox_id)
 
     @asynccontextmanager
-    async def reading(
-        self, mailbox: Mailbox, mailboxes: Sequence[Mailbox]
-    ) -> AsyncIterator[MailReader]:
-        """Something to read one message of the mailbox with, for a mail tool. A password
+    async def _for_a_tool(self, mailbox: Mailbox, opened: _Closed) -> AsyncIterator[None]:
+        """Hold a connection to an iCloud mailbox while a mail tool uses it. A password
         the server refused is not tried, and one it refuses now is noted, the same as in
-        a sync. A connection that was opened is closed again."""
-        if mailbox.provider is not MailProviderKind.ICLOUD:
-            yield self.gmail(mailbox)
-            return
-        imap = self.imap(mailbox, mailboxes)
+        a sync. The connection is closed again, whatever happens."""
         try:
             async with self._engine.connect() as conn:
                 refused = await is_refused(conn, self._space, mailbox.id)
             if refused:
                 raise NoAccessError(SyncOutcome.CREDENTIAL_REFUSED)
             try:
-                yield imap
+                yield
             except MailCredentialRefusedError as error:
                 await self.password_refused(mailbox.id, _detail(error))
                 raise
         finally:
-            await imap.close()
+            await opened.close()
+
+    @asynccontextmanager
+    async def reading(
+        self, mailbox: Mailbox, mailboxes: Sequence[Mailbox]
+    ) -> AsyncIterator[MailReader]:
+        """Something to read one message of the mailbox with, for a mail tool."""
+        if mailbox.provider is not MailProviderKind.ICLOUD:
+            yield self.gmail(mailbox)
+            return
+        imap = self.imap(mailbox, mailboxes)
+        async with self._for_a_tool(mailbox, imap):
+            yield imap
+
+    @asynccontextmanager
+    async def changing(
+        self, mailbox: Mailbox, mailboxes: Sequence[Mailbox]
+    ) -> AsyncIterator[MailWriter]:
+        """Something to change one message of the mailbox with, for a mail tool. For an
+        iCloud mailbox that is a connection of its own, which a sync never uses."""
+        if mailbox.provider is not MailProviderKind.ICLOUD:
+            yield self.gmail(mailbox)
+            return
+        writer = self._password(mailboxes).change(mailbox)
+        async with self._for_a_tool(mailbox, writer):
+            yield writer
 
 
 def _utc_now() -> datetime:

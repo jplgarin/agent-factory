@@ -353,9 +353,9 @@ class GmailProvider:
     async def mark_read(self, provider_id: str) -> bool:
         return await self._modify(provider_id, remove=(UNREAD,))
 
-    async def archive(self, provider_id: str) -> bool:
+    async def archive(self, provider_id: str, under: str | None = None) -> bool:
         """Out of the inbox, which is what archiving is in Gmail. The message keeps its
-        other labels and stays in All Mail."""
+        labels and stays in All Mail, so there is nowhere to file it `under`."""
         return await self._modify(provider_id, remove=(INBOX,))
 
     async def add_labels(self, provider_id: str, names: Sequence[str]) -> bool:

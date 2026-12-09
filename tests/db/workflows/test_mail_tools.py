@@ -66,7 +66,7 @@ from tests.db.workflows.conftest import (
 )
 from tests.fixtures import imap_fake
 from tests.fixtures.gmail_fake import rate_limited
-from tests.fixtures.imap_fake import READING, SENT, plain_connect
+from tests.fixtures.imap_fake import CHANGING, READING, SENT, plain_connect
 from tests.unit.runtime_fakes import PRICES, Triage, call, final, reply
 
 PDF = b"%PDF-1.4 synthetic"
@@ -700,32 +700,270 @@ async def test_a_message_that_left_the_mailbox_since_is_gone_and_nothing_is_reco
     assert await recorded(bench, live) == []
 
 
-async def test_an_icloud_mailbox_only_records(
+# The same three on an iCloud mailbox, which has folders and no labels
+
+
+@pytest.fixture
+def icloud_live(mail_auth: MailAuth, icloud: str) -> str:
+    """The space's iCloud mailbox, with shadow mode switched off by its owner."""
+    mail_auth.set_shadow(icloud, False)
+    return icloud
+
+
+async def delivered(mail: MailAuth, box: str, folder: str = "INBOX") -> tuple[int, str]:
+    """A message in the mailbox and in its copy. Returns its UID and its ID."""
+    uid = mail.imap.deliver(folder, raw=crlf(written()))
+    await sync(mail, box)
+    key, validity = ("inbox", 7) if folder == "INBOX" else (sent_key(SENT), 9)
+    return uid, f"{key}.{validity}.{uid}"
+
+
+def in_folder(mail: MailAuth, folder: str) -> dict[int, set[str]]:
+    with mail.imap.lock:
+        found = mail.imap.folders.get(folder)
+        return {} if found is None else {uid: set(m.flags) for uid, m in found.messages.items()}
+
+
+async def test_in_shadow_mode_an_icloud_mailbox_is_not_asked_anything(
     bench: Bench, mail_auth: MailAuth, icloud: str
 ) -> None:
-    uid = mail_auth.imap.deliver(raw=crlf(written()))
-    await sync(mail_auth, icloud)
-    message_id = f"inbox.7.{uid}"
-    logins, commands = mail_auth.imap.logins, len(mail_auth.imap.commands)
-    for answer in await every_change(mail_auth.tools, icloud, message_id):
-        assert told(answer)["applied"] is False
+    uid, message_id = await delivered(mail_auth, icloud)
+    connections = mail_auth.imap.connections
+    answers = [told(a) for a in await every_change(mail_auth.tools, icloud, message_id)]
+    same = {"mailbox_id": icloud, "id": message_id, "applied": False}
+    same["note"] = mail_tools.SHADOW_NOTE
+    assert answers == [
+        same | {"action": "mark_read"},
+        same | {"action": "apply_labels", "labels": ["AF/finance", "AF/travel"]},
+        # Where the message would go: the folder of the label it was given.
+        same | {"action": "archive", "filed_under": "AF/finance"},
+    ]
+    assert mail_auth.imap.connections == connections
+    assert in_folder(mail_auth, "INBOX") == {uid: set()}
     assert await recorded(bench, icloud) == each(icloud, shadow=True, message_id=message_id)
-    # Its server was not asked anything.
-    assert (mail_auth.imap.logins, len(mail_auth.imap.commands)) == (logins, commands)
-    # No configuration can say otherwise. Should a mailbox of this kind arrive without
-    # shadow mode all the same, the tool stops before anything is changed or recorded.
-    with pytest.raises(ValueError, match="shadow mode cannot be switched off"):
-        mail_auth.set_shadow(icloud, False)
-    at = next(i for i, mailbox in enumerate(mail_auth.mailboxes) if mailbox.id == icloud)
-    mail_auth.mailboxes[at] = mail_auth.mailboxes[at].model_copy(update={"shadow": False})
-    other = f"inbox.7.{mail_auth.imap.deliver(raw=crlf(written()))}"
-    await sync(mail_auth, icloud)
+
+
+async def test_with_shadow_mode_off_an_icloud_message_is_read_labelled_and_filed(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    imap = mail_auth.imap
+    kept = imap.deliver(subject="Stays", flags=("\\Deleted",))
+    uid, message_id = await delivered(mail_auth, icloud_live)
+    commands = len(imap.commands)
+    read, labelled, filed = await every_change(mail_auth.tools, icloud_live, message_id)
+    same = {"mailbox_id": icloud_live, "id": message_id, "applied": True}
+    assert told(read) == same | {"action": "mark_read"}
+    # The label is this system's to keep, and the tool says so.
+    assert told(labelled) == same | {
+        "action": "apply_labels",
+        "labels": ["AF/finance", "AF/travel"],
+        "note": mail_tools.KEPT_NOTE,
+    }
+    assert told(filed) == same | {"action": "archive", "filed_under": "AF/finance"}
+    # Read, and moved into the folder of its label. What another mail program marked for
+    # deletion is where it was.
+    assert in_folder(mail_auth, "INBOX") == {kept: {"\\Deleted"}}
+    assert list(in_folder(mail_auth, "AF/finance").values()) == [{"\\Seen"}]
+    assert "AF/travel" not in imap.folders
+    with imap.lock:
+        sent = [command.split(" ")[0] for command in imap.commands[commands:]]
+        verbs = imap.verbs()
+    # Three connections, one for each change, each closed again.
+    assert (sent.count("LOGIN"), sent.count("LOGOUT")) == (3, 3)
+    assert verbs <= READING | CHANGING
+    assert {"EXPUNGE", "CLOSE"}.isdisjoint(verbs)
+    assert await recorded(bench, icloud_live) == each(
+        icloud_live, shadow=False, message_id=message_id
+    )
+    # The message has left the inbox, so the copy lets go of it at the next sync.
+    await sync(mail_auth, icloud_live)
+    found = told(await mail_auth.tools.search(SearchInput(mailbox_id=icloud_live)))
+    assert [m["id"] for m in found["messages"]] == [f"inbox.7.{kept}"]
+    for answer in await every_change(mail_auth.tools, icloud_live, message_id):
+        assert refusal(answer) == mail_tools.NO_SUCH_MESSAGE
+    assert uid not in in_folder(mail_auth, "INBOX")
+
+
+async def test_an_icloud_message_without_a_label_is_not_archived(
+    bench: Bench, mail_auth: MailAuth, icloud: str
+) -> None:
+    uid, message_id = await delivered(mail_auth, icloud)
+    wanted = ArchiveInput(mailbox_id=icloud, message_id=message_id)
+    connections = mail_auth.imap.connections
+    # In shadow mode as outside it: what is recorded is what would happen.
+    for shadow in (True, False):
+        mail_auth.set_shadow(icloud, shadow)
+        assert refusal(await mail_auth.tools.archive(wanted)) == mail_tools.NO_LABEL
+    # The sentence says what to do about it.
+    assert "mail.apply_labels" in mail_tools.NO_LABEL
+    assert mail_auth.imap.connections == connections
+    assert in_folder(mail_auth, "INBOX") == {uid: set()}
+    assert await recorded(bench, icloud) == []
+
+
+async def test_a_label_that_was_only_recorded_files_nothing_once_shadow_mode_is_off(
+    bench: Bench, mail_auth: MailAuth, icloud: str
+) -> None:
+    uid, message_id = await delivered(mail_auth, icloud)
+    labelled = ApplyLabelsInput(mailbox_id=icloud, message_id=message_id, labels=("AF/travel",))
+    wanted = ArchiveInput(mailbox_id=icloud, message_id=message_id)
+    assert told(await mail_auth.tools.apply_labels(labelled))["applied"] is False
+    assert told(await mail_auth.tools.archive(wanted))["filed_under"] == "AF/travel"
+    # The owner switches shadow mode off. The label was never given, only recorded.
+    mail_auth.set_shadow(icloud, False)
+    assert refusal(await mail_auth.tools.archive(wanted)) == mail_tools.NO_LABEL
+    assert in_folder(mail_auth, "INBOX") == {uid: set()}
+    # Given now, it counts.
+    assert told(await mail_auth.tools.apply_labels(labelled))["applied"] is True
+    assert told(await mail_auth.tools.archive(wanted)) == {
+        "mailbox_id": icloud,
+        "id": message_id,
+        "action": "archive",
+        "filed_under": "AF/travel",
+        "applied": True,
+    }
+    assert in_folder(mail_auth, "INBOX") == {}
+    assert len(in_folder(mail_auth, "AF/travel")) == 1
+    assert await recorded(bench, icloud) == [
+        (message_id, "apply_labels", ["AF/travel"], True),
+        (message_id, "archive", [], True),
+        (message_id, "apply_labels", ["AF/travel"], False),
+        (message_id, "archive", [], False),
+    ]
+
+
+async def test_an_icloud_message_is_filed_under_the_label_it_was_given_last(
+    mail_auth: MailAuth, icloud_live: str
+) -> None:
+    _, message_id = await delivered(mail_auth, icloud_live)
+    _, other_id = await delivered(mail_auth, icloud_live)
+
+    async def label(of: str, *labels: str) -> None:
+        wanted = ApplyLabelsInput(mailbox_id=icloud_live, message_id=of, labels=labels)
+        assert told(await mail_auth.tools.apply_labels(wanted))["applied"] is True
+
+    await label(message_id, "AF/travel")
+    await label(message_id, "AF/finance")
+    # Given again, a label is the one given last. Another message's label does not count.
+    await label(message_id, "AF/travel")
+    await label(other_id, "AF/zebra", "AF/apple")
+    filed = await mail_auth.tools.archive(
+        ArchiveInput(mailbox_id=icloud_live, message_id=message_id)
+    )
+    assert told(filed)["filed_under"] == "AF/travel"
+    # Of several labels given in one call, the first by name.
+    other = await mail_auth.tools.archive(ArchiveInput(mailbox_id=icloud_live, message_id=other_id))
+    assert told(other)["filed_under"] == "AF/apple"
+    assert len(in_folder(mail_auth, "AF/travel")) == 1
+    assert len(in_folder(mail_auth, "AF/apple")) == 1
+    assert {"AF/finance", "AF/zebra"}.isdisjoint(mail_auth.imap.folders)
+    assert in_folder(mail_auth, "INBOX") == {}
+
+
+async def test_sent_mail_of_an_icloud_mailbox_needs_no_label_and_stays(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    uid, message_id = await delivered(mail_auth, icloud_live, SENT)
+    wanted = ArchiveInput(mailbox_id=icloud_live, message_id=message_id)
+    assert told(await mail_auth.tools.archive(wanted)) == {
+        "mailbox_id": icloud_live,
+        "id": message_id,
+        "action": "archive",
+        "applied": True,
+    }
+    assert in_folder(mail_auth, SENT) == {uid: set()}
+    assert mail_auth.imap.verbs() <= READING
+    assert await recorded(bench, icloud_live) == [(message_id, "archive", [], False)]
+
+
+async def test_an_icloud_message_that_left_since_is_gone_and_nothing_is_recorded(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    uid, message_id = await delivered(mail_auth, icloud_live)
+    labelled = ApplyLabelsInput(mailbox_id=icloud_live, message_id=message_id, labels=LABELS)
+    assert told(await mail_auth.tools.apply_labels(labelled))["applied"] is True
+    # The owner deleted it, and the copy has not been told yet.
+    mail_auth.imap.remove("INBOX", uid)
+    for answer in await every_change(mail_auth.tools, icloud_live, message_id):
+        assert refusal(answer) == mail_tools.MESSAGE_GONE
+    assert await recorded(bench, icloud_live) == [
+        (message_id, "apply_labels", ["AF/finance", "AF/travel"], False)
+    ]
+    assert "AF/finance" not in mail_auth.imap.folders
+
+
+async def test_a_change_the_icloud_server_does_not_make_is_not_recorded_as_made(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    imap = mail_auth.imap
+    uid, message_id = await delivered(mail_auth, icloud_live)
+    labelled = ApplyLabelsInput(mailbox_id=icloud_live, message_id=message_id, labels=LABELS)
+    assert told(await mail_auth.tools.apply_labels(labelled))["applied"] is True
+    wanted = ArchiveInput(mailbox_id=icloud_live, message_id=message_id)
+    made = [(message_id, "apply_labels", ["AF/finance", "AF/travel"], False)]
+    with capture_logs():
+        # The server does not say that the copy exists: the message stays.
+        imap.confirms_copies = False
+        assert refusal(await mail_auth.tools.archive(wanted)) == mail_tools.NO_ANSWER
+        imap.confirms_copies = True
+        # It refuses a step.
+        imap.failing["UID COPY"] = "NO [OVERQUOTA] Quota exceeded"
+        assert refusal(await mail_auth.tools.archive(wanted)) == mail_tools.NO_ANSWER
+        imap.failing["UID STORE"] = "NO [UNAVAILABLE] Busy"
+        read = MarkReadInput(mailbox_id=icloud_live, message_id=message_id)
+        assert refusal(await mail_auth.tools.mark_read(read)) == mail_tools.NO_ANSWER
+        imap.failing.clear()
+        # It has no safe way to take a message out of a folder.
+        imap.after_login = tuple(name for name in imap.after_login if name != "UIDPLUS")
+        assert refusal(await mail_auth.tools.archive(wanted)) == mail_tools.NOT_POSSIBLE
+    assert in_folder(mail_auth, "INBOX") == {uid: set()}
+    assert await recorded(bench, icloud_live) == made
+
+
+async def test_a_refused_password_is_not_tried_to_change_an_icloud_mailbox(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    uid, message_id = await delivered(mail_auth, icloud_live)
+    # The owner replaced the password at Apple, and the worker still has the old one.
+    mail_auth.imap.password = "wxyz-wxyz-wxyz-wxyz"
     logins = mail_auth.imap.logins
     with capture_logs():
-        for answer in await every_change(mail_auth.tools, icloud, other):
-            assert refusal(answer) == mail_tools.NOT_BUILT
-    assert mail_auth.imap.logins == logins
-    assert await recorded(bench, icloud) == each(icloud, shadow=True, message_id=message_id)
+        for _ in range(2):
+            for answer in await every_change(mail_auth.tools, icloud_live, message_id):
+                assert refusal(answer) in (mail_tools.ACCESS_REFUSED, mail_tools.NO_LABEL)
+    # Tried once, noted, and left alone after that.
+    assert mail_auth.imap.logins == logins + 1
+    refused_at = await bench.conn.fetchval(
+        "SELECT refused_at FROM mail_sync_state WHERE mailbox_id = $1", icloud_live
+    )
+    assert refused_at is not None
+    # A worker that was given no password reaches no iCloud mailbox.
+    bare = MailTools(
+        space=mail_auth.space, engine=mail_auth.engine, reach=mail_auth.reach(imap=None)
+    )
+    with capture_logs():
+        read = MarkReadInput(mailbox_id=icloud_live, message_id=message_id)
+        assert refusal(await bare.mark_read(read)) == mail_tools.NOT_CONNECTED
+    assert in_folder(mail_auth, "INBOX") == {uid: set()}
+    assert await recorded(bench, icloud_live) == []
+
+
+async def test_an_icloud_server_that_takes_too_long_ends_the_call(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    uid, message_id = await delivered(mail_auth, icloud_live)
+    mail_auth.imap.stall_at = "SELECT"
+    impatient = MailTools(
+        space=mail_auth.space,
+        engine=mail_auth.engine,
+        reach=mail_auth.reach(),
+        provider_budget_s=0.2,
+    )
+    with capture_logs():
+        read = MarkReadInput(mailbox_id=icloud_live, message_id=message_id)
+        assert refusal(await impatient.mark_read(read)) == mail_tools.TOO_SLOW
+    assert in_folder(mail_auth, "INBOX") == {uid: set()}
+    assert await recorded(bench, icloud_live) == []
 
 
 async def test_a_mailbox_nobody_authorised_is_not_changed(
@@ -803,7 +1041,7 @@ async def test_a_change_that_takes_too_long_ends_and_is_not_recorded(
     mail_auth.gmail.deliver("m1")
     await sync(mail_auth, live)
 
-    async def never(self: GmailProvider, provider_id: str) -> bool:
+    async def never(self: GmailProvider, provider_id: str, under: str | None = None) -> bool:
         await asyncio.sleep(30)
         return True
 
@@ -1019,13 +1257,25 @@ def label_prefixes() -> tuple[str, ...]:
 
 
 @pytest.fixture
+def agent_mailboxes(request: pytest.FixtureRequest, box: str) -> tuple[str, ...]:
+    """The mailboxes the agent was given: the test's Gmail mailbox, and the iCloud mailbox
+    of a test that has one."""
+    if "icloud_live" in request.fixturenames:
+        return (box, request.getfixturevalue("icloud_live"))
+    return (box,)
+
+
+@pytest.fixture
 async def reading(
-    bench: Bench, mail_auth: MailAuth, box: str, label_prefixes: tuple[str, ...]
+    bench: Bench,
+    mail_auth: MailAuth,
+    agent_mailboxes: tuple[str, ...],
+    label_prefixes: tuple[str, ...],
 ) -> AsyncIterator[Harness]:
     """A worker whose tools are the real mail tools, and an agent that may use them on the
-    test's mailbox and on no other."""
+    test's mailboxes and on no other."""
     space = bench.space
-    allowed = {"mailboxes": (box,), "label_prefixes": label_prefixes}
+    allowed = {"mailboxes": agent_mailboxes, "label_prefixes": label_prefixes}
     catalog = Catalog(
         space=space,
         agents=AgentRegistry(space, (READER,), {"reader": allowed}),
@@ -1331,3 +1581,53 @@ async def test_an_agent_that_was_given_no_labels_gives_none(
         ("mail.mark_read", "allow", "allow"),
     ]
     assert await recorded(reading, box) == [("m1", "mark_read", [], True)]
+
+
+async def test_an_agent_files_icloud_mail_and_is_told_what_a_folder_needs(
+    reading: Harness, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    uid, message_id = await delivered(mail_auth, icloud_live)
+
+    def step(call_id: str, tool: str, **more: Any) -> Any:
+        return reply(call(call_id, tool, mailbox_id=icloud_live, message_id=message_id, **more))
+
+    reading.llm.script(
+        READER,
+        # Archived before it has a label: the tool says what is missing.
+        step("c1", "mail.archive"),
+        step("c2", "mail.apply_labels", labels=["AF/finance"]),
+        step("c3", "mail.mark_read"),
+        step("c4", "mail.archive"),
+        final(),
+    )
+    request, result = await reading.run(READER)
+    assert result.status is RunStatus.DONE
+    events = await reading.events(request.task_id)
+    assert [decision for _, decision, _ in judged(events)] == ["allow"] * 4
+    assert [(tool, outcome) for tool, outcome, _ in ran(events)] == [
+        ("mail.archive", "tool_error"),
+        ("mail.apply_labels", "ok"),
+        ("mail.mark_read", "ok"),
+        ("mail.archive", "ok"),
+    ]
+    after_first = reading.llm.of(READER)[1].messages[-1].parts[-1].content  # type: ignore[union-attr]
+    assert mail_tools.NO_LABEL in after_first
+    assert await reading.told(READER) == [
+        {
+            "mailbox_id": icloud_live,
+            "id": message_id,
+            "action": "archive",
+            "filed_under": "AF/finance",
+            "applied": True,
+        }
+    ]
+    # Read, and in the folder of its label.
+    assert in_folder(mail_auth, "INBOX") == {}
+    assert list(in_folder(mail_auth, "AF/finance").values()) == [{"\\Seen"}]
+    assert uid not in in_folder(mail_auth, "INBOX")
+    assert {"EXPUNGE", "CLOSE"}.isdisjoint(mail_auth.imap.verbs())
+    assert await recorded(reading, icloud_live) == [
+        (message_id, "apply_labels", ["AF/finance"], False),
+        (message_id, "mark_read", [], False),
+        (message_id, "archive", [], False),
+    ]

@@ -417,6 +417,16 @@ def test_the_read_check_runs_inside_a_workers_container() -> None:
     assert checked.returncode == 1, checked.stderr
     assert lines[0].startswith("mail.search: ")
     assert lines[-1].startswith("mail.list_labels: the mailbox is not connected")
+    # Asked to try the changes, it finds no message sent for that, and changes nothing.
+    tried = subprocess.run(  # noqa: S603
+        ["docker", "compose", "exec", "-T", "worker-personal", *probe[:4], "--change"],  # noqa: S607
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert tried.returncode == 1, tried.stderr
+    assert tried.stdout.splitlines()[0].startswith('no message with the subject "agent-factory')
 
 
 def test_no_app_container_receives_the_superuser_password() -> None:

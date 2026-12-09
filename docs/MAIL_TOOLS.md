@@ -14,7 +14,7 @@ kept up to date is in [MAIL_SYNC.md](MAIL_SYNC.md).
 | The tools as this repository defines them | `integrations/mail/tools.py` |
 | A message's text out of its parts | `integrations/mail/content.py` |
 | Reading one message, and the labels, from a provider | `integrations/mail/gmail.py`, `integrations/mail/imap.py` |
-| Changing one message at a provider | `integrations/mail/gmail.py` |
+| Changing one message at a provider | `integrations/mail/gmail.py`, `integrations/mail/imap_changes.py` |
 | Finding messages in the copy | `db/mail.py` |
 | The record of what the tools did, or would have done | `db/mail.py`, migration `0009` |
 | The MCP server | `integrations/mail/server.py` |
@@ -138,8 +138,8 @@ nothing. That is kept as a property of each mailbox.
   has to be started again. Switching it back on works the same way.
 - **`af mailboxes` says which it is** for each mailbox: `shadow mode`, or `LIVE` in
   capitals.
-- **Only a Gmail mailbox can leave shadow mode so far.** A file that says `shadow: false`
-  for an iCloud mailbox is refused, because changing an iCloud mailbox is not built yet.
+- **A mailbox of either kind can leave shadow mode.** What the tools do then differs,
+  because Gmail has labels and iCloud has folders. Both are described below.
 
 ### What a tool does to a Gmail mailbox outside shadow mode
 
@@ -162,6 +162,51 @@ nothing. That is kept as a property of each mailbox.
 - **A message that has left the mailbox since the last sync** is answered with `the message
   no longer exists in the mailbox`, and nothing is recorded.
 
+### What a tool does to an iCloud mailbox outside shadow mode
+
+An IMAP server has folders and no labels. A message is in one folder, and cannot carry a
+label while it stays in the inbox ([PLAN.md](PLAN.md), G4). So a label is kept by this
+system, and archiving a message is what files it under its label.
+
+| Tool | What is sent to the server | Effect |
+| --- | --- | --- |
+| `mail.mark_read` | `SELECT`, `UID FETCH (FLAGS)`, `UID STORE +FLAGS.SILENT (\Seen)` | The message is read |
+| `mail.apply_labels` | `EXAMINE`, `UID FETCH (FLAGS)`, to see that the message is there | Nothing at the server. This system keeps the label. |
+| `mail.archive` | `SELECT`, `UID FETCH (FLAGS)`, `CREATE` and `SUBSCRIBE` if the folder is missing, `UID COPY`, `UID STORE +FLAGS.SILENT (\Deleted)`, `UID EXPUNGE` | The message moves out of the inbox into the folder named like its label, such as `AF/finance` |
+
+- **The label decides the folder.** A message is filed in the folder of the label it was
+  given last. Of several labels given in one call, the first by name. The answer says
+  where it went: `"filed_under": "AF/finance"`.
+- **A message without a label is not archived.** The tool answers that it needs one
+  first. That holds in shadow mode too, where a label that was only recorded counts. Once
+  shadow mode is off, only a label given outside it counts.
+- **A label shows in the mailbox only once the message is archived.** Until then it is in
+  this system's record and nowhere else, and `mail.apply_labels` says so in its answer.
+- **No message is lost on the way.** A message leaves the inbox only after the server has
+  confirmed its copy (`COPYUID`, RFC 4315). Without that confirmation it stays where it
+  is, and the tool answers that the provider did not answer.
+- **No other message is touched.** `UID EXPUNGE` removes the one message, by its number.
+  `EXPUNGE` and `CLOSE` would remove every message that another mail program marked for
+  deletion, and are never sent. A test keeps such a message in the inbox and finds it
+  there afterwards.
+- **A message marked for deletion is left alone.** Whoever marked it decides what becomes
+  of it. The tool answers that the message no longer exists.
+- **Nothing but a label of this system names a folder.** So a message cannot be filed
+  into the bin, which would be deleting it, or into a folder of the owner's. The tool
+  checks the label, and the code that talks to the server checks it again.
+- **A folder that is there is used as it is written**: `af/Finance` for `AF/finance`.
+  A folder that is missing is made, with whatever the server puts between the parts of a
+  folder's name.
+- **A server that can move a message is asked to move it** (`UID MOVE`, RFC 6851).
+  Apple's cannot. A server that can neither move nor remove one message by its number is
+  not asked to move anything.
+- **Sent mail is not in the inbox**, so archiving it changes nothing and needs no label.
+- **Each change is a connection of its own**, logged in and out again: three for a
+  message that is labelled, marked as read and archived. A sync never uses one of these,
+  and still opens every folder read-only.
+- **The copy lets go of an archived message at the next sync**, because it holds the
+  inbox and sent mail. After that the tools no longer find the message.
+
 ### What is recorded
 
 Each change, made or only recorded, is one row of `mail_actions`: the mailbox, the
@@ -176,6 +221,9 @@ and when it was first and last asked for. Nothing out of a message is in it.
   mailbox, and writes the row.
 - **A worker adds rows and moves that one time.** It cannot change a row otherwise, or
   delete one ([DATABASE.md](DATABASE.md)).
+- **For an iCloud mailbox the record is also where a label lives.** It is kept under the
+  message's ID. If the server numbers a folder anew, every message of it gets a new ID,
+  and a label given before has to be given again.
 - **Nothing shows the owner these rows yet.** That arrives with the email agent in M5b. The
   record is what the decision to switch shadow mode off will rest on.
 
@@ -259,7 +307,8 @@ message, an address or a provider's own words.
 | `the provider asks for fewer requests ...`, `... did not answer ...`, `... took too long ...` | Try again later |
 | `the mailbox's copy holds no message with this ID ...` | Not in the copy, or gone from it |
 | `the message no longer exists in the mailbox` | Deleted since the last sync |
-| `changing a mailbox of this kind is not built yet` | An iCloud mailbox outside shadow mode. The configuration refuses that already, so this is a second lock. |
+| `the message has no label yet; this mailbox has folders and no labels, and a message is archived into the folder of its label, so give it one with mail.apply_labels first` | An iCloud message that was given no label is to be archived |
+| `the mailbox's server has no safe way to do this` | A server that can neither move a message nor remove one by its number. Apple's can do the second. |
 | `the tool failed and gave no result` | Something nobody foresaw. The log has the kind of error and where. |
 
 A tool waits at most 20 seconds for a provider.
@@ -293,8 +342,8 @@ docker compose exec worker-personal python -m apps.worker.mail_probe personal_gm
 ```
 
 It searches the mailbox's copy, reads the newest 10 messages through the tools and lists
-the labels. It calls none of the tools that change a message. `--count` takes 1 to 50. It
-prints numbers and nothing out of a message:
+the labels. Run like this it calls none of the tools that change a message. `--count`
+takes 1 to 50. It prints numbers and nothing out of a message:
 
 ```
 mail.search: 10 messages, the newest first, and the copy holds more
@@ -311,6 +360,42 @@ mail.list_labels: 23 labels
 - It ends with 0 if every call did its work, and with 1 otherwise.
 - Reading 10 messages of an iCloud mailbox makes 10 logins, one after the other.
 
+### Trying the tools that change a message
+
+With `--change` the same command tries the three tools that change a message, on one
+message that the owner sends to the mailbox for this purpose:
+
+1. Send the mailbox a message whose subject is exactly `agent-factory check`.
+2. Wait for the next sync, at most five minutes, so that the copy holds it.
+3. Run:
+
+   ```sh
+   docker compose exec worker-personal python -m apps.worker.mail_probe personal_gmail --change
+   ```
+
+It takes the newest message of the inbox with exactly that subject, gives it the label
+`AF/check`, marks it as read and archives it:
+
+```
+mail.apply_labels: applied
+mail.mark_read: applied
+mail.archive: applied, filed under AF/check
+look at the mailbox: the message is read, out of the inbox and under AF/check
+```
+
+- **While the mailbox is in shadow mode nothing is changed.** Each line then says
+  `recorded only`, and the check says how to try it for real: set `shadow: false` for the
+  mailbox in `mailboxes.yaml`, run the check again, and set it back.
+- **No other message is touched.** The subject and the label are fixed and cannot be
+  chosen. A reply to such a message, or a message that only speaks of it, is not taken,
+  and neither is one in sent mail.
+- **`filed under` is said for a mailbox that has folders**, which is iCloud. In Gmail the
+  message carries the label and leaves the inbox.
+- **Afterwards**: the message can be deleted by hand, and so can the label or the folder
+  `AF/check`. Nothing else was made.
+- This is the first real change the plan asks for before shadow mode is switched off for
+  a mailbox ([Not verified](#not-verified)).
+
 ## Things to know
 
 - **The tools read whatever the copy holds**, of the mailboxes an agent was given, and can
@@ -318,9 +403,17 @@ mail.list_labels: 23 labels
 - **`label_prefixes` are beginnings and not whole names.** `AF/finance` also allows
   `AF/finance_old`. `AF/` allows every label of this system, and outside shadow mode a tool
   makes a label that is missing.
-- **A message archived outside shadow mode stays in the copy**, marked as out of the inbox,
-  for as long as the copy follows the mailbox's changes. A copy that is made again from the
-  start holds the inbox and sent mail only ([MAIL_SYNC.md](MAIL_SYNC.md)).
+- **A Gmail message archived outside shadow mode stays in the copy**, marked as out of the
+  inbox, for as long as the copy follows the mailbox's changes. A copy that is made again
+  from the start holds the inbox and sent mail only ([MAIL_SYNC.md](MAIL_SYNC.md)). An
+  iCloud message leaves the copy at the next sync.
+- **An archive on iCloud that is cut off between its steps loses nothing, and can leave
+  the message twice.** Copied and not yet marked: the call that follows files it again,
+  and the folder holds it twice. Marked and not yet removed: the call that follows takes
+  it for a message on its way out. Its copy is in the folder, and the one in the inbox
+  stays marked for deletion until a mail program removes it.
+- **A change that ran into the time limit may have been made all the same**, without
+  being recorded. The call that follows finds the message as it is by then.
 - **An iCloud message costs a login.** That is fine for an agent that reads a few. The
   triage of M5b will read every new message, and should keep a connection open for a run
   of them. Recorded in the plan.
@@ -366,7 +459,14 @@ second run printed.
   no agent calls the tools yet. `users.messages.modify` and `users.labels.create` are
   written from Google's reference, read on 2026-12-08, and tested against the fake. A first
   real change, made on purpose and looked at, is in the plan for before shadow mode is
-  switched off for a mailbox.
+  switched off for a mailbox. [The check above](#trying-the-tools-that-change-a-message)
+  is how to make it.
+- **No real iCloud mailbox has been changed either.** What the tools do to one is tested
+  against this project's own IMAP server, written from RFC 3501, RFC 4315 and RFC 6851.
+  Not seen at Apple: how it confirms a copy, whether making `AF/finance` makes `AF` too,
+  whether Apple's mail apps show the folder, and whether Apple removes a message as soon
+  as it is marked for deletion. None of these can lose a message: without a confirmed
+  copy nothing is removed.
 - **What Gmail answers when a label of that name is already there.** Its reference does not
   say. The adapter does not depend on it: after any refusal it looks whether the label is
   there, and takes it.
@@ -390,10 +490,11 @@ second run printed.
 | A message's text out of its parts: which text is taken, web pages, links, files, unseen characters, long, cut off and broken messages | `tests/unit/test_mail_content.py` |
 | Reading one message and the labels from Gmail and over IMAP, leaving the message as it was | `tests/unit/test_mail_reading.py` |
 | Changing one message at Gmail: each of the three changes, a label made once, Gmail's own labels never given by name, nothing deleted | `tests/unit/test_mail_changing.py` |
+| Changing one message over IMAP: marking as read, filing under a label, no message lost when a step fails, no other message touched, every command on a short list | `tests/unit/test_imap_changing.py` |
 | The tools' definitions, the MCP server inside the worker, a connection for each call | `tests/unit/test_mail_server.py` |
 | Finding messages and labels in the copy, and the record of changes, with the worker's real role | `tests/db/test_mail_store.py` |
 | What the tools do, with a real database: every answer and every refusal, both providers, shadow mode and outside it, and an agent that uses them through the real workflow | `tests/db/workflows/test_mail_tools.py` |
 | The `shadow` key of a mailbox | `tests/unit/test_mailboxes.py` |
-| The owner's check | `tests/db/workflows/test_mail_probe.py` |
+| The owner's check, and that with `--change` it changes the one message sent for it and no other | `tests/db/workflows/test_mail_probe.py` |
 | A worker's tools as its settings build them | `tests/unit/test_worker_assembly.py` |
 | Each worker of the running stack starts with its six mail tools, and the check runs in its container | `tests/integration/test_stack.py` |

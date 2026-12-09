@@ -17,6 +17,8 @@ The tools that change a message, `mail.mark_read`, `mail.apply_labels` and `mail
   configuration, they record what they would do and ask the provider nothing (SPEC 5.2).
 - Otherwise they make the change at the provider and record that they did.
 - Only a message the copy holds can be changed.
+- An iCloud mailbox has folders and no labels. There a label is kept in the record of what
+  the tools did, and archiving a message moves it into the folder of its label.
 
 A tool that cannot do its work says why in a fixed sentence. None of these sentences holds
 anything out of a message, an address or a provider's own words. Everything a tool hands
@@ -39,10 +41,18 @@ from core.mail.models import MailAction, MessageContent, MessageMeta
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
+    MailNotPossibleError,
     MailRateLimitedError,
     MailUnavailableError,
 )
-from db.mail import MessageFilter, find_messages, get_message, labels_in_use, record_action
+from db.mail import (
+    MessageFilter,
+    find_messages,
+    get_message,
+    label_given,
+    labels_in_use,
+    record_action,
+)
 from integrations.mail.server import FAILED, ToolAnswer
 from integrations.mail.tools import (
     APPLY_LABELS_TOOL,
@@ -93,9 +103,18 @@ NO_SUCH_MESSAGE = (
     "the mailbox's copy holds no message with this ID; use mail.search to find messages"
 )
 MESSAGE_GONE = "the message no longer exists in the mailbox"
-NOT_BUILT = "changing a mailbox of this kind is not built yet"
+NO_LABEL = (
+    "the message has no label yet; this mailbox has folders and no labels, and a message is"
+    " archived into the folder of its label, so give it one with mail.apply_labels first"
+)
+NOT_POSSIBLE = "the mailbox's server has no safe way to do this"
 # What a tool that changes a message says when it changed nothing.
 SHADOW_NOTE = "shadow mode: recorded for the owner to review; nothing was changed in the mailbox"
+# What labelling says for a mailbox whose server has no labels.
+KEPT_NOTE = (
+    "this mailbox has folders and no labels: the label is kept by this system, and"
+    " archiving the message files it in the folder of that name"
+)
 
 _REFUSED = frozenset({SyncOutcome.CREDENTIAL_REFUSED, SyncOutcome.CLIENT_REFUSED})
 
@@ -174,15 +193,11 @@ class MailTools:
         try:
             return await work()
         except NoAccessError as error:
-            reason = (
-                ACCESS_REFUSED
-                if error.outcome in _REFUSED
-                else NOT_BUILT
-                if error.outcome is SyncOutcome.NOT_SUPPORTED
-                else NOT_CONNECTED
-            )
+            reason = ACCESS_REFUSED if error.outcome in _REFUSED else NOT_CONNECTED
         except MailCredentialRefusedError:
             reason = ACCESS_REFUSED
+        except MailNotPossibleError:
+            reason = NOT_POSSIBLE
         except MailAuthError:
             reason = REFUSED_FOR_NOW
         except MailRateLimitedError:
@@ -376,11 +391,26 @@ class MailTools:
         found = self._mailbox(mailbox_id)
         if isinstance(found, str):
             return ToolAnswer(found, is_error=True)
-        mailbox, _ = found
+        mailbox, mailboxes = found
+        folders = self._reach.labels_are_folders(mailbox)
+        under: str | None = None
         async with self._engine.connect() as conn:
             message = await get_message(conn, self._space, mailbox.id, message_id)
-        if message is None:
-            return ToolAnswer(NO_SUCH_MESSAGE, is_error=True)
+            if message is None:
+                return ToolAnswer(NO_SUCH_MESSAGE, is_error=True)
+            if folders and action is MailAction.ARCHIVE and message.in_inbox:
+                # Where the message goes is the folder of the label it was given last.
+                # In shadow mode a label that was only recorded counts: it tells where
+                # the message would go.
+                under = await label_given(
+                    conn,
+                    self._space,
+                    mailbox.id,
+                    message.provider_id,
+                    counting_shadow=mailbox.shadow,
+                )
+                if under is None:
+                    return ToolAnswer(NO_LABEL, is_error=True)
         answer: dict[str, Any] = {
             "mailbox_id": mailbox.id,
             "id": message.provider_id,
@@ -388,18 +418,20 @@ class MailTools:
         }
         if labels:
             answer["labels"] = sorted(labels)
+        if under is not None:
+            answer["filed_under"] = under
         if not mailbox.shadow:
             # The mailbox is changed first and the record written after. A record that
             # could not be written fails the call, which is then made again: doing one of
             # these changes twice leaves the message as doing it once.
-            writer = self._reach.writer(mailbox)
-            async with asyncio.timeout(self._provider_budget_s):
-                if action is MailAction.MARK_READ:
-                    there = await writer.mark_read(message.provider_id)
-                elif action is MailAction.ARCHIVE:
-                    there = await writer.archive(message.provider_id)
-                else:
-                    there = await writer.add_labels(message.provider_id, sorted(labels))
+            async with self._reach.changing(mailbox, mailboxes) as writer:
+                async with asyncio.timeout(self._provider_budget_s):
+                    if action is MailAction.MARK_READ:
+                        there = await writer.mark_read(message.provider_id)
+                    elif action is MailAction.ARCHIVE:
+                        there = await writer.archive(message.provider_id, under)
+                    else:
+                        there = await writer.add_labels(message.provider_id, sorted(labels))
             if not there:
                 return ToolAnswer(MESSAGE_GONE, is_error=True)
         async with self._engine.begin() as conn:
@@ -415,6 +447,8 @@ class MailTools:
         answer["applied"] = not mailbox.shadow
         if mailbox.shadow:
             answer["note"] = SHADOW_NOTE
+        elif folders and action is MailAction.APPLY_LABELS:
+            answer["note"] = KEPT_NOTE
         log.info(
             "mail_action",
             mailbox_id=mailbox.id,

@@ -32,6 +32,7 @@ from db.mail import (
     find_messages,
     get_message,
     is_refused,
+    label_given,
     labels_in_use,
     mark_refused,
     message_counts,
@@ -247,6 +248,68 @@ async def test_what_differs_is_recorded_apart(
         await record_action(conn, OWN, other_box, "m1", MailAction.ARCHIVE, shadow=True)
     assert len(await _actions(worker, box)) == 6
     assert len(await _actions(worker, other_box)) == 1
+
+
+async def test_the_label_a_message_was_given_last_is_the_one_it_has(
+    engine: AsyncEngine, box: str
+) -> None:
+    """For a mailbox that has folders and no labels, this record is where a label lives."""
+
+    async def given(message: str = "m1", *, counting_shadow: bool = False) -> str | None:
+        async with engine.connect() as conn:
+            return await label_given(conn, OWN, box, message, counting_shadow=counting_shadow)
+
+    async def give(*labels: str, shadow: bool = False, message: str = "m1") -> None:
+        async with engine.begin() as conn:
+            await record_action(
+                conn, OWN, box, message, MailAction.APPLY_LABELS, labels=labels, shadow=shadow
+            )
+
+    assert await given() is None
+    # Something else that was done to it is no label.
+    async with engine.begin() as conn:
+        await record_action(conn, OWN, box, "m1", MailAction.ARCHIVE, shadow=False)
+        await record_action(conn, OWN, box, "m1", MailAction.MARK_READ, shadow=False)
+    assert await given() is None
+    # A label that was only recorded was not given. In shadow mode it tells where the
+    # message would go.
+    await give("AF/travel", shadow=True)
+    assert await given() is None
+    assert await given(counting_shadow=True) == "AF/travel"
+    await give("AF/finance")
+    assert await given() == "AF/finance"
+    assert await given(counting_shadow=True) == "AF/finance"
+    await give("AF/admin")
+    assert await given() == "AF/admin"
+    # Given again, an earlier label is the last one given.
+    await give("AF/finance")
+    assert await given() == "AF/finance"
+    # Of several given in one call, the first by name.
+    await give("AF/zebra", "AF/apple", "AF/mango")
+    assert await given() == "AF/apple"
+    # Recorded in shadow mode later, a label does not replace one that was given.
+    await give("AF/travel", shadow=True)
+    assert await given() == "AF/apple"
+    assert await given(counting_shadow=True) == "AF/travel"
+    # Whatever else is done to the message afterwards, its label is its label.
+    async with engine.begin() as conn:
+        await record_action(conn, OWN, box, "m1", MailAction.MARK_READ, shadow=False)
+        await record_action(conn, OWN, box, "m1", MailAction.ARCHIVE, shadow=True)
+    assert await given() == "AF/apple"
+    assert await given(counting_shadow=True) == "AF/travel"
+    # Another message, and the same ID in another mailbox, have their own.
+    assert await given("m2") is None
+    await give("AF/other", message="m2")
+    assert await given() == "AF/apple"
+    other_box = _box()
+    async with engine.begin() as conn:
+        await record_action(
+            conn, OWN, other_box, "m1", MailAction.APPLY_LABELS, labels=["AF/x"], shadow=False
+        )
+    assert await given() == "AF/apple"
+    async with engine.connect() as conn:
+        # And the other space's worker would not see this one at all.
+        assert await label_given(conn, OTHER, box, "m1", counting_shadow=True) is None
 
 
 async def test_a_worker_records_only_for_its_own_space(

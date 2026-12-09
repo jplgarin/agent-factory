@@ -8,7 +8,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from apps.shared.space_config import ConfigFileError, read_config_file
-from core.domain.mail import CHANGEABLE, MAILBOX_ID_PATTERN, Mailbox, MailProviderKind
+from core.domain.mail import MAILBOX_ID_PATTERN, Mailbox, MailProviderKind
 from core.domain.space import Space
 from core.domain.tool import validation_problems
 
@@ -48,14 +48,6 @@ def load_mailboxes(config_dir: Path, space: Space) -> tuple[Mailbox, ...]:
         raise ConfigFileError(f"{relative}: must be a YAML mapping")
     try:
         parsed = _MailboxesFile.model_validate(document)
-        for entry in parsed.mailboxes:
-            if not entry.shadow and entry.provider not in CHANGEABLE:
-                # Said in words, with the mailbox named: this is the one line of the file
-                # that lets the tools change a mailbox, and a refusal of it should be clear.
-                raise ConfigFileError(
-                    f"{relative}: mailbox {entry.id}: shadow mode cannot be switched off"
-                    " for a mailbox of this kind yet"
-                )
         mailboxes = tuple(
             Mailbox(
                 id=entry.id,
