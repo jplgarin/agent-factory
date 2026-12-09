@@ -291,6 +291,12 @@ async def test_the_label_a_message_was_given_last_is_the_one_it_has(
     await give("AF/travel", shadow=True)
     assert await given() == "AF/apple"
     assert await given(counting_shadow=True) == "AF/travel"
+    # Whatever else is done to the message afterwards, its label is its label.
+    async with engine.begin() as conn:
+        await record_action(conn, OWN, box, "m1", MailAction.MARK_READ, shadow=False)
+        await record_action(conn, OWN, box, "m1", MailAction.ARCHIVE, shadow=True)
+    assert await given() == "AF/apple"
+    assert await given(counting_shadow=True) == "AF/travel"
     # Another message, and the same ID in another mailbox, have their own.
     assert await given("m2") is None
     await give("AF/other", message="m2")
