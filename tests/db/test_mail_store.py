@@ -471,6 +471,10 @@ async def test_what_was_only_recorded_and_what_was_made_are_two_rows(
     await _draft(engine, box, shadow=True)
     await _draft(engine, box, shadow=False)
     await _draft(engine, box, shadow=False, key=OTHER_KEY, body="Another text.")
+    # The same key in another mailbox is another draft.
+    other_box = _box()
+    assert await _on_record(engine, other_box) is None
+    await _draft(engine, other_box, shadow=False)
     async with engine.begin() as conn:
         await note_draft_made(conn, OWN, box, KEY, "r1")
     rows = await _drafts(worker, box)
@@ -481,12 +485,11 @@ async def test_what_was_only_recorded_and_what_was_made_are_two_rows(
         (KEY, True, None),
         (OTHER_KEY, False, None),
     ]
-    # The same key in another mailbox is another draft.
-    other_box = _box()
-    assert await _on_record(engine, other_box) is None
-    await _draft(engine, other_box, shadow=False)
+    # The other mailbox's draft was not marked with this one, and is marked on its own.
+    assert await _on_record(engine, other_box) == DraftRecord(provider_draft_id=None)
     async with engine.begin() as conn:
         await note_draft_made(conn, OWN, other_box, KEY, "r9")
+    assert await _on_record(engine, other_box) == DraftRecord(provider_draft_id="r9")
     assert await _on_record(engine, box) == DraftRecord(provider_draft_id="r1")
     assert await _on_record(engine, box, OTHER_KEY) == DraftRecord(provider_draft_id=None)
 
