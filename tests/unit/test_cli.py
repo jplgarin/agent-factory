@@ -297,6 +297,7 @@ def _mailbox(**changes: object) -> dict[str, object]:
         "last_outcome": "ok",
         "last_detail": None,
         "messages": 412,
+        "shadow": True,
     }
     return synced | changes
 
@@ -309,11 +310,12 @@ NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outco
     [
         (
             _mailbox(),
-            "personal_gmail  gmail  authorised  412 messages  last run 2026-12-07T12:05:00Z: ok",
+            "personal_gmail  gmail  authorised  shadow mode  412 messages"
+            "  last run 2026-12-07T12:05:00Z: ok",
         ),
         (
             _mailbox(phase="full", last_outcome="more", messages=100),
-            "personal_gmail  gmail  authorised  100 messages  full sync under way"
+            "personal_gmail  gmail  authorised  shadow mode  100 messages  full sync under way"
             "  last run 2026-12-07T12:05:00Z: more",
         ),
         (
@@ -322,13 +324,13 @@ NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outco
                 last_outcome="unavailable",
                 last_detail="accessNotConfigured",
             ),
-            "personal_gmail  gmail  authorised  412 messages"
+            "personal_gmail  gmail  authorised  shadow mode  412 messages"
             "  last run 2026-12-07T12:10:00Z: unavailable (accessNotConfigured)"
             "  last good run 2026-12-07T12:05:00Z",
         ),
         (
             _mailbox(phase="full", last_ok_at=None, last_outcome="rate_limited", messages=0),
-            "personal_gmail  gmail  authorised  0 messages  full sync under way"
+            "personal_gmail  gmail  authorised  shadow mode  0 messages  full sync under way"
             "  last run 2026-12-07T12:05:00Z: rate_limited  last good run never",
         ),
         (
@@ -338,10 +340,26 @@ NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outco
                 last_outcome="credential_refused",
             ),
             "personal_gmail  gmail  NEEDS AUTHORISING AGAIN (af mailbox auth personal_gmail)"
-            "  412 messages  last run 2026-12-07T12:10:00Z: credential_refused"
+            "  shadow mode  412 messages  last run 2026-12-07T12:10:00Z: credential_refused"
             "  last good run 2026-12-07T12:05:00Z",
         ),
-        (_mailbox(messages=0, **NEVER_RUN), "personal_gmail  gmail  authorised  not synced yet"),
+        (
+            _mailbox(messages=0, **NEVER_RUN),
+            "personal_gmail  gmail  authorised  shadow mode  not synced yet",
+        ),
+        (
+            # The owner switched shadow mode off: the tools change this mailbox. In
+            # capitals, so that it is seen.
+            _mailbox(shadow=False),
+            "personal_gmail  gmail  authorised  LIVE  412 messages"
+            "  last run 2026-12-07T12:05:00Z: ok",
+        ),
+        (
+            # A gateway older than this command does not say which mode it is, and the
+            # line does not guess.
+            {key: value for key, value in _mailbox().items() if key != "shadow"},
+            "personal_gmail  gmail  authorised  412 messages  last run 2026-12-07T12:05:00Z: ok",
+        ),
         (
             # The schedule has run for it and found it not authorised: that is all there
             # is to say.
@@ -362,11 +380,11 @@ NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outco
         ),
         (
             _mailbox(mailbox_id="personal_icloud", provider="icloud", messages=0, **NEVER_RUN),
-            "personal_icloud  icloud  password given  not synced yet",
+            "personal_icloud  icloud  password given  shadow mode  not synced yet",
         ),
         (
             _mailbox(mailbox_id="personal_icloud", provider="icloud", messages=57),
-            "personal_icloud  icloud  password given  57 messages"
+            "personal_icloud  icloud  password given  shadow mode  57 messages"
             "  last run 2026-12-07T12:05:00Z: ok",
         ),
         (
@@ -379,7 +397,7 @@ NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outco
                 last_detail="AUTHENTICATIONFAILED",
             ),
             "personal_icloud  icloud  PASSWORD REFUSED (af mailbox check personal_icloud)"
-            "  412 messages  last run 2026-12-07T12:10:00Z:"
+            "  shadow mode  412 messages  last run 2026-12-07T12:10:00Z:"
             " credential_refused (AUTHENTICATIONFAILED)  last good run 2026-12-07T12:05:00Z",
         ),
     ],

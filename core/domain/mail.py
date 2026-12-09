@@ -22,6 +22,10 @@ class MailProviderKind(StrEnum):
     ICLOUD = "icloud"
 
 
+# The kinds of mailbox the tools can change. An iCloud mailbox is not among them yet.
+CHANGEABLE = frozenset({MailProviderKind.GMAIL})
+
+
 class Mailbox(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -35,6 +39,9 @@ class Mailbox(BaseModel):
     login: str | None = Field(default=None, min_length=1, max_length=254, repr=False)
     # The folder that holds sent mail, where the server does not mark one as such.
     sent_folder: str | None = Field(default=None, min_length=1, max_length=200, repr=False)
+    # Shadow mode (SPEC 5.2): what a tool would change in the mailbox is recorded, and
+    # nothing is changed. It is on unless the owner switches it off in the configuration.
+    shadow: bool = True
 
     @field_validator("address")
     @classmethod
@@ -66,6 +73,12 @@ class Mailbox(BaseModel):
     def _imap_settings_only_for_imap(self) -> Self:
         if self.provider is not MailProviderKind.ICLOUD and (self.login or self.sent_folder):
             raise ValueError("login and sent_folder are for a mailbox read over IMAP")
+        return self
+
+    @model_validator(mode="after")
+    def _only_what_can_be_changed_leaves_shadow_mode(self) -> Self:
+        if not self.shadow and self.provider not in CHANGEABLE:
+            raise ValueError("shadow mode cannot be switched off for this kind of mailbox yet")
         return self
 
     @property

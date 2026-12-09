@@ -50,6 +50,7 @@ from core.mail.provider import (
     MailRateLimitedError,
     MailReader,
     MailUnavailableError,
+    MailWriter,
 )
 from core.mail.sync import SyncLimits, sync_mailbox
 from db.audit import append_event
@@ -320,6 +321,14 @@ class MailReach:
             raise NoAccessError(SyncOutcome.NOT_CONFIGURED)
         return GmailProvider(self._http, self._access.source(mailbox.id))
 
+    def writer(self, mailbox: Mailbox) -> MailWriter:
+        """Something to change one message of the mailbox with, for a mail tool."""
+        if mailbox.provider is not MailProviderKind.GMAIL:
+            # A mailbox of any other kind cannot leave shadow mode, so no tool gets here
+            # with one. Should that ever change before its tools are built, it stops here.
+            raise NoAccessError(SyncOutcome.NOT_SUPPORTED)
+        return self.gmail(mailbox)
+
     def imap(
         self, mailbox: Mailbox, mailboxes: Sequence[Mailbox], known: Known | None = None
     ) -> ImapProvider:
@@ -556,6 +565,7 @@ class MailSyncActivities:
                     last_outcome=summary.last_outcome if summary else None,
                     last_detail=summary.last_detail if summary else None,
                     messages=counts.get(mailbox.id, 0),
+                    shadow=mailbox.shadow,
                 )
             )
         return MailboxStates(mailboxes=tuple(states))

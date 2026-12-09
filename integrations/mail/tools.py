@@ -1,28 +1,48 @@
 """The mail tools an agent can be given (SPEC 5.1), as this repository defines them: their
 names, what they take, how risky they are and how much they may answer (ADR 0003).
 
-These are the tools that read. They look at the copy of a mailbox the sync keeps, and at one
-message at the provider when its text is asked for. Nothing here changes a mailbox. The
-tools that write come next, behind shadow mode.
+Three tools read. They look at the copy of a mailbox the sync keeps, and at one message at
+the provider when its text is asked for.
+
+Three tools change a message, each in a way the owner can undo: mark it as read, give it
+labels, take it out of the inbox. None deletes and none sends. In shadow mode, which a
+mailbox is in unless its owner switches it off, they record what they would do and change
+nothing (SPEC 5.2).
 
 Every tool names its mailbox by ID, and the policy engine lets an agent name only the
-mailboxes its space's configuration gives it (`mailboxes` in `agents.yaml`).
+mailboxes its space's configuration gives it (`mailboxes` in `agents.yaml`). A label must
+begin with one of the agent's `label_prefixes`, and the tools take no label outside `AF/`
+whatever an agent was given.
 """
 
-from typing import Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from core.domain.mail import MAILBOX_ID_PATTERN
-from core.domain.tool import ArgumentLimit, ToolDefinition, ToolRisk
+from core.domain.tool import ArgumentLimit, LimitMatch, ToolDefinition, ToolRisk
+from core.mail.models import MAX_ACTION_LABELS
 
 SEARCH = "mail.search"
 GET_MESSAGE = "mail.get_message"
 LIST_LABELS = "mail.list_labels"
+MARK_READ = "mail.mark_read"
+APPLY_LABELS = "mail.apply_labels"
+ARCHIVE = "mail.archive"
 
 # The permission that says which mailboxes an agent may name.
 MAILBOXES_PERMISSION = "mailboxes"
 MAILBOX_LIMIT = ArgumentLimit(argument="mailbox_id", permission=MAILBOXES_PERMISSION)
+# The permission that says how the labels an agent gives may begin.
+LABELS_PERMISSION = "label_prefixes"
+LABEL_LIMIT = ArgumentLimit(
+    argument="labels", permission=LABELS_PERMISSION, match=LimitMatch.PREFIX
+)
+# Every label this system gives is its own (SPEC 5.2): `AF/` and a category.
+LABEL_PATTERN = r"^AF/[a-z][a-z0-9_]{0,39}$"
+# Longer than a mailbox takes to answer one change, shorter than a run waits for a tool.
+CHANGE_TIMEOUT_S = 30
+MAX_CHANGE_CHARS = 2_000
 
 MAX_SEARCH_RESULTS = 50
 DEFAULT_SEARCH_RESULTS = 20
@@ -163,5 +183,92 @@ LIST_LABELS_TOOL = ToolDefinition(
     argument_limits=(MAILBOX_LIMIT,),
 )
 
-# The mail tools that read. Every space is given these.
+# The mail tools that read.
 READ_TOOLS = (SEARCH_TOOL, GET_MESSAGE_TOOL, LIST_LABELS_TOOL)
+
+_MESSAGE = Field(
+    min_length=1,
+    max_length=MAX_MESSAGE_ID_CHARS,
+    description="The ID of the message, as mail.search gives it.",
+)
+_SHADOW = (
+    " If the mailbox is in shadow mode, the change is recorded for the owner to review and"
+    " nothing is changed. The answer says which of the two happened."
+)
+
+
+class MarkReadInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    mailbox_id: str = _MAILBOX
+    message_id: str = _MESSAGE
+
+
+class ApplyLabelsInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    mailbox_id: str = _MAILBOX
+    message_id: str = _MESSAGE
+    labels: tuple[Annotated[str, Field(pattern=LABEL_PATTERN)], ...] = Field(
+        min_length=1,
+        max_length=MAX_ACTION_LABELS,
+        description=(
+            "The labels to give the message, each as AF/ and a category in lower case,"
+            " such as AF/finance."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _each_once(self) -> Self:
+        if len(set(self.labels)) != len(self.labels):
+            raise ValueError("a label is named twice")
+        return self
+
+
+class ArchiveInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    mailbox_id: str = _MAILBOX
+    message_id: str = _MESSAGE
+
+
+def _change(
+    name: str, description: str, model: type[BaseModel], *more: ArgumentLimit
+) -> ToolDefinition:
+    return ToolDefinition(
+        name=name,
+        description=description + _SHADOW,
+        input_model=model,
+        # It changes the owner's mailbox, in a way the owner can undo.
+        risk=ToolRisk.WRITE,
+        # Nothing leaves the mailbox, so a run that has read mail may still do this.
+        external_effect=False,
+        # The answer is this system's own words.
+        returns_untrusted=False,
+        timeout_s=CHANGE_TIMEOUT_S,
+        max_output_chars=MAX_CHANGE_CHARS,
+        # Doing it twice leaves the message as doing it once.
+        idempotent=True,
+        argument_limits=(MAILBOX_LIMIT, *more),
+    )
+
+
+MARK_READ_TOOL = _change(MARK_READ, "Mark one message as read.", MarkReadInput)
+APPLY_LABELS_TOOL = _change(
+    APPLY_LABELS,
+    "Give one message labels. The labels it already has stay. A label that does not exist"
+    " yet is made.",
+    ApplyLabelsInput,
+    LABEL_LIMIT,
+)
+ARCHIVE_TOOL = _change(
+    ARCHIVE,
+    "Take one message out of the inbox. The message is not deleted: it stays in the mailbox"
+    " and keeps its labels.",
+    ArchiveInput,
+)
+
+# The mail tools that change a message. Each can be undone by the owner.
+WRITE_TOOLS = (MARK_READ_TOOL, APPLY_LABELS_TOOL, ARCHIVE_TOOL)
+# Every mail tool a space is given.
+MAIL_TOOLS = (*READ_TOOLS, *WRITE_TOOLS)

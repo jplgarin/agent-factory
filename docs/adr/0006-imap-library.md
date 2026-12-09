@@ -76,8 +76,9 @@ What follows for the items above:
 - **Item 4.** With `UIDPLUS` a plain `EXPUNGE` is never needed, and the fallback of
   recording an archive without doing it is not needed either.
 - **Item 2, keywords.** Still open. `PERMANENTFLAGS` is answered for a folder opened for
-  writing, which the sync never does. It is measured when the tools that write are built
-  (M5a-4b). The tools that read, of M5a-4a, open a folder with `EXAMINE` as the sync does.
+  writing, which the sync never does. It is measured when the tools that change an iCloud
+  mailbox are built (M5a-4c). The tools that read, of M5a-4a, open a folder with `EXAMINE`
+  as the sync does, and the tools of M5a-4b change a Gmail mailbox only.
 - **Item 1, sync.** The server has `CONDSTORE` and `QRESYNC`, so it keeps a record of
   changes. M5a-3 was built before that was known and does not use it: it looks at the
   last 30 days again at each sync. Whether to build on the server's record is in

@@ -4,6 +4,7 @@ test calls the real API. The JSON has the shape of Google's reference: `users.ge
 and `users.labels.list`."""
 
 import base64
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -70,6 +71,10 @@ class FakeGmail:
     labels: dict[str, str] = field(default_factory=dict[str, str])
     # What a message says, for the ones that were delivered with a body.
     bodies: dict[str, Message] = field(default_factory=dict[str, Message])
+    # Every request that changes something, as (method of the API, what it carried).
+    writes: list[tuple[str, dict[str, Any]]] = field(
+        default_factory=list[tuple[str, dict[str, Any]]]
+    )
     messages: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     history: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     history_id: int = 5000
@@ -189,6 +194,9 @@ class FakeGmail:
         assert url.startswith(API), url
         path = url.removeprefix(API)
         params = {key: request.url.params.get_list(key) for key in request.url.params}
+        if request.method == "POST":
+            return self._change(request, path)
+        assert request.method == "GET", request.method
         method = (
             "getProfile"
             if path == "/profile"
@@ -269,6 +277,52 @@ class FakeGmail:
             "headers": [h for h in message["payload"]["headers"] if h["name"].lower() in wanted],
         }
         return httpx.Response(200, json=resource)
+
+    def _change(self, request: httpx.Request, path: str) -> httpx.Response:
+        """The two requests that change something: a message's labels, and a new label."""
+        modify = re.fullmatch(r"/messages/([^/]+)/modify", path)
+        method = "messages.modify" if modify else "labels.create"
+        assert modify or path == "/labels", path
+        body = json.loads(request.content)
+        self.calls.append((method, {}))
+        failure = self.planned.pop((method, self.count(method)), None)
+        if failure is None and self.failures.get(method):
+            failure = self.failures[method].pop(0)
+        if isinstance(failure, Exception):
+            raise failure
+        if failure is not None:
+            return failure
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if token not in self.valid_tokens:
+            return _error(401, "authError", "Invalid Credentials")
+        self.writes.append((method, body))
+        if modify is None:
+            assert set(body) == {"name", "labelListVisibility", "messageListVisibility"}, body
+            if body["name"].casefold() in {name.casefold() for name in SYSTEM_LABELS}:
+                # Google's guide to labels: a name of Gmail's own cannot be made.
+                return _error(400, "invalidArgument", "Invalid label name")
+            if body["name"].casefold() in {name.casefold() for name in self.labels.values()}:
+                # Google's reference does not say what a name that is taken is answered
+                # with. The adapter does not depend on it: after any refusal it looks
+                # whether the label is there.
+                return _error(409, "aborted", "Label name exists or conflicts")
+            label_id = f"Label_{len(self.labels) + 1}"
+            self.labels[label_id] = body["name"]
+            return httpx.Response(200, json={"id": label_id, "name": body["name"], "type": "user"})
+        message = self.messages.get(modify[1])
+        if message is None:
+            return _error(404, "notFound", "Requested entity was not found.")
+        assert set(body) == {"addLabelIds", "removeLabelIds"}, body
+        known = {*SYSTEM_LABELS, *self.labels, *message["labelIds"]}
+        if not set(body["addLabelIds"]) <= known:
+            return _error(400, "invalidArgument", "Invalid label")
+        # As in the mailbox: a label that is there is not added twice, and taking away
+        # one that is not there changes nothing.
+        add = tuple(label for label in body["addLabelIds"] if label not in message["labelIds"])
+        remove = tuple(label for label in body["removeLabelIds"] if label in message["labelIds"])
+        if add or remove:
+            self.relabel(message["id"], add=add, remove=remove)
+        return httpx.Response(200, json=self._brief(message["id"]))
 
     def _full(self, message: dict[str, Any]) -> httpx.Response:
         """The message with its parts. Its own headers come first, as Gmail gives them,

@@ -20,11 +20,17 @@ from pydantic import ValidationError
 
 from core.domain.tool import ToolDefinition, validation_problems
 from integrations.mail.tools import (
+    APPLY_LABELS_TOOL,
+    ARCHIVE_TOOL,
     GET_MESSAGE_TOOL,
     LIST_LABELS_TOOL,
+    MARK_READ_TOOL,
     SEARCH_TOOL,
+    ApplyLabelsInput,
+    ArchiveInput,
     GetMessageInput,
     ListLabelsInput,
+    MarkReadInput,
     SearchInput,
 )
 
@@ -107,15 +113,25 @@ class MailWork(Protocol):
 
     async def list_labels(self, wanted: ListLabelsInput) -> ToolAnswer: ...
 
+    async def mark_read(self, wanted: MarkReadInput) -> ToolAnswer: ...
+
+    async def apply_labels(self, wanted: ApplyLabelsInput) -> ToolAnswer: ...
+
+    async def archive(self, wanted: ArchiveInput) -> ToolAnswer: ...
+
 
 def mail_routes(work: MailWork) -> tuple[Route, ...]:
     return (
         Route(SEARCH_TOOL, work.search),
         Route(GET_MESSAGE_TOOL, work.get_message),
         Route(LIST_LABELS_TOOL, work.list_labels),
+        Route(MARK_READ_TOOL, work.mark_read),
+        Route(APPLY_LABELS_TOOL, work.apply_labels),
+        Route(ARCHIVE_TOOL, work.archive),
     )
 
 
 def mail_server(work: MailWork) -> Server[Any]:
-    """The mail server of one space: the tools that read."""
+    """The mail server of one space: the tools that read and the tools that change a
+    message. No tool that sends or deletes is among them."""
     return build_server(SERVER_NAME, mail_routes(work))

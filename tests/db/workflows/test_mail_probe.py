@@ -16,7 +16,7 @@ from apps.worker.mail_probe import main, probe, run
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from integrations.mail.server import SERVER_NAME, mail_server
-from integrations.mail.tools import READ_TOOLS
+from integrations.mail.tools import MAIL_TOOLS
 from integrations.mcp_client.client import McpToolExecutor, McpToolServer
 from tests.db.conftest import Database
 from tests.db.workflows.conftest import MailAuth
@@ -33,7 +33,7 @@ FILE = "codes-for-the-door.pdf"
 async def tools(mail_auth: MailAuth) -> AsyncIterator[McpToolExecutor]:
     """The worker's mail tools, reached the way a run reaches them."""
     served = McpToolServer.in_process(
-        mail_auth.space, SERVER_NAME, READ_TOOLS, mail_server(mail_auth.tools)
+        mail_auth.space, SERVER_NAME, MAIL_TOOLS, mail_server(mail_auth.tools)
     )
     async with served as server:
         yield McpToolExecutor(mail_auth.space, (server,))

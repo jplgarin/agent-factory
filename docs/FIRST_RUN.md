@@ -161,8 +161,11 @@ uv run af --space personal mailboxes
 ```
 
 ```
-personal_gmail  gmail  authorised  200 messages  full sync under way  last run 2026-12-08T15:31:26Z: more
+personal_gmail  gmail  authorised  shadow mode  200 messages  full sync under way  last run 2026-12-08T15:31:26Z: more
 ```
+
+- `shadow mode` means that no tool changes anything in the mailbox
+  ([MAIL_TOOLS.md](MAIL_TOOLS.md#shadow-mode)). Every mailbox starts that way.
 
 - The copy starts at the next 5 minute mark after the authorisation. Until then the line
   still shows the run before it, as `not_authorised`.

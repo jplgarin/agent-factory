@@ -5,7 +5,7 @@ sync in `core.mail.sync` writes through. Each of its steps is one transaction, a
 an upsert or a mark, so a step that runs twice leaves the same rows.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -16,11 +16,12 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from core.domain.space import Space
-from core.mail.models import MessageMeta, SyncPhase, SyncState
-from db.models import MailMessageRow, MailSyncStateRow
+from core.mail.models import MailAction, MessageMeta, SyncPhase, SyncState
+from db.models import MailActionRow, MailMessageRow, MailSyncStateRow
 
 MESSAGES_TABLE = "mail_messages"
 SYNC_STATE_TABLE = "mail_sync_state"
+ACTIONS_TABLE = "mail_actions"
 
 
 @dataclass(frozen=True)
@@ -320,6 +321,45 @@ async def labels_in_use(conn: AsyncConnection, space: Space, mailbox_id: str) ->
         .order_by("label")
     )
     return list(rows.scalars())
+
+
+async def record_action(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    provider_id: str,
+    action: MailAction,
+    *,
+    labels: Sequence[str] = (),
+    shadow: bool,
+) -> None:
+    """Note what a tool did to a message, or would have done. The same thing on the same
+    message is noted once: asked for again, only the time of the last asking changes. The
+    clock is the database's."""
+    await conn.execute(
+        insert(MailActionRow)
+        .values(
+            space=space,
+            mailbox_id=mailbox_id,
+            provider_id=provider_id,
+            action=action.value,
+            # In order and each once, so that the same labels are the same row.
+            labels=sorted(set(labels)),
+            shadow=shadow,
+            last_at=func.now(),
+        )
+        .on_conflict_do_update(
+            index_elements=[
+                MailActionRow.space,
+                MailActionRow.mailbox_id,
+                MailActionRow.provider_id,
+                MailActionRow.action,
+                MailActionRow.labels,
+                MailActionRow.shadow,
+            ],
+            set_={"last_at": func.now()},
+        )
+    )
 
 
 async def seen_since(

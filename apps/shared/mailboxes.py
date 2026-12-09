@@ -5,10 +5,10 @@ field, never a value."""
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from apps.shared.space_config import ConfigFileError, read_config_file
-from core.domain.mail import MAILBOX_ID_PATTERN, Mailbox, MailProviderKind
+from core.domain.mail import CHANGEABLE, MAILBOX_ID_PATTERN, Mailbox, MailProviderKind
 from core.domain.space import Space
 from core.domain.tool import validation_problems
 
@@ -23,6 +23,9 @@ class _Entry(BaseModel):
     address: str
     login: str | None = None
     sent_folder: str | None = None
+    # Shadow mode is on unless the file says `shadow: false` in so many words. A number
+    # or a word in quotes is refused, and not read as a yes or a no.
+    shadow: StrictBool = True
 
 
 class _MailboxesFile(BaseModel):
@@ -45,6 +48,14 @@ def load_mailboxes(config_dir: Path, space: Space) -> tuple[Mailbox, ...]:
         raise ConfigFileError(f"{relative}: must be a YAML mapping")
     try:
         parsed = _MailboxesFile.model_validate(document)
+        for entry in parsed.mailboxes:
+            if not entry.shadow and entry.provider not in CHANGEABLE:
+                # Said in words, with the mailbox named: this is the one line of the file
+                # that lets the tools change a mailbox, and a refusal of it should be clear.
+                raise ConfigFileError(
+                    f"{relative}: mailbox {entry.id}: shadow mode cannot be switched off"
+                    " for a mailbox of this kind yet"
+                )
         mailboxes = tuple(
             Mailbox(
                 id=entry.id,
@@ -53,6 +64,7 @@ def load_mailboxes(config_dir: Path, space: Space) -> tuple[Mailbox, ...]:
                 address=entry.address,
                 login=entry.login,
                 sent_folder=entry.sent_folder,
+                shadow=entry.shadow,
             )
             for entry in parsed.mailboxes
         )

@@ -68,6 +68,7 @@ cannot point to a row in another space even when the writer could see both.
 | `mailbox_auth_flows` | select, insert, mark as used | nothing | An authorisation under way. Used once, lives for minutes. |
 | `mail_messages` | select, insert, refresh what can change about a message | nothing | One row per message of the inbox and sent mail. No body. `stamp` (migration `0008`) is what a provider's listing says about the message's state, for a mailbox kept up to date by passes. See [MAIL_SYNC.md](MAIL_SYNC.md#what-is-kept). |
 | `mail_sync_state` | select, insert, update where the sync stands and how its last run ended | nothing | One row per mailbox. `refused_at` (migration `0008`) is set when a mail server refuses a password that is not kept in the database, such as iCloud's. |
+| `mail_actions` | select, insert, move the time a row was last asked for | nothing | What a mail tool did to a message, or in shadow mode would have done (migration `0009`). One row for the same thing on the same message. No content. `first_at` is the database's to set. See [MAIL_TOOLS.md](MAIL_TOOLS.md#what-is-recorded). |
 | `message_content` | select, insert | nothing | Email bodies. `content_hash` must equal `sha256(content)`. |
 | `memory_items` | select, insert | nothing | Facts and notes with a 384-dimension embedding. See below. |
 | `memory_episodes` | select, insert | nothing | One summary per run. The run must be in the same space. |

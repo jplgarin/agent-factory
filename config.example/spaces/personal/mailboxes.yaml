@@ -4,6 +4,10 @@ mailboxes:
   - id: personal_gmail
     provider: gmail
     address: alex.example@example.com
+    # Optional. Left out, the mailbox is in shadow mode: the mail tools record what they
+    # would change and change nothing. This line lets them change the mailbox
+    # (docs/MAIL_TOOLS.md):
+    # shadow: false
   - id: personal_icloud
     provider: icloud
     address: alex.example@example.org

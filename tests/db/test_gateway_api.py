@@ -861,6 +861,7 @@ STATES = MailboxStates(
             last_ok_at=SYNCED_AT,
             last_outcome="ok",
             messages=412,
+            shadow=False,
         ),
         MailboxState(
             mailbox_id="personal_icloud",
@@ -888,7 +889,10 @@ async def test_the_mailboxes_of_the_tokens_space_are_reported_by_its_worker(api:
         "last_outcome": "ok",
         "last_detail": None,
         "messages": 412,
+        "shadow": False,
     }
+    # Shadow mode unless the worker says otherwise.
+    assert icloud["shadow"] is True
     assert (icloud["mailbox_id"], icloud["authorised"], icloud["last_run_at"]) == (
         "personal_icloud",
         False,

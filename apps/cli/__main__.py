@@ -169,6 +169,11 @@ def _mailbox_line(mailbox: dict[str, Any]) -> str:
         return f"{parts[0]}  {'no password given' if icloud else 'not authorised'}"
     else:
         parts.append("password given" if icloud else "authorised")
+    # Said in capitals where the tools may change the mailbox: that is the owner's doing,
+    # and it should be seen. A gateway older than this command does not say which it is.
+    shadow = mailbox.get("shadow")
+    if shadow is not None:
+        parts.append("shadow mode" if shadow else "LIVE")
     if mailbox["last_run_at"] is None:
         return "  ".join([*parts, "not synced yet"])
     parts.append(f"{mailbox['messages']} messages")

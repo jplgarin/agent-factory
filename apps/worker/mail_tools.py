@@ -2,7 +2,7 @@
 which already holds the space's access to its mailboxes for the sync (ADR 0003, amendment
 of 2026-12-08).
 
-These are the tools that read:
+The tools that read:
 
 - `mail.search` looks at the copy of a mailbox the sync keeps, and asks the provider
   nothing.
@@ -10,6 +10,13 @@ These are the tools that read:
   that one message from the provider. Only a message the copy holds can be read.
 - `mail.list_labels` asks Gmail for its labels. A mailbox without labels of its own lists
   the marks its copied messages carry.
+
+The tools that change a message, `mail.mark_read`, `mail.apply_labels` and `mail.archive`:
+
+- In shadow mode, which a mailbox is in unless its owner switched it off in the
+  configuration, they record what they would do and ask the provider nothing (SPEC 5.2).
+- Otherwise they make the change at the provider and record that they did.
+- Only a message the copy holds can be changed.
 
 A tool that cannot do its work says why in a fixed sentence. None of these sentences holds
 anything out of a message, an address or a provider's own words. Everything a tool hands
@@ -28,21 +35,27 @@ from apps.worker.mail_messages import SyncOutcome
 from apps.worker.mail_sync import MailReach, NoAccessError, raised_at
 from core.domain.mail import Mailbox, MailProviderKind
 from core.domain.space import Space
-from core.mail.models import MessageContent, MessageMeta
+from core.mail.models import MailAction, MessageContent, MessageMeta
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
     MailRateLimitedError,
     MailUnavailableError,
 )
-from db.mail import MessageFilter, find_messages, get_message, labels_in_use
+from db.mail import MessageFilter, find_messages, get_message, labels_in_use, record_action
 from integrations.mail.server import FAILED, ToolAnswer
 from integrations.mail.tools import (
+    APPLY_LABELS_TOOL,
+    ARCHIVE_TOOL,
     GET_MESSAGE_TOOL,
     LIST_LABELS_TOOL,
+    MARK_READ_TOOL,
     SEARCH_TOOL,
+    ApplyLabelsInput,
+    ArchiveInput,
     GetMessageInput,
     ListLabelsInput,
+    MarkReadInput,
     SearchInput,
 )
 
@@ -80,6 +93,9 @@ NO_SUCH_MESSAGE = (
     "the mailbox's copy holds no message with this ID; use mail.search to find messages"
 )
 MESSAGE_GONE = "the message no longer exists in the mailbox"
+NOT_BUILT = "changing a mailbox of this kind is not built yet"
+# What a tool that changes a message says when it changed nothing.
+SHADOW_NOTE = "shadow mode: recorded for the owner to review; nothing was changed in the mailbox"
 
 _REFUSED = frozenset({SyncOutcome.CREDENTIAL_REFUSED, SyncOutcome.CLIENT_REFUSED})
 
@@ -158,7 +174,13 @@ class MailTools:
         try:
             return await work()
         except NoAccessError as error:
-            reason = ACCESS_REFUSED if error.outcome in _REFUSED else NOT_CONNECTED
+            reason = (
+                ACCESS_REFUSED
+                if error.outcome in _REFUSED
+                else NOT_BUILT
+                if error.outcome is SyncOutcome.NOT_SUPPORTED
+                else NOT_CONNECTED
+            )
         except MailCredentialRefusedError:
             reason = ACCESS_REFUSED
         except MailAuthError:
@@ -321,3 +343,82 @@ class MailTools:
         return ToolAnswer(
             _text({"mailbox_id": mailbox.id, "labels": shown, "more": len(items) > len(shown)})
         )
+
+    # mail.mark_read, mail.apply_labels, mail.archive
+
+    async def mark_read(self, wanted: MarkReadInput) -> ToolAnswer:
+        return await self._guarded(
+            MARK_READ_TOOL.name,
+            wanted.mailbox_id,
+            lambda: self._change(wanted.mailbox_id, wanted.message_id, MailAction.MARK_READ),
+        )
+
+    async def apply_labels(self, wanted: ApplyLabelsInput) -> ToolAnswer:
+        return await self._guarded(
+            APPLY_LABELS_TOOL.name,
+            wanted.mailbox_id,
+            lambda: self._change(
+                wanted.mailbox_id, wanted.message_id, MailAction.APPLY_LABELS, wanted.labels
+            ),
+        )
+
+    async def archive(self, wanted: ArchiveInput) -> ToolAnswer:
+        return await self._guarded(
+            ARCHIVE_TOOL.name,
+            wanted.mailbox_id,
+            lambda: self._change(wanted.mailbox_id, wanted.message_id, MailAction.ARCHIVE),
+        )
+
+    async def _change(
+        self, mailbox_id: str, message_id: str, action: MailAction, labels: Sequence[str] = ()
+    ) -> ToolAnswer:
+        """Do one change to one message of the copy, or in shadow mode record it."""
+        found = self._mailbox(mailbox_id)
+        if isinstance(found, str):
+            return ToolAnswer(found, is_error=True)
+        mailbox, _ = found
+        async with self._engine.connect() as conn:
+            message = await get_message(conn, self._space, mailbox.id, message_id)
+        if message is None:
+            return ToolAnswer(NO_SUCH_MESSAGE, is_error=True)
+        answer: dict[str, Any] = {
+            "mailbox_id": mailbox.id,
+            "id": message.provider_id,
+            "action": action.value,
+        }
+        if labels:
+            answer["labels"] = sorted(labels)
+        if not mailbox.shadow:
+            # The mailbox is changed first and the record written after. A record that
+            # could not be written fails the call, which is then made again: doing one of
+            # these changes twice leaves the message as doing it once.
+            writer = self._reach.writer(mailbox)
+            async with asyncio.timeout(self._provider_budget_s):
+                if action is MailAction.MARK_READ:
+                    there = await writer.mark_read(message.provider_id)
+                elif action is MailAction.ARCHIVE:
+                    there = await writer.archive(message.provider_id)
+                else:
+                    there = await writer.add_labels(message.provider_id, sorted(labels))
+            if not there:
+                return ToolAnswer(MESSAGE_GONE, is_error=True)
+        async with self._engine.begin() as conn:
+            await record_action(
+                conn,
+                self._space,
+                mailbox.id,
+                message.provider_id,
+                action,
+                labels=labels,
+                shadow=mailbox.shadow,
+            )
+        answer["applied"] = not mailbox.shadow
+        if mailbox.shadow:
+            answer["note"] = SHADOW_NOTE
+        log.info(
+            "mail_action",
+            mailbox_id=mailbox.id,
+            action=action.value,
+            applied=not mailbox.shadow,
+        )
+        return ToolAnswer(_text(answer))

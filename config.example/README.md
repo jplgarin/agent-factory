@@ -78,15 +78,21 @@ space: `prompts/orchestrator.md`.
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private
 and so is not in the public spec. `mailboxes` lists the mailboxes whose mail an agent may
-read with the mail tools (docs/MAIL_TOOLS.md): a tool call that names any other mailbox is
-refused. For the email agent of M5b it will read:
+read and file with the mail tools (docs/MAIL_TOOLS.md): a tool call that names any other
+mailbox is refused. `label_prefixes` says how the labels it may give a message begin: a call
+with any other label is refused, and an agent without this permission gives no label. For
+the email agent of M5b it will read:
 
 ```yaml
 agents:
   email:
     permissions:
       mailboxes: [personal_gmail, personal_icloud]
+      label_prefixes: [AF/]
 ```
+
+Whether the tools change a mailbox at all is not an agent's permission. It is said for each
+mailbox in `mailboxes.yaml`, and every mailbox starts in shadow mode.
 
 Unknown keys are rejected, and so are permissions for an agent that does not run in the space.
 No agent needs this file yet, so the example has none.
