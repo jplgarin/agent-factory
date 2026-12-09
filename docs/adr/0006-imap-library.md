@@ -151,5 +151,7 @@ Where that departs from the items above, it says so here.
   folder with `EXAMINE` and sends nothing that changes one.
 - **Tested** against the project's IMAP server on a local socket, which now does what
   `EXPUNGE` and `CLOSE` do, so that a test would lose a message if either were sent.
-  **Not tried against Apple's server.** A first real change, made on purpose with the owner
-  looking, is in the plan for before shadow mode is switched off for a mailbox.
+  **Not tried against Apple's server** when it was written. Tried the same evening on the
+  owner's iCloud mailbox, on one message sent for it: Apple made the folder, confirmed the
+  copy with `COPYUID`, and the message left the inbox
+  ([MAIL_TOOLS.md](../MAIL_TOOLS.md#what-the-first-real-change-showed-2026-12-09)).

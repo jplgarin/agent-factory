@@ -393,8 +393,11 @@ look at the mailbox: the message is read, out of the inbox and under AF/check
   message carries the label and leaves the inbox.
 - **Afterwards**: the message can be deleted by hand, and so can the label or the folder
   `AF/check`. Nothing else was made.
-- This is the first real change the plan asks for before shadow mode is switched off for
-  a mailbox ([Not verified](#not-verified)).
+- **The check leaves no `mail_action` line in the worker's log.** It runs as a process of
+  its own inside the container and prints errors only. A change made by a run does leave
+  that line.
+- It was run on both of the owner's mailboxes on 2026-12-09
+  ([what it showed](#what-the-first-real-change-showed-2026-12-09)).
 
 ## Things to know
 
@@ -453,25 +456,59 @@ second run printed.
 - **None of the sixty messages had a file, as far as the tools said.** Whether that is so
   in the mailboxes was not checked. So a real message with a file is still to be seen.
 
+## What the first real change showed (2026-12-09)
+
+The owner ran [the check that changes one message](#trying-the-tools-that-change-a-message)
+on his machine a few minutes after M5a-4c was merged, on a personal Gmail mailbox and a
+personal iCloud mailbox. No real mailbox had been changed by the tools before. For each
+mailbox he sent it a message with the subject of the check.
+
+| | Gmail | iCloud |
+| --- | --- | --- |
+| In shadow mode | Three times `recorded only`. Run twice. | Not run |
+| Before the message was in the copy | | `no message with the subject`, three times. Nothing changed. |
+| With `shadow: false` | `applied`, `applied`, `applied` | `applied`, `applied`, `applied, filed under AF/check` |
+| What the owner saw in the mailbox | The label, and the message under it | The folder, and the message in it |
+
+- **Both providers made all three changes.** Google took `users.labels.create` and
+  `users.messages.modify` as the code sends them. Apple took `SELECT`, `UID STORE`,
+  `CREATE`, `UID COPY` and `UID EXPUNGE`.
+- **Apple confirms a copy the way RFC 4315 says.** The message was moved, and it is moved
+  only after a `COPYUID` that names it. So the confirmation is also where the code reads
+  it, on the connection underneath the library.
+- **Apple made the folder `AF/check`**, and its mail apps show it. The owner saw the
+  folder with the message in it, and the message was gone from the inbox.
+- **The record could be written.** `recorded only` is said after the row is in
+  `mail_actions`, so migration `0009` was applied and the worker's role may write there.
+- **Shadow mode did what it says.** With every mailbox in it, the check changed nothing.
+  The owner switched it off for the two mailboxes in his `mailboxes.yaml`, `af mailboxes`
+  showed both as `LIVE` without anything being started again, and after he took the lines
+  out it showed both in shadow mode.
+- **The copy followed the change in Gmail, as far as the numbers say.** The sync that came
+  next fetched two messages and stored one, and the copy stayed at the same number of
+  messages. That fits the changed message being read again and kept. The line does not
+  say which message it was.
+- **Not said by the owner**: whether the two messages show as read. The tools answered
+  `applied` for it.
+- **Not seen yet**: the line of the sync after the iCloud message was archived, which
+  should say that one message is gone from the copy. The check was run a few minutes
+  before that sync.
+
 ## Not verified
 
-- **No real mailbox has been changed by these tools.** Every mailbox is in shadow mode, and
-  no agent calls the tools yet. `users.messages.modify` and `users.labels.create` are
-  written from Google's reference, read on 2026-12-08, and tested against the fake. A first
-  real change, made on purpose and looked at, is in the plan for before shadow mode is
-  switched off for a mailbox. [The check above](#trying-the-tools-that-change-a-message)
-  is how to make it.
-- **No real iCloud mailbox has been changed either.** What the tools do to one is tested
-  against this project's own IMAP server, written from RFC 3501, RFC 4315 and RFC 6851.
-  Not seen at Apple: how it confirms a copy, whether making `AF/finance` makes `AF` too,
-  whether Apple's mail apps show the folder, and whether Apple removes a message as soon
-  as it is marked for deletion. None of these can lose a message: without a confirmed
-  copy nothing is removed.
+- **One real message of each mailbox has been changed, on purpose.** That is all. No run
+  has called these tools on real mail, every mailbox is in shadow mode, and no agent
+  exists yet.
+- **An archive on iCloud that is cut off between its steps** has been seen only against
+  this project's own IMAP server. So has a copy that Apple does not confirm, and a server
+  that can move a message.
+- **Whether Apple removes a message as soon as it is marked for deletion**, and whether it
+  keeps a list of shown folders. The code does not depend on either.
 - **What Gmail answers when a label of that name is already there.** Its reference does not
   say. The adapter does not depend on it: after any refusal it looks whether the label is
   there, and takes it.
 - **How Gmail shows a label such as `AF/finance`.** The reference does not describe what a
-  `/` in a name does.
+  `/` in a name does. The owner saw the label `AF/check` and did not say how it is shown.
 - **Sixty real messages have been read, and real mail is more varied than that.** Odd
   character sets, broken pages, parts in an order nobody expects. The fakes answer with the
   shapes of Google's reference and of RFC 3501.
