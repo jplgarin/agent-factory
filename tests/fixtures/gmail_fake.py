@@ -1,14 +1,17 @@
 """A Gmail mailbox behind the API methods the sync and the mail tools use, for tests. No
 test calls the real API. The JSON has the shape of Google's reference: `users.getProfile`,
-`users.messages.list` and `get` (in `metadata` and in `full` format), `users.history.list`
-and `users.labels.list`."""
+`users.messages.list` and `get` (in `metadata` and in `full` format), `users.history.list`,
+`users.labels.list`, and for the tools that change a mailbox `users.messages.modify`,
+`users.labels.create`, `users.drafts.create` and `users.drafts.list`."""
 
 import base64
 import json
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from email import message_from_bytes
 from email.message import EmailMessage, Message
+from email.policy import SMTP
 from typing import Any
 
 import httpx
@@ -71,6 +74,11 @@ class FakeGmail:
     labels: dict[str, str] = field(default_factory=dict[str, str])
     # What a message says, for the ones that were delivered with a body.
     bodies: dict[str, Message] = field(default_factory=dict[str, Message])
+    # The drafts of the mailbox, by ID: the message of each, as the standard library
+    # reads what was sent, and the thread it was put into.
+    drafts: dict[str, tuple[EmailMessage, str | None]] = field(
+        default_factory=dict[str, tuple[EmailMessage, str | None]]
+    )
     # Every request that changes something, as (method of the API, what it carried).
     writes: list[tuple[str, dict[str, Any]]] = field(
         default_factory=list[tuple[str, dict[str, Any]]]
@@ -206,6 +214,8 @@ class FakeGmail:
             if path == "/labels"
             else "messages.list"
             if path == "/messages"
+            else "drafts.list"
+            if path == "/drafts"
             else "messages.get"
         )
         self.calls.append((method, params))
@@ -233,6 +243,8 @@ class FakeGmail:
             return self._labels()
         if method == "messages.list":
             return self._list(params)
+        if method == "drafts.list":
+            return self._drafts(params)
         if method == "history.list":
             return self._history(params)
         return self._get(path.removeprefix("/messages/"), params)
@@ -278,11 +290,60 @@ class FakeGmail:
         }
         return httpx.Response(200, json=resource)
 
+    def _drafts(self, params: dict[str, list[str]]) -> httpx.Response:
+        """The drafts a search finds. Only a search by Message-ID is understood, written
+        as Gmail's help writes it: without the angle brackets."""
+        assert set(params) == {"q"}, params
+        wanted = re.fullmatch(r"rfc822msgid:([^<>\s]+)", params["q"][0])
+        assert wanted is not None, params
+        found = [
+            {"id": draft_id, "message": {"id": f"of{draft_id}", "threadId": thread or draft_id}}
+            for draft_id, (message, thread) in self.drafts.items()
+            if message["Message-ID"] == f"<{wanted[1]}>"
+        ]
+        # The real API leaves `drafts` out when there are none.
+        body: dict[str, Any] = {"resultSizeEstimate": len(found)}
+        if found:
+            body["drafts"] = found
+        return httpx.Response(200, json=body)
+
+    def _draft(self, body: dict[str, Any]) -> httpx.Response:
+        """A new draft, out of a whole message in base64url (Google's guide to drafts)."""
+        assert set(body) == {"message"}, body
+        assert set(body["message"]) <= {"raw", "threadId"}, body
+        raw = base64.urlsafe_b64decode(body["message"]["raw"])
+        thread = body["message"].get("threadId")
+        if thread is not None and thread not in {m["threadId"] for m in self.messages.values()}:
+            return _error(404, "notFound", "Requested entity was not found.")
+        draft_id = f"r{len(self.drafts) + 1}"
+        written = message_from_bytes(raw, policy=SMTP)
+        assert isinstance(written, EmailMessage)
+        self.drafts[draft_id] = (written, thread)
+        # A draft is a message of the mailbox too, with the label DRAFT, and the history
+        # tells of it like of any other.
+        self.deliver(
+            f"of{draft_id}",
+            labels=("DRAFT",),
+            days_old=0,
+            sender=str(written["From"]),
+            to=str(written["To"]),
+            subject=str(written["Subject"]),
+        )
+        self.messages[f"of{draft_id}"]["threadId"] = thread or draft_id
+        return httpx.Response(200, json={"id": draft_id, "message": self._brief(f"of{draft_id}")})
+
     def _change(self, request: httpx.Request, path: str) -> httpx.Response:
-        """The two requests that change something: a message's labels, and a new label."""
+        """The requests that change something: a message's labels, a new label, and a new
+        draft."""
         modify = re.fullmatch(r"/messages/([^/]+)/modify", path)
-        method = "messages.modify" if modify else "labels.create"
-        assert modify or path == "/labels", path
+        method = (
+            "messages.modify"
+            if modify
+            else "drafts.create"
+            if path == "/drafts"
+            else "labels.create"
+        )
+        assert modify or path in ("/labels", "/drafts"), path
         body = json.loads(request.content)
         self.calls.append((method, {}))
         failure = self.planned.pop((method, self.count(method)), None)
@@ -296,6 +357,8 @@ class FakeGmail:
         if token not in self.valid_tokens:
             return _error(401, "authError", "Invalid Credentials")
         self.writes.append((method, body))
+        if method == "drafts.create":
+            return self._draft(body)
         if modify is None:
             assert set(body) == {"name", "labelListVisibility", "messageListVisibility"}, body
             if body["name"].casefold() in {name.casefold() for name in SYSTEM_LABELS}:

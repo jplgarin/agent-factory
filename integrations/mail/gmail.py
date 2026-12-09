@@ -43,6 +43,7 @@ from core.mail.provider import (
     MailUnavailableError,
     PageExpiredError,
 )
+from core.mail.reply import ReplyDraft, as_message
 from integrations.mail.content import MAX_DEPTH, MAX_PARTS, Leaf, compose, is_attached
 from integrations.mail.text import cut, split_addresses
 
@@ -374,6 +375,43 @@ class GmailProvider:
             label_id = known.get(name.casefold()) or await self._make_label(name)
             ids.append(label_id)
         return await self._modify(provider_id, add=ids)
+
+    async def find_draft(self, reply: ReplyDraft) -> str | None:
+        """The ID of the draft that carries the reply's Message-ID, if the mailbox holds
+        one. Gmail finds a message by that header with `rfc822msgid:`, which takes the
+        ID without its angle brackets."""
+        wanted = reply.message_id.strip("<>")
+        response = await self._get("/drafts", {"q": f"rfc822msgid:{wanted}"})
+        if response.status_code != httpx.codes.OK:
+            # Not knowing whether the draft is there is not the same as its not being
+            # there: a second one would be made.
+            raise MailUnavailableError("drafts that could not be listed")
+        # Gmail leaves `drafts` out when it finds none.
+        drafts = self._body(response).get("drafts", [])
+        if not isinstance(drafts, list) or not all(isinstance(draft, dict) for draft in drafts):
+            raise MailUnavailableError("drafts that could not be read")
+        for draft in drafts:
+            found = draft.get("id")
+            if isinstance(found, str) and _ID.fullmatch(found):
+                return found
+            raise MailUnavailableError("a draft without a usable ID")
+        return None
+
+    async def create_draft(self, reply: ReplyDraft) -> str | None:
+        """Put a reply into the mailbox's drafts, in the thread of the message it answers.
+        None if that message, and so its thread, no longer exists."""
+        raw = base64.urlsafe_b64encode(as_message(reply)).decode("ascii")
+        message: dict[str, Any] = {"raw": raw}
+        if reply.thread_id is not None and _ID.fullmatch(reply.thread_id):
+            message["threadId"] = reply.thread_id
+        response = await self._post("/drafts", {"message": message})
+        if response.status_code == httpx.codes.NOT_FOUND and "threadId" in message:
+            # The one thing the request names that can be missing.
+            return None
+        made = self._body(response).get("id") if response.status_code == httpx.codes.OK else None
+        if isinstance(made, str) and _ID.fullmatch(made):
+            return made
+        raise MailUnavailableError("a draft that could not be made")
 
     async def _make_label(self, name: str) -> str:
         """Make a label and return its ID. If Gmail refuses because the label is there by
