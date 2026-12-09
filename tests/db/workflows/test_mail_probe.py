@@ -1,8 +1,10 @@
 """The check the owner runs inside a worker's container (apps/worker/mail_probe.py): it
 reads a mailbox's newest messages through the mail tools and prints numbers, and nothing
 out of a message. With `--change` it tries the three tools that change a message on the
-one message its owner sent for that, and on no other."""
+one message its owner sent for that, and on no other. With `--draft` it writes a reply to
+that message into the drafts, and sends nothing."""
 
+import json
 from collections.abc import AsyncIterator
 from email.message import EmailMessage
 from pathlib import Path
@@ -15,18 +17,24 @@ from apps.worker import mail_probe, mail_tools
 from apps.worker.mail_messages import SyncMailbox, SyncOutcome
 from apps.worker.mail_probe import (
     CHANGED,
+    CHECK_DRAFT,
     CHECK_SUBJECT,
+    DRAFTED,
     IN_SHADOW_MODE,
+    NOT_FOUND_AGAIN,
     NOTHING_TO_TRY,
     change,
+    draft,
     main,
     probe,
     run,
 )
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
-from integrations.mail.server import SERVER_NAME, mail_server
-from integrations.mail.tools import MAIL_TOOLS
+from core.runtime.ports import ToolOutput
+from core.runtime.state import CallTool
+from integrations.mail.server import SERVER_NAME, ToolAnswer, mail_server
+from integrations.mail.tools import MAIL_TOOLS, CreateDraftInput
 from integrations.mcp_client.client import McpToolExecutor, McpToolServer
 from tests.db.conftest import Database
 from tests.db.workflows.conftest import MailAuth
@@ -269,6 +277,158 @@ async def test_the_change_check_says_which_change_could_not_be_made(
     assert gmail.messages["m1"]["labelIds"] == ["CATEGORY_PERSONAL"]
 
 
+# The check that writes one draft
+
+MADE = [
+    "mail.create_draft: applied",
+    "asked again: the same draft",
+    "found again in the mailbox by its Message-ID: yes",
+    DRAFTED,
+]
+
+
+async def test_in_shadow_mode_the_draft_check_records_and_asks_the_mailbox_nothing(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    box = mail_auth.add_mailbox()
+    await mail_auth.authorise(box)
+    mail_auth.gmail.deliver("m1", subject=CHECK_SUBJECT)
+    await _synced(mail_auth, box)
+    asked = len(mail_auth.gmail.calls)
+    lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
+    assert went_well is True
+    assert lines == ["mail.create_draft: recorded only", *IN_SHADOW_MODE]
+    assert len(mail_auth.gmail.calls) == asked
+    assert mail_auth.gmail.drafts == {}
+
+
+async def test_the_draft_check_writes_one_reply_to_the_message_sent_for_it_and_sends_nothing(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    gmail = mail_auth.gmail
+    box = mail_auth.add_mailbox(shadow=False)
+    await mail_auth.authorise(box)
+    gmail.deliver("older", subject=CHECK_SUBJECT, days_old=3)
+    gmail.deliver("m1", subject="Agent-Factory Check", sender=SENDER, days_old=1)
+    gmail.deliver("reply", subject=f"Re: {CHECK_SUBJECT}", days_old=0.5)
+    gmail.deliver("private", subject=SUBJECT, sender=SENDER, days_old=0.3)
+    await _synced(mail_auth, box)
+    lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
+    assert (lines, went_well) == (MADE, True)
+    # One draft, in answer to that one message, with the text of the check.
+    [(written, thread)] = gmail.drafts.values()
+    assert (str(written["In-Reply-To"]), thread) == ("<m1@mail.example>", "threadm1")
+    assert written.get_all("To") == ["sam.secret@example.com"]
+    assert written.get_content().strip() == CHECK_DRAFT
+    assert "Nothing was sent" in CHECK_DRAFT
+    assert [method for method, _ in gmail.writes] == ["drafts.create"]
+    for message in ("older", "m1", "reply", "private"):
+        assert gmail.messages[message]["labelIds"] == UNTOUCHED, message
+    # Run again, as the owner may: the same lines, and no second draft.
+    lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
+    assert (lines, went_well) == (MADE, True)
+    assert len(gmail.drafts) == 1
+    printed = "\n".join(lines)
+    for private in (SUBJECT, SENDER, "sam.secret", "m1", "r1"):
+        assert private not in printed
+
+
+async def test_the_draft_check_says_when_the_mailbox_does_not_find_the_draft_again(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    gmail = mail_auth.gmail
+    box = mail_auth.add_mailbox(shadow=False)
+    await mail_auth.authorise(box)
+    gmail.deliver("m1", subject=CHECK_SUBJECT)
+    await _synced(mail_auth, box)
+
+    async def not_there(wanted: CreateDraftInput) -> ToolAnswer:
+        assert (wanted.mailbox_id, wanted.message_id, wanted.body) == (box, "m1", CHECK_DRAFT)
+        return ToolAnswer(f'{{"mailbox_id":"{box}","found":false}}')
+
+    lines, went_well = await draft(tools, mail_auth.space, box, not_there)
+    assert went_well is False
+    assert lines == [
+        "mail.create_draft: applied",
+        "asked again: the same draft",
+        "found again in the mailbox by its Message-ID: no",
+        NOT_FOUND_AGAIN,
+    ]
+    # The mailbox could not be asked at all: that is said in the tool's own sentence.
+    gmail.fail("drafts.list", rate_limited())
+    lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
+    assert went_well is False
+    assert lines[2:] == [f"found again in the mailbox: {mail_tools.RATE_LIMITED}"]
+    assert len(gmail.drafts) == 1
+
+
+class Scripted:
+    """Stands in for the worker's tools: it finds the message and then answers each call
+    for a draft with the next of the answers it was given."""
+
+    def __init__(self, *answers: ToolOutput) -> None:
+        self.answers = list(answers)
+
+    async def execute(self, command: CallTool) -> ToolOutput:
+        if command.tool == "mail.search":
+            found = {"id": "m1", "subject": CHECK_SUBJECT}
+            return ToolOutput(text=json.dumps({"messages": [found], "more": False}))
+        assert command.tool == "mail.create_draft", command.tool
+        return self.answers.pop(0)
+
+
+async def test_the_draft_check_says_when_asking_again_did_not_give_the_same_draft() -> None:
+    async def unasked(_: CreateDraftInput) -> ToolAnswer:
+        raise AssertionError("the mailbox is not asked once something went wrong")
+
+    def made(draft_id: str) -> ToolOutput:
+        return ToolOutput(text=json.dumps({"applied": True, "draft_id": draft_id}))
+
+    refused = ToolOutput(text=mail_tools.NO_ANSWER, is_error=True, error_type="tool_error")
+    lines, went_well = await draft(Scripted(made("a"), refused), Space.PERSONAL, "box", unasked)
+    assert (lines, went_well) == (
+        ["mail.create_draft: applied", f"asked again: {mail_tools.NO_ANSWER}"],
+        False,
+    )
+
+    async def there(_: CreateDraftInput) -> ToolAnswer:
+        return ToolAnswer('{"mailbox_id":"box","found":true}')
+
+    lines, went_well = await draft(Scripted(made("a"), made("b")), Space.PERSONAL, "box", there)
+    assert went_well is False
+    assert lines[1] == "asked again: ANOTHER DRAFT"
+
+
+async def test_the_draft_check_says_why_no_draft_could_be_written(
+    mail_auth: MailAuth, tools: McpToolExecutor
+) -> None:
+    gmail = mail_auth.gmail
+    box = mail_auth.add_mailbox(shadow=False)
+    await mail_auth.authorise(box)
+    asked = mail_auth.tools.draft_found
+    # No message was sent for it.
+    gmail.deliver("m1", subject=f"Re: {CHECK_SUBJECT}")
+    await _synced(mail_auth, box)
+    assert await draft(tools, mail_auth.space, box, asked) == (list(NOTHING_TO_TRY), False)
+    lines, went_well = await draft(tools, mail_auth.space, "nobody", asked)
+    assert (lines, went_well) == ([f"mail.search: {mail_tools.NO_SUCH_MAILBOX}"], False)
+    # Gmail did not make it.
+    gmail.deliver("m2", subject=CHECK_SUBJECT)
+    await _synced(mail_auth, box)
+    gmail.fail("drafts.create", rate_limited())
+    lines, went_well = await draft(tools, mail_auth.space, box, asked)
+    assert (lines, went_well) == ([f"mail.create_draft: {mail_tools.RATE_LIMITED}"], False)
+    assert gmail.drafts == {}
+    # A kind of mailbox that has no drafts built yet.
+    kept = [m for m in mail_auth.mailboxes if m.provider is not MailProviderKind.ICLOUD]
+    mail_auth.mailboxes[:] = kept
+    icloud = mail_auth.add_mailbox(MailProviderKind.ICLOUD, shadow=False)
+    mail_auth.imap.deliver(subject=CHECK_SUBJECT)
+    await _synced(mail_auth, icloud)
+    lines, went_well = await draft(tools, mail_auth.space, icloud, asked)
+    assert (lines, went_well) == ([f"mail.create_draft: {mail_tools.NO_DRAFTS_YET}"], False)
+
+
 def _settings(database: Database, space: Space = Space.PERSONAL) -> WorkerSettings:
     return WorkerSettings.model_validate(
         {
@@ -292,6 +452,9 @@ async def test_the_check_builds_its_tools_from_the_workers_own_settings(database
     # Asked to try the changes, it looks for the message to try them on, and finds none.
     lines, went_well = await run(_settings(database), "personal_gmail", 3, changing=True)
     assert (lines, went_well) == (list(NOTHING_TO_TRY), False)
+    # And the same when it is asked to write a draft.
+    lines, went_well = await run(_settings(database), "personal_gmail", 3, drafting=True)
+    assert (lines, went_well) == (list(NOTHING_TO_TRY), False)
 
 
 def test_the_command_prints_the_lines_and_ends_with_how_it_went(
@@ -302,12 +465,12 @@ def test_the_command_prints_the_lines_and_ends_with_how_it_went(
     monkeypatch.setenv("AF_DATABASE_URL", settings.database_url.get_secret_value())
     monkeypatch.setenv("AF_REDIS_URL", "redis://:pw@127.0.0.1:1/0")
     monkeypatch.setenv("AF_CONFIG_DIR", str(EXAMPLE))
-    asked: list[tuple[str, int, bool]] = []
+    asked: list[tuple[str, int, bool, bool]] = []
 
     async def stood_in(
-        _: WorkerSettings, mailbox_id: str, count: int, *, changing: bool
+        _: WorkerSettings, mailbox_id: str, count: int, *, changing: bool, drafting: bool
     ) -> tuple[list[str], bool]:
-        asked.append((mailbox_id, count, changing))
+        asked.append((mailbox_id, count, changing, drafting))
         return ["one line", "another"], mailbox_id == "personal_gmail"
 
     logged: list[tuple[str, dict[str, str]]] = []
@@ -319,13 +482,18 @@ def test_the_command_prints_the_lines_and_ends_with_how_it_went(
     # Only what nobody foresaw is logged: the rest is in what is printed.
     assert logged == [("ERROR", {"service": "mail-probe", "space": "personal"})]
     assert main(["personal_icloud", "--count", "3"]) == 1
-    # Changing a message is asked for in so many words, and not otherwise.
+    # Changing a message is asked for in so many words, and not otherwise. So is writing
+    # a draft, and the two are not asked for together.
     assert main(["personal_gmail", "--change"]) == 0
+    assert main(["personal_gmail", "--draft"]) == 0
     assert asked == [
-        ("personal_gmail", 10, False),
-        ("personal_icloud", 3, False),
-        ("personal_gmail", 10, True),
+        ("personal_gmail", 10, False, False),
+        ("personal_icloud", 3, False, False),
+        ("personal_gmail", 10, True, False),
+        ("personal_gmail", 10, False, True),
     ]
-    assert capsys.readouterr().out == "one line\nanother\n" * 3
+    assert capsys.readouterr().out == "one line\nanother\n" * 4
     with pytest.raises(SystemExit):
         main(["personal_gmail", "--count", "51"])
+    with pytest.raises(SystemExit):
+        main(["personal_gmail", "--change", "--draft"])
