@@ -121,9 +121,16 @@ async def test_a_workers_tools_are_the_mail_tools_served_inside_it(space: Space)
             tools = await open_tools(servers, space, build_tool_servers(settings, engine, parts))
             catalog = build_catalog(space, EXAMPLE, tools=tools.definitions())
             assert tools.space is space
-            assert catalog.tools.names() == ("mail.get_message", "mail.list_labels", "mail.search")
-            # No tool that changes a mailbox is registered, so none can be called.
-            assert all(tool.risk is ToolRisk.READ for tool in tools.definitions())
+            assert catalog.tools.names() == (
+                "mail.apply_labels",
+                "mail.archive",
+                "mail.get_message",
+                "mail.list_labels",
+                "mail.mark_read",
+                "mail.search",
+            )
+            # Nothing that cannot be undone is registered, so none of it can be called.
+            assert all(tool.risk is not ToolRisk.IRREVERSIBLE for tool in tools.definitions())
             assert catalog.tools.get("mail.send_draft") is None
             activities = build_activities(settings, catalog, engine, tools)
             assert isinstance(activities, RunActivities)

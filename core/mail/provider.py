@@ -1,10 +1,12 @@
 """The interface to a mailbox (SPEC 1, 2.10). Gmail and iCloud are adapters of it, and a
 Microsoft Graph adapter can be added without touching anything that uses it.
 
-`MailProvider` is the part a sync needs. `MailReader` is what reading one message takes.
-Changing a mailbox comes with the tools that write.
+`MailProvider` is the part a sync needs. `MailReader` is what reading one message takes,
+and `MailWriter` what the tools that change a mailbox may do to one. Nothing here deletes
+a message or sends one.
 """
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -90,4 +92,21 @@ class MailReader(Protocol):
         """What a message says, as text, and what is attached to it. None if the message
         no longer exists. Nothing about the message is changed by reading it: it is not
         marked as read."""
+        ...
+
+
+class MailWriter(Protocol):
+    """What can be changed about one message. Each change can be undone by the owner, and
+    doing one twice leaves the message as doing it once. Each returns False if the message
+    no longer exists."""
+
+    async def mark_read(self, provider_id: str) -> bool: ...
+
+    async def add_labels(self, provider_id: str, names: Sequence[str]) -> bool:
+        """Give the message these labels, by the names the owner sees. A label that does
+        not exist yet is made."""
+        ...
+
+    async def archive(self, provider_id: str) -> bool:
+        """Take the message out of the inbox. It stays in the mailbox."""
         ...

@@ -14,6 +14,7 @@ import binascii
 import html
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from email.message import Message
 from typing import Any
@@ -51,6 +52,8 @@ API = "https://gmail.googleapis.com/gmail/v1/users/me"
 LIST_PAGE_SIZE = 50
 HISTORY_PAGE_SIZE = 25
 METADATA_HEADERS = ("From", "To", "Cc", "Subject", "Message-ID")
+# Gmail's own labels for where a message is and whether it was read.
+INBOX, SENT, UNREAD = "INBOX", "SENT", "UNREAD"
 HISTORY_TYPES = ("messageAdded", "messageDeleted", "labelAdded", "labelRemoved")
 RATE_LIMIT_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded"})
 _ID = re.compile(r"[A-Za-z0-9_-]{1,200}")
@@ -185,26 +188,45 @@ class GmailProvider:
         self._http = http
         self._token = token
 
-    async def _send(self, path: str, params: Mapping[str, Any], token: str) -> httpx.Response:
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        token: str,
+        params: Mapping[str, Any] | None,
+        body: Mapping[str, Any] | None,
+    ) -> httpx.Response:
         try:
-            return await self._http.get(
-                f"{API}{path}", params=params, headers={"Authorization": f"Bearer {token}"}
+            return await self._http.request(
+                method,
+                f"{API}{path}",
+                params=params,
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
             )
         except httpx.HTTPError:
             raise MailUnavailableError("no answer") from None
 
-    async def _get(self, path: str, params: Mapping[str, Any]) -> httpx.Response:
-        """One GET. A 401 gets one more try with a new access token, as Google's error
+    async def _ask(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        body: Mapping[str, Any] | None = None,
+    ) -> httpx.Response:
+        """One request. A 401 gets one more try with a new access token, as Google's error
         guide says. Everything else is turned into one of the provider's errors, except
         200 and 404, which the caller reads."""
-        response = await self._send(path, params, await self._token(False))
+        response = await self._send(method, path, await self._token(False), params, body)
         if response.status_code == httpx.codes.UNAUTHORIZED:
-            response = await self._send(path, params, await self._token(True))
+            # Refused before it did anything, so asking again repeats nothing.
+            response = await self._send(method, path, await self._token(True), params, body)
         status = response.status_code
         if status in (httpx.codes.OK, httpx.codes.NOT_FOUND):
             return response
         reason = _reason(response)
-        if status == httpx.codes.BAD_REQUEST and "pageToken" in params:
+        if status == httpx.codes.BAD_REQUEST and params is not None and "pageToken" in params:
             # Google does not say whether a page token can stop working, or what it
             # answers when one has. Whatever the cause of a refused request that carried
             # one, the listing can always be started again from its first page.
@@ -216,6 +238,12 @@ class GmailProvider:
         # A 403 that is not about rate is about the project or the account: the API is not
         # enabled, or an administrator blocks it. The credential itself is not refused.
         raise MailUnavailableError(reason)
+
+    async def _get(self, path: str, params: Mapping[str, Any]) -> httpx.Response:
+        return await self._ask("GET", path, params=params)
+
+    async def _post(self, path: str, body: Mapping[str, Any]) -> httpx.Response:
+        return await self._ask("POST", path, body=body)
 
     @staticmethod
     def _body(response: httpx.Response) -> dict[str, Any]:
@@ -305,6 +333,66 @@ class GmailProvider:
                     )
                 )
         return tuple(found)
+
+    # Changing a message. Nothing here deletes or sends: `gmail.modify` would allow both,
+    # and this adapter has no method for either.
+
+    async def _modify(
+        self, provider_id: str, *, add: Sequence[str] = (), remove: Sequence[str] = ()
+    ) -> bool:
+        """Add and remove labels of one message. Doing it twice changes nothing more.
+        False if the message no longer exists."""
+        if _ID.fullmatch(provider_id) is None:
+            return False
+        response = await self._post(
+            f"/messages/{provider_id}/modify",
+            {"addLabelIds": list(add), "removeLabelIds": list(remove)},
+        )
+        return response.status_code == httpx.codes.OK
+
+    async def mark_read(self, provider_id: str) -> bool:
+        return await self._modify(provider_id, remove=(UNREAD,))
+
+    async def archive(self, provider_id: str) -> bool:
+        """Out of the inbox, which is what archiving is in Gmail. The message keeps its
+        other labels and stays in All Mail."""
+        return await self._modify(provider_id, remove=(INBOX,))
+
+    async def add_labels(self, provider_id: str, names: Sequence[str]) -> bool:
+        """Give a message labels by their names, making the ones that are not there yet.
+        Only a label somebody made is ever given this way. Gmail's own are left out, so
+        nothing that asks for a label by name can put a message in the bin or in spam."""
+        if _ID.fullmatch(provider_id) is None:
+            return False
+        # Compared without regard to case: a label the owner made as af/finance is that
+        # label. Google's reference does not say whether Gmail would keep both.
+        known = {
+            label.name.casefold(): label.id for label in await self.labels() if not label.system
+        }
+        ids: list[str] = []
+        for name in names:
+            label_id = known.get(name.casefold()) or await self._make_label(name)
+            ids.append(label_id)
+        return await self._modify(provider_id, add=ids)
+
+    async def _make_label(self, name: str) -> str:
+        """Make a label and return its ID. If Gmail refuses because the label is there by
+        now, made by another call or by the owner, that one is taken."""
+        made: object = None
+        # Refused, or not understood: whether the label is there now is looked up below.
+        with suppress(MailUnavailableError):
+            response = await self._post(
+                "/labels",
+                {"name": name, "labelListVisibility": "labelShow", "messageListVisibility": "show"},
+            )
+            if response.status_code == httpx.codes.OK:
+                made = self._body(response).get("id")
+        if isinstance(made, str) and _ID.fullmatch(made):
+            return made
+        for label in await self.labels():
+            if not label.system and label.name.casefold() == name.casefold():
+                return label.id
+        raise MailUnavailableError("a label that could not be made")
 
     async def changes(self, *, cursor: str, page: str | None) -> Changes:
         params: dict[str, Any] = {

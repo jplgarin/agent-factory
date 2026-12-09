@@ -1,5 +1,6 @@
 """The stored copy of a mailbox (SPEC 5.2): what the database itself guarantees, and the sync
-of `core.mail.sync` running against the real tables with the worker's real role.
+of `core.mail.sync` running against the real tables with the worker's real role. And the
+record of what the mail tools did to a message, or in shadow mode would have done.
 
 The sync itself is tested in memory in tests/unit/test_mail_sync.py. Here the same steps
 write through `db.mail.MailStore`, to show that the store keeps the promises the sync relies
@@ -17,11 +18,12 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from core.domain.space import Space
-from core.mail.models import MessageMeta, SyncPhase, SyncState
+from core.mail.models import MailAction, MessageMeta, SyncPhase, SyncState
 from core.mail.provider import MailRateLimitedError
 from core.mail.sync import SyncLimits, SyncReport, sync_mailbox
 from db.engine import create_engine
 from db.mail import (
+    ACTIONS_TABLE,
     MESSAGES_TABLE,
     SYNC_STATE_TABLE,
     MailStore,
@@ -33,6 +35,7 @@ from db.mail import (
     labels_in_use,
     mark_refused,
     message_counts,
+    record_action,
     sync_summaries,
 )
 from db.mailbox_credentials import (
@@ -48,7 +51,7 @@ from tests.db.catalog import sqlstate
 from tests.db.conftest import Database
 from tests.unit.mail_fakes import NOW, FakeMailbox, message
 
-TABLES = (MESSAGES_TABLE, SYNC_STATE_TABLE)
+TABLES = (MESSAGES_TABLE, SYNC_STATE_TABLE, ACTIONS_TABLE)
 OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
 CHECK, DENIED = "23514", "42501"
 
@@ -172,6 +175,145 @@ async def test_a_worker_cannot_rewrite_when_a_message_was_first_seen(
         " true, false, false, 0, now(), now() - interval '1 year')"
     )
     assert await _refused(worker, sql, _box()) == DENIED
+
+
+# What the tools did, or would have done
+
+ACTION_SQL = (
+    "INSERT INTO mail_actions (space, mailbox_id, provider_id, action, labels, shadow, last_at)"
+    " VALUES ('personal', $1, $2, $3, $4, $5, now())"
+)
+
+
+async def _actions(worker: asyncpg.Connection, box: str) -> list[asyncpg.Record]:
+    return await worker.fetch(
+        "SELECT provider_id, action, labels, shadow, first_at, last_at FROM mail_actions"
+        " WHERE mailbox_id = $1 ORDER BY first_at, action, labels, shadow",
+        box,
+    )
+
+
+async def test_the_same_thing_on_the_same_message_is_recorded_once(
+    engine: AsyncEngine, worker: asyncpg.Connection, box: str
+) -> None:
+    for _ in range(2):
+        async with engine.begin() as conn:
+            await record_action(conn, OWN, box, "m1", MailAction.MARK_READ, shadow=True)
+    [row] = await _actions(worker, box)
+    assert (row["provider_id"], row["action"], row["labels"], row["shadow"]) == (
+        "m1",
+        "mark_read",
+        [],
+        True,
+    )
+    # When it was first asked for stays. When it was last asked for moves.
+    assert row["last_at"] > row["first_at"]
+    async with engine.begin() as conn:
+        await record_action(conn, OWN, box, "m1", MailAction.MARK_READ, shadow=True)
+    [again] = await _actions(worker, box)
+    assert again["first_at"] == row["first_at"]
+    assert again["last_at"] > row["last_at"]
+
+
+async def test_what_differs_is_recorded_apart(
+    engine: AsyncEngine, worker: asyncpg.Connection, box: str
+) -> None:
+    async with engine.begin() as conn:
+        for action, labels, shadow, message in (
+            (MailAction.ARCHIVE, (), True, "m1"),
+            # The same on another message, and for real where it was only recorded.
+            (MailAction.ARCHIVE, (), True, "m2"),
+            (MailAction.ARCHIVE, (), False, "m1"),
+            (MailAction.MARK_READ, (), True, "m1"),
+            (MailAction.APPLY_LABELS, ("AF/travel", "AF/finance"), True, "m1"),
+            # The same labels in another order, and one of them twice: the same row.
+            (MailAction.APPLY_LABELS, ("AF/finance", "AF/travel", "AF/finance"), True, "m1"),
+            # Other labels: another row.
+            (MailAction.APPLY_LABELS, ("AF/finance",), True, "m1"),
+        ):
+            await record_action(conn, OWN, box, message, action, labels=labels, shadow=shadow)
+    rows = await _actions(worker, box)
+    assert [(r["provider_id"], r["action"], r["labels"], r["shadow"]) for r in rows] == [
+        ("m1", "apply_labels", ["AF/finance"], True),
+        ("m1", "apply_labels", ["AF/finance", "AF/travel"], True),
+        ("m1", "archive", [], False),
+        ("m1", "archive", [], True),
+        ("m2", "archive", [], True),
+        ("m1", "mark_read", [], True),
+    ]
+    # The same message ID in another mailbox is another message.
+    other_box = _box()
+    async with engine.begin() as conn:
+        await record_action(conn, OWN, other_box, "m1", MailAction.ARCHIVE, shadow=True)
+    assert len(await _actions(worker, box)) == 6
+    assert len(await _actions(worker, other_box)) == 1
+
+
+async def test_a_worker_records_only_for_its_own_space(
+    database: Database, engine: AsyncEngine, worker: asyncpg.Connection, box: str
+) -> None:
+    with pytest.raises(DBAPIError):
+        async with engine.begin() as conn:
+            await record_action(conn, OTHER, box, "m1", MailAction.ARCHIVE, shadow=True)
+    assert await _actions(worker, box) == []
+    async with engine.begin() as conn:
+        await record_action(conn, OWN, box, "m1", MailAction.ARCHIVE, shadow=True)
+    other = await database.connect(OTHER.db_role)
+    try:
+        assert await _actions(other, box) == []
+        # What the other space's worker asks for again is its own row, not this one.
+        sql = ACTION_SQL.replace("'personal'", "'synaption'")
+        assert await _refused(other, sql, box, "m1", "archive", [], True) is None
+        assert len(await _actions(other, box)) == 1
+    finally:
+        await other.close()
+    [row] = await _actions(worker, box)
+    assert row["last_at"] == row["first_at"]
+
+
+async def test_a_worker_cannot_rewrite_what_was_recorded(
+    worker: asyncpg.Connection, box: str
+) -> None:
+    assert await _refused(worker, ACTION_SQL, box, "m1", "archive", [], True) is None
+    own = f"WHERE mailbox_id = '{box}'"
+    for change in (
+        "provider_id = 'm2'",
+        "action = 'mark_read'",
+        "labels = '{AF/x}'",
+        # Something only recorded cannot be turned into something done, or back.
+        "shadow = false",
+        "first_at = now() - interval '1 year'",
+    ):
+        assert await _refused(worker, f"UPDATE mail_actions SET {change} {own}") == DENIED, change
+    assert await _refused(worker, f"DELETE FROM mail_actions {own}") == DENIED
+    # When it was first asked for is the database's to say.
+    backdated = ACTION_SQL.replace("last_at)", "last_at, first_at)").replace(
+        "now())", "now(), now() - interval '1 year')"
+    )
+    assert await _refused(worker, backdated, box, "m3", "archive", [], True) == DENIED
+    assert await _refused(worker, f"UPDATE mail_actions SET last_at = now() {own}") is None
+
+
+@pytest.mark.parametrize(
+    ("mailbox", "message", "action", "labels"),
+    [
+        ("box_a", "m1", "delete", []),
+        ("box_a", "m1", "send", []),
+        ("box_a", "m1", "trash", []),
+        # Labels belong to labelling, and labelling has some.
+        ("box_a", "m1", "archive", ["AF/x"]),
+        ("box_a", "m1", "mark_read", ["AF/x"]),
+        ("box_a", "m1", "apply_labels", []),
+        ("box_a", "m1", "apply_labels", [f"AF/l{n}" for n in range(11)]),
+        ("box_a", "", "archive", []),
+        ("box_a", "m" * 201, "archive", []),
+        ("Not-An-ID", "m1", "archive", []),
+    ],
+)
+async def test_an_action_that_makes_no_sense_does_not_fit_the_table(
+    worker: asyncpg.Connection, mailbox: str, message: str, action: str, labels: list[str]
+) -> None:
+    assert await _refused(worker, ACTION_SQL, mailbox, message, action, labels, True) == CHECK
 
 
 # The shape of a row

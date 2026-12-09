@@ -387,6 +387,33 @@ class MailMessageRow(Base):
     gone_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
 
 
+class MailActionRow(Base):
+    """What a mail tool did to a message, or in shadow mode would have done (SPEC 5.2).
+    The same thing on the same message is one row, however often it is asked for."""
+
+    __tablename__ = "mail_actions"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint("char_length(provider_id) BETWEEN 1 AND 200", name="provider_id_length"),
+        CheckConstraint("action IN ('mark_read', 'apply_labels', 'archive')", name="action_known"),
+        CheckConstraint(
+            "(action = 'apply_labels') = (cardinality(labels) > 0) AND cardinality(labels) <= 10",
+            name="labels_for_labelling",
+        ),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    action: Mapped[str] = mapped_column(Text, primary_key=True)
+    # In order, so that the same labels are the same row.
+    labels: Mapped[list[str]] = mapped_column(ARRAY(Text), primary_key=True)
+    # Recorded only: nothing was changed in the mailbox.
+    shadow: Mapped[bool] = mapped_column(Boolean, primary_key=True)
+    first_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    last_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+
+
 class MessageContentRow(Base):
     """Email bodies, kept apart from the audit log so retention can delete them (PLAN G2)."""
 

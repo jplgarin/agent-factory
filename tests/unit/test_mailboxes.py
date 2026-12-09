@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.space_config import ConfigFileError
-from core.domain.mail import Mailbox, MailProviderKind
+from core.domain.mail import CHANGEABLE, Mailbox, MailProviderKind
 from core.domain.space import Space
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "config.example"
@@ -63,6 +63,58 @@ def test_a_mailbox_read_over_imap_may_name_its_login_and_its_sent_folder(tmp_pat
     # Like the address, they stay out of what a mailbox prints.
     assert "other@example.org" not in repr(named)
     assert "Sent Messages" not in repr(named)
+
+
+def test_a_mailbox_is_in_shadow_mode_unless_its_file_says_otherwise(tmp_path: Path) -> None:
+    text = (
+        "mailboxes:\n"
+        "  - {id: quiet, provider: gmail, address: quiet@example.com}\n"
+        "  - {id: stated, provider: gmail, address: stated@example.com, shadow: true}\n"
+        "  - {id: live, provider: gmail, address: live@example.com, shadow: false}\n"
+        "  - {id: apple, provider: icloud, address: apple@example.org}\n"
+    )
+    mailboxes = load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+    assert [(m.id, m.shadow) for m in mailboxes] == [
+        ("quiet", True),
+        ("stated", True),
+        ("live", False),
+        ("apple", True),
+    ]
+    # In the example every mailbox is, and none of them says so: it is how one starts.
+    for space in Space:
+        assert all(mailbox.shadow for mailbox in load_mailboxes(EXAMPLE, space))
+    # And so is a mailbox that anything else builds without saying.
+    built = Mailbox(
+        id="a", space=Space.PERSONAL, provider=MailProviderKind.GMAIL, address="a@example.com"
+    )
+    assert built.shadow is True
+
+
+@pytest.mark.parametrize("value", ["0", "'false'", "'no'", "null", "1", "'off'", "[]", "maybe"])
+def test_shadow_mode_is_switched_only_by_a_plain_true_or_false(tmp_path: Path, value: str) -> None:
+    text = f"mailboxes: [{{id: a, provider: gmail, address: a@example.com, shadow: {value}}}]"
+    with pytest.raises(ConfigFileError, match="shadow"):
+        load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+
+
+def test_a_mailbox_whose_tools_are_not_built_cannot_leave_shadow_mode(tmp_path: Path) -> None:
+    text = "mailboxes: [{id: a, provider: icloud, address: a@example.org, shadow: false}]"
+    with pytest.raises(ConfigFileError) as raised:
+        load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+    assert str(raised.value) == (
+        "spaces/personal/mailboxes.yaml: mailbox a: shadow mode cannot be switched off"
+        " for a mailbox of this kind yet"
+    )
+    # The model refuses it too, whoever builds one.
+    with pytest.raises(ValidationError):
+        Mailbox(
+            id="a",
+            space=Space.PERSONAL,
+            provider=MailProviderKind.ICLOUD,
+            address="a@example.org",
+            shadow=False,
+        )
+    assert {MailProviderKind.GMAIL} == CHANGEABLE
 
 
 SECRET_ADDRESS = "very.private@example.net"

@@ -45,7 +45,7 @@ from integrations.google.oauth import GoogleOAuth
 from integrations.llm.anthropic.pricing import PRICES
 from integrations.llm.anthropic.provider import AnthropicProvider
 from integrations.mail.server import SERVER_NAME, mail_server
-from integrations.mail.tools import READ_TOOLS
+from integrations.mail.tools import MAIL_TOOLS
 from integrations.mcp_client.client import McpToolExecutor, McpToolServer
 
 # One attempt at a model call, a little under what the workflow allows an attempt.
@@ -240,7 +240,7 @@ def build_tool_servers(
     it needs the access to the mailboxes that the worker holds for the sync, and a child
     process would only hold a second copy of it (ADR 0003, amendment of 2026-12-08)."""
     mail = mail_server(build_mail_tools(settings, engine, parts))
-    return (McpToolServer.in_process(settings.space, SERVER_NAME, READ_TOOLS, mail),)
+    return (McpToolServer.in_process(settings.space, SERVER_NAME, MAIL_TOOLS, mail),)
 
 
 async def open_tools(

@@ -388,7 +388,14 @@ def test_each_worker_starts_with_its_mail_tools(space: Space) -> None:
     )
     starts = [json.loads(line) for line in logs.stdout.splitlines() if '"worker_starting"' in line]
     assert starts, "the worker never said that it started"
-    assert starts[-1]["tools"] == ["mail.get_message", "mail.list_labels", "mail.search"]
+    assert starts[-1]["tools"] == [
+        "mail.apply_labels",
+        "mail.archive",
+        "mail.get_message",
+        "mail.list_labels",
+        "mail.mark_read",
+        "mail.search",
+    ]
 
 
 def test_the_read_check_runs_inside_a_workers_container() -> None:

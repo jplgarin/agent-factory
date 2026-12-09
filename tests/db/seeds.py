@@ -266,6 +266,16 @@ async def mail_message(
     return mailbox_id, provider_id
 
 
+async def _mail_action(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO mail_actions (space, mailbox_id, provider_id, action, labels, shadow, last_at)"
+        " VALUES ($1, $2, $3, 'mark_read', '{}', true, now())",
+        space.value,
+        f"box_{uuid.uuid4().hex[:12]}",
+        uuid.uuid4().hex,
+    )
+
+
 async def _mail_sync_state(conn: asyncpg.Connection, space: Space) -> None:
     await mail_sync_state(conn, space)
 
@@ -292,4 +302,5 @@ SEEDS: dict[str, Seed] = {
     "mailbox_auth_flows": _mailbox_auth_flow,
     "mail_sync_state": _mail_sync_state,
     "mail_messages": _mail_message,
+    "mail_actions": _mail_action,
 }

@@ -401,20 +401,23 @@ af --space personal mailboxes
 ```
 
 ```
-personal_gmail  gmail  authorised  412 messages  last run 2026-12-07T12:05:00Z: ok
-personal_icloud  icloud  password given  57 messages  last run 2026-12-07T12:05:00Z: ok
+personal_gmail  gmail  authorised  shadow mode  412 messages  last run 2026-12-07T12:05:00Z: ok
+personal_icloud  icloud  password given  shadow mode  57 messages  last run 2026-12-07T12:05:00Z: ok
 ```
 
 An iCloud mailbox is not authorised in a browser, so its words are others: `no password
 given` while its worker has none, and `password given` when it has.
 
+`shadow mode` means that no tool changes anything in the mailbox. A mailbox whose owner
+switched that off shows `LIVE` in its place ([MAIL_TOOLS.md](MAIL_TOOLS.md#shadow-mode)).
+
 A run that went wrong shows its outcome, Google's word for it where there is one, and when
 the last good run was:
 
 ```
-personal_gmail  gmail  authorised  412 messages  last run 2026-12-07T12:10:00Z: unavailable (accessNotConfigured)  last good run 2026-12-07T12:05:00Z
-personal_gmail  gmail  NEEDS AUTHORISING AGAIN (af mailbox auth personal_gmail)  412 messages  last run 2026-12-07T12:10:00Z: credential_refused  last good run 2026-12-07T12:05:00Z
-personal_icloud  icloud  PASSWORD REFUSED (af mailbox check personal_icloud)  57 messages  last run 2026-12-07T12:10:00Z: credential_refused (AUTHENTICATIONFAILED)  last good run 2026-12-07T12:05:00Z
+personal_gmail  gmail  authorised  shadow mode  412 messages  last run 2026-12-07T12:10:00Z: unavailable (accessNotConfigured)  last good run 2026-12-07T12:05:00Z
+personal_gmail  gmail  NEEDS AUTHORISING AGAIN (af mailbox auth personal_gmail)  shadow mode  412 messages  last run 2026-12-07T12:10:00Z: credential_refused  last good run 2026-12-07T12:05:00Z
+personal_icloud  icloud  PASSWORD REFUSED (af mailbox check personal_icloud)  shadow mode  57 messages  last run 2026-12-07T12:10:00Z: credential_refused (AUTHENTICATIONFAILED)  last good run 2026-12-07T12:05:00Z
 ```
 
 `af mailbox check` logs in to an iCloud mailbox's server once and says what it answered:

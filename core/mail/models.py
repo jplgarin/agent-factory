@@ -24,6 +24,8 @@ MAX_ATTACHMENTS = 50
 MAX_FILENAME_CHARS = 200
 MAX_CONTENT_TYPE_CHARS = 100
 MAX_LABEL_NAME_CHARS = 250
+# Labels one call may give a message.
+MAX_ACTION_LABELS = 10
 
 
 class MessageMeta(BaseModel):
@@ -98,6 +100,15 @@ class MailLabel(BaseModel):
     name: str = Field(max_length=MAX_LABEL_NAME_CHARS)
     # Made by the provider, such as the inbox, and not by the owner.
     system: bool
+
+
+class MailAction(StrEnum):
+    """What a mail tool can do to a message. Each can be undone by the owner."""
+
+    MARK_READ = "mark_read"
+    APPLY_LABELS = "apply_labels"
+    # Out of the inbox. The message itself stays.
+    ARCHIVE = "archive"
 
 
 class Listing(BaseModel):

@@ -17,8 +17,10 @@ secrets, the authorisation of a Google mailbox, and a copy of each mailbox's inb
 mail kept up to date every five minutes, for Gmail and for iCloud Mail over IMAP
 ([docs/MAIL_SYNC.md](docs/MAIL_SYNC.md)). Both have run against a real mailbox. The tools
 an agent reads mail with exist too: search, read one message, list the labels
-([docs/MAIL_TOOLS.md](docs/MAIL_TOOLS.md)). The tools that change a mailbox are next, behind
-shadow mode. The only agents so far are the two orchestrators, which
+([docs/MAIL_TOOLS.md](docs/MAIL_TOOLS.md)). So do the tools that file a message: mark it as
+read, label it, take it out of the inbox. Every mailbox is in shadow mode, where these record
+what they would do and change nothing, until its owner switches that off. No tool deletes or
+sends. The only agents so far are the two orchestrators, which
 have nobody to delegate to until the email agent arrives in M5b. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.

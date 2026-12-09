@@ -136,6 +136,9 @@ class MailboxState(_Message):
     last_detail: str | None = None
     # Messages kept and not gone.
     messages: int = 0
+    # Shadow mode: the tools record what they would change in the mailbox and change
+    # nothing. Off only where the owner switched it off in the configuration.
+    shadow: bool = True
 
 
 class MailboxStates(_Message):

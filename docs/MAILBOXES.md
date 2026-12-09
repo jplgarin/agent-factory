@@ -3,7 +3,8 @@
 How the system knows which mailboxes exist, how a secret is kept in the database, how a
 Google mailbox is authorised and how an iCloud mailbox is given its password (SPEC 1 and
 5.3, ADR 0005, ADR 0007). How a mailbox is then read and kept in sync is in
-[MAIL_SYNC.md](MAIL_SYNC.md), and how an agent reads mail in [MAIL_TOOLS.md](MAIL_TOOLS.md).
+[MAIL_SYNC.md](MAIL_SYNC.md), and how an agent reads and files mail in
+[MAIL_TOOLS.md](MAIL_TOOLS.md).
 
 | Part | Where |
 | --- | --- |
@@ -30,6 +31,9 @@ mailboxes:
   - id: personal_gmail
     provider: gmail        # gmail or icloud. A Google Workspace mailbox is gmail.
     address: alex.example@example.com
+    # Optional. Left out, the mailbox is in shadow mode: the mail tools record what they
+    # would change and change nothing. This line lets them change the mailbox:
+    # shadow: false
   - id: personal_icloud
     provider: icloud
     address: alex.example@example.org
@@ -45,6 +49,12 @@ mailboxes:
   not print its address, and an error about the file names the field and never the value.
 - The file is read each time it is needed, like the profile and the preferences.
 - A space can hold **one iCloud mailbox**, because it is given one iCloud password.
+- **A mailbox is in shadow mode unless its entry says `shadow: false`**
+  ([MAIL_TOOLS.md](MAIL_TOOLS.md#shadow-mode)). Only a plain `true` or `false` is taken: a
+  number or a word in quotes is refused, and not read as one or the other. `shadow: false`
+  is refused for an iCloud mailbox, whose tools are not built yet. Because the file is read
+  each time, the line counts from the next call of a tool, and `af mailboxes` shows the
+  mailbox as `LIVE`.
 
 ## Secrets in the database
 

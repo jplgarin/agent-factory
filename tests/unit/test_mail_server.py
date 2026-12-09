@@ -12,7 +12,7 @@ import structlog
 from mcp import Client, MCPError, types
 
 from core.domain.space import Space
-from core.domain.tool import ToolRisk
+from core.domain.tool import LimitMatch, ToolArgumentsError, ToolRisk
 from core.runtime.ports import ToolUnavailableError
 from core.runtime.state import CallTool
 from integrations.mail.server import (
@@ -26,13 +26,22 @@ from integrations.mail.server import (
     mail_server,
 )
 from integrations.mail.tools import (
+    APPLY_LABELS_TOOL,
+    ARCHIVE_TOOL,
     GET_MESSAGE_TOOL,
+    LABEL_LIMIT,
     LIST_LABELS_TOOL,
+    MAIL_TOOLS,
     MAILBOX_LIMIT,
+    MARK_READ_TOOL,
     READ_TOOLS,
     SEARCH_TOOL,
+    WRITE_TOOLS,
+    ApplyLabelsInput,
+    ArchiveInput,
     GetMessageInput,
     ListLabelsInput,
+    MarkReadInput,
     SearchInput,
 )
 from integrations.mcp_client.client import McpStartupError, McpToolExecutor, McpToolServer
@@ -67,9 +76,21 @@ class Work:
         self.asked.append(wanted)
         return ToolAnswer("{}")
 
+    async def mark_read(self, wanted: MarkReadInput) -> ToolAnswer:
+        self.asked.append(wanted)
+        return ToolAnswer('{"did":"mark_read"}')
+
+    async def apply_labels(self, wanted: ApplyLabelsInput) -> ToolAnswer:
+        self.asked.append(wanted)
+        return ToolAnswer('{"did":"apply_labels"}')
+
+    async def archive(self, wanted: ArchiveInput) -> ToolAnswer:
+        self.asked.append(wanted)
+        return ToolAnswer('{"did":"archive"}')
+
 
 def serving(work: Work) -> McpToolServer:
-    return McpToolServer.in_process(Space.PERSONAL, SERVER_NAME, READ_TOOLS, mail_server(work))
+    return McpToolServer.in_process(Space.PERSONAL, SERVER_NAME, MAIL_TOOLS, mail_server(work))
 
 
 def command(tool: str, **arguments: Any) -> CallTool:
@@ -88,7 +109,7 @@ def command(tool: str, **arguments: Any) -> CallTool:
 # What the tools are
 
 
-def test_the_mail_tools_that_exist_only_read() -> None:
+def test_three_mail_tools_read() -> None:
     assert [tool.name for tool in READ_TOOLS] == [
         "mail.search",
         "mail.get_message",
@@ -102,6 +123,75 @@ def test_the_mail_tools_that_exist_only_read() -> None:
         assert tool.returns_untrusted is True
         # Which mailbox an agent may name is for the policy engine to decide.
         assert tool.argument_limits == (MAILBOX_LIMIT,)
+
+
+def test_three_mail_tools_change_a_message_and_none_sends_or_deletes() -> None:
+    assert [tool.name for tool in WRITE_TOOLS] == [
+        "mail.mark_read",
+        "mail.apply_labels",
+        "mail.archive",
+    ]
+    assert (*READ_TOOLS, *WRITE_TOOLS) == MAIL_TOOLS
+    for tool in WRITE_TOOLS:
+        # A change the owner can undo: no approval is asked for it.
+        assert tool.risk is ToolRisk.WRITE
+        # Nothing leaves the mailbox, so a run that has read mail may still do it.
+        assert tool.external_effect is False
+        assert tool.returns_untrusted is False
+        # Doing one twice leaves the message as doing it once.
+        assert tool.idempotent is True
+        assert tool.argument_limits[0] == MAILBOX_LIMIT
+        assert "shadow mode" in tool.description
+    # Only labelling takes labels, and which ones is for the policy engine too.
+    assert [tool.argument_limits[1:] for tool in WRITE_TOOLS] == [(), (LABEL_LIMIT,), ()]
+    assert (LABEL_LIMIT.argument, LABEL_LIMIT.permission, LABEL_LIMIT.match) == (
+        "labels",
+        "label_prefixes",
+        LimitMatch.PREFIX,
+    )
+    names = {tool.name for tool in MAIL_TOOLS}
+    assert not {"mail.send_draft", "mail.delete", "mail.trash", "mail.send"} & names
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        [],
+        ["finance"],
+        ["AF/"],
+        ["AF/Finance"],
+        ["AF/fin ance"],
+        ["AF/finance/2026"],
+        ["af/finance"],
+        ["xAF/finance"],
+        ["TRASH/AF/finance"],
+        [" AF/finance"],
+        ["AF/finance\n"],
+        ["AF/finance "],
+        ["INBOX"],
+        ["AF/finance", "TRASH"],
+        ["AF/finance", "AF/finance"],
+        [f"AF/l{n}" for n in range(11)],
+        ["AF/" + "x" * 41],
+        "AF/finance",
+    ],
+)
+def test_the_tools_take_no_label_that_is_not_this_systems_own(labels: Any) -> None:
+    arguments = {"mailbox_id": "personal_gmail", "message_id": "m1", "labels": labels}
+    with pytest.raises(ToolArgumentsError):
+        APPLY_LABELS_TOOL.validate_arguments(arguments)
+
+
+def test_labels_travel_as_a_list() -> None:
+    arguments = APPLY_LABELS_TOOL.validate_arguments(
+        {"mailbox_id": "personal_gmail", "message_id": "m1", "labels": ["AF/travel", "AF/a_1"]}
+    )
+    assert arguments["labels"] == ["AF/travel", "AF/a_1"]
+    for tool in (MARK_READ_TOOL, ARCHIVE_TOOL):
+        with pytest.raises(ToolArgumentsError):
+            tool.validate_arguments(
+                {"mailbox_id": "personal_gmail", "message_id": "m1", "labels": ["AF/x"]}
+            )
     assert (MAILBOX_LIMIT.argument, MAILBOX_LIMIT.permission) == ("mailbox_id", "mailboxes")
 
 
@@ -156,13 +246,13 @@ def test_no_answer_can_be_longer_than_the_tool_may_say() -> None:
 async def test_the_server_lists_exactly_what_this_repository_defines() -> None:
     async with Client(mail_server(Work())) as client:
         listed = (await client.list_tools()).tools
-    assert [tool.name for tool in listed] == [tool.name for tool in READ_TOOLS]
-    for shown, defined in zip(listed, READ_TOOLS, strict=True):
+    assert [tool.name for tool in listed] == [tool.name for tool in MAIL_TOOLS]
+    for shown, defined in zip(listed, MAIL_TOOLS, strict=True):
         assert shown.input_schema == defined.input_model.model_json_schema()
         assert shown.description == defined.description
     # And the client, which compares the two at start-up, takes it.
     async with serving(Work()) as server:
-        assert server.definitions == tuple(sorted(READ_TOOLS, key=lambda tool: tool.name))
+        assert server.definitions == tuple(sorted(MAIL_TOOLS, key=lambda tool: tool.name))
 
 
 async def test_a_server_that_does_not_offer_what_is_defined_is_refused_at_start_up() -> None:
@@ -170,6 +260,11 @@ async def test_a_server_that_does_not_offer_what_is_defined_is_refused_at_start_
     fewer = build_server(SERVER_NAME, mail_routes(work)[:2])
     with pytest.raises(McpStartupError, match=r"does not offer mail\.list_labels"):
         await McpToolServer.in_process(Space.PERSONAL, SERVER_NAME, READ_TOOLS, fewer).__aenter__()
+    # A server that would offer a tool to change a mailbox where none is defined.
+    with pytest.raises(McpStartupError, match=r"offers mail\.archive, which"):
+        await McpToolServer.in_process(
+            Space.PERSONAL, SERVER_NAME, READ_TOOLS, mail_server(work)
+        ).__aenter__()
     other = build_server(SERVER_NAME, [Route(SEARCH_TOOL, work.search)])
     with pytest.raises(McpStartupError, match="does not define"):
         await McpToolServer.in_process(Space.PERSONAL, SERVER_NAME, (), other).__aenter__()
@@ -192,6 +287,26 @@ async def test_a_call_reaches_the_work_as_the_tools_input_model() -> None:
     assert isinstance(wanted, SearchInput)
     assert wanted.received_after == datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
     assert (wanted.mailbox_id, wanted.unread, wanted.limit) == ("personal_gmail", True, 20)
+
+
+async def test_a_change_reaches_the_work_with_its_labels() -> None:
+    work = Work()
+    async with serving(work) as server:
+        executor = McpToolExecutor(Space.PERSONAL, (server,))
+        for tool, more, did in (
+            ("mail.mark_read", {}, "mark_read"),
+            ("mail.apply_labels", {"labels": ["AF/finance", "AF/travel"]}, "apply_labels"),
+            ("mail.archive", {}, "archive"),
+        ):
+            output = await executor.execute(command(tool, message_id="m1", **more))
+            # Each tool reaches the work that carries its name, and no other.
+            assert (output.text, output.is_error) == (f'{{"did":"{did}"}}', False)
+    read, labelled, archived = work.asked
+    assert isinstance(read, MarkReadInput)
+    assert isinstance(labelled, ApplyLabelsInput)
+    assert isinstance(archived, ArchiveInput)
+    assert labelled.labels == ("AF/finance", "AF/travel")
+    assert (archived.mailbox_id, archived.message_id) == ("personal_gmail", "m1")
 
 
 async def test_a_tool_that_could_not_do_its_work_says_so_as_an_error() -> None:
@@ -322,7 +437,7 @@ def breaking(at: str) -> McpToolServer:
         made.append(1)
         return Client(good) if len(made) == 1 else cast("Client", Broken(at))
 
-    return McpToolServer(Space.PERSONAL, SERVER_NAME, READ_TOOLS, connect, per_call=True)
+    return McpToolServer(Space.PERSONAL, SERVER_NAME, MAIL_TOOLS, connect, per_call=True)
 
 
 @pytest.mark.parametrize("at", ["making", "calling"])

@@ -413,19 +413,33 @@ class MailAuth:
         }
         return MailReach(**(settings | changes))
 
-    def add_mailbox(self, provider: MailProviderKind = MailProviderKind.GMAIL) -> str:
+    def add_mailbox(
+        self, provider: MailProviderKind = MailProviderKind.GMAIL, *, shadow: bool = True
+    ) -> str:
         """A mailbox no other test has touched: the tests share one database, and a worker
-        cannot delete what it synced."""
+        cannot delete what it synced. In shadow mode, as a mailbox is unless its owner
+        says otherwise."""
         mailbox_id = f"box_{uuid.uuid4().hex[:12]}"
         address = f"{mailbox_id}@example.com"
         # An iCloud mailbox logs in with the name the fake IMAP server knows.
         login = imap_fake.LOGIN if provider is MailProviderKind.ICLOUD else None
         self.mailboxes.append(
             Mailbox(
-                id=mailbox_id, space=self.space, provider=provider, address=address, login=login
+                id=mailbox_id,
+                space=self.space,
+                provider=provider,
+                address=address,
+                login=login,
+                shadow=shadow,
             )
         )
         return mailbox_id
+
+    def set_shadow(self, mailbox_id: str, shadow: bool) -> None:
+        """What the owner does by changing `shadow:` in the space's configuration."""
+        at = next(i for i, mailbox in enumerate(self.mailboxes) if mailbox.id == mailbox_id)
+        changed = self.mailboxes[at].model_dump() | {"shadow": shadow}
+        self.mailboxes[at] = Mailbox.model_validate(changed)
 
     async def authorise(self, mailbox_id: str, refresh_token: str = REFRESH_TOKEN) -> None:
         """Store a refresh token for the mailbox, the way a completed authorisation does."""
