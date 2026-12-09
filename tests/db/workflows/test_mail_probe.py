@@ -282,7 +282,7 @@ async def test_the_change_check_says_which_change_could_not_be_made(
 MADE = [
     "mail.create_draft: applied",
     "asked again: the same draft",
-    "found again in the mailbox by its Message-ID: yes",
+    "found again in the mailbox: yes",
     DRAFTED,
 ]
 
@@ -351,14 +351,14 @@ async def test_the_draft_check_says_when_the_mailbox_does_not_find_the_draft_aga
     assert lines == [
         "mail.create_draft: applied",
         "asked again: the same draft",
-        "found again in the mailbox by its Message-ID: no",
+        "found again in the mailbox: no",
         NOT_FOUND_AGAIN,
     ]
     # The mailbox could not be asked at all: that is said in the tool's own sentence.
     gmail.fail("drafts.list", rate_limited())
     lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
     assert went_well is False
-    assert lines[2:] == [f"found again in the mailbox: {mail_tools.RATE_LIMITED}"]
+    assert lines[2:] == [f"could not look for it in the mailbox: {mail_tools.RATE_LIMITED}"]
     assert len(gmail.drafts) == 1
 
 
