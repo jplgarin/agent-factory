@@ -5,6 +5,7 @@ before the agent is run for it, and the answer is stored under the task it was c
 with, so an answer that comes late for an attempt that was given up changes nothing.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -38,6 +39,10 @@ class TriageRecord:
     sender: str | None
     subject: str | None
     received_at: datetime | None
+    # What the space's rules had done with it: nothing yet while `applied` is None.
+    actions: tuple[str, ...] = ()
+    applied: bool | None = None
+    act_note: str | None = None
 
 
 def _changed(result: object) -> int:
@@ -190,6 +195,80 @@ async def decide(
     return bool(_changed(stored))
 
 
+async def to_act_on(
+    conn: AsyncConnection, space: Space, mailbox_id: str, *, max_tries: int, limit: int
+) -> list[tuple[str, Verdict]]:
+    """The sorted messages of the mailbox whose rules have still to be applied, the
+    first sorted first. One that failed `max_tries` times is left as it is."""
+    rows = await conn.execute(
+        select(
+            MailTriageRow.provider_id,
+            MailTriageRow.category,
+            MailTriageRow.priority,
+            MailTriageRow.needs_reply,
+            MailTriageRow.summary,
+            MailTriageRow.confidence,
+        )
+        .where(
+            MailTriageRow.space == space,
+            MailTriageRow.mailbox_id == mailbox_id,
+            MailTriageRow.state == TriageState.SORTED.value,
+            MailTriageRow.acted_at.is_(None),
+            MailTriageRow.act_tries < max_tries,
+        )
+        .order_by(MailTriageRow.decided_at, MailTriageRow.provider_id)
+        .limit(limit)
+    )
+    return [
+        (
+            row.provider_id,
+            Verdict(
+                category=row.category,
+                priority=row.priority,
+                needs_reply=row.needs_reply,
+                summary=row.summary,
+                confidence=row.confidence,
+            ),
+        )
+        for row in rows
+    ]
+
+
+async def note_acted(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    provider_id: str,
+    *,
+    actions: Sequence[str],
+    applied: bool,
+    note: str | None = None,
+) -> bool:
+    """Write down that the rules were applied to the message, once. False if that was
+    on record already."""
+    stored = await conn.execute(
+        update(MailTriageRow)
+        .where(
+            _is(space, mailbox_id, provider_id),
+            MailTriageRow.state == TriageState.SORTED.value,
+            MailTriageRow.acted_at.is_(None),
+        )
+        .values(acted_at=func.now(), actions=list(actions), applied=applied, act_note=note)
+    )
+    return bool(_changed(stored))
+
+
+async def note_act_failed(
+    conn: AsyncConnection, space: Space, mailbox_id: str, provider_id: str, *, note: str
+) -> None:
+    """Write down that applying the rules to the message did not work this time."""
+    await conn.execute(
+        update(MailTriageRow)
+        .where(_is(space, mailbox_id, provider_id), MailTriageRow.acted_at.is_(None))
+        .values(act_tries=MailTriageRow.act_tries + 1, act_note=note)
+    )
+
+
 def _record(row: Any) -> TriageRecord:
     verdict = (
         None
@@ -214,6 +293,9 @@ def _record(row: Any) -> TriageRecord:
         sender=row.sender,
         subject=row.subject,
         received_at=row.received_at,
+        actions=tuple(row.actions),
+        applied=row.applied,
+        act_note=row.act_note,
     )
 
 
@@ -239,6 +321,9 @@ async def records(
             MailTriageRow.confidence,
             MailTriageRow.asked_at,
             MailTriageRow.decided_at,
+            MailTriageRow.actions,
+            MailTriageRow.applied,
+            MailTriageRow.act_note,
             MailMessageRow.sender,
             MailMessageRow.subject,
             MailMessageRow.received_at,

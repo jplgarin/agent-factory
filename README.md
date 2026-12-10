@@ -26,8 +26,9 @@ him a draft, who it goes to and all of what it says, and sends it when he says s
 ([docs/MAIL_SENDING.md](docs/MAIL_SENDING.md)). The email agent sorts the new
 mail of a mailbox its owner switched sorting on for: it is handed one message, holds no
 tool, and answers with a verdict that code stores
-([docs/MAIL_TRIAGE.md](docs/MAIL_TRIAGE.md)). Acting on a verdict, drafting replies and
-the daily digest are the next parts of M5b. The two orchestrators have nobody to delegate
+([docs/MAIL_TRIAGE.md](docs/MAIL_TRIAGE.md)). Code then applies the space's rules to what
+was sorted: a label, and for mail nobody waits for an answer to, marking as read or
+taking out of the inbox. Drafting replies and the daily digest are the next parts of M5b. The two orchestrators have nobody to delegate
 to yet. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.

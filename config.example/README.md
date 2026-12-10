@@ -76,6 +76,20 @@ per space: `prompts/orchestrator.md` and `prompts/email.md`. The email agent sor
 that other people wrote. Its prompt says how to judge a message. What the agent may do is
 not in the prompt: it holds no tools (docs/MAIL_TRIAGE.md).
 
+## Mail rules
+
+What is done with a message the email agent has sorted is the space's choice. Without a
+file the space has the rules this system ships with (docs/MAIL_TRIAGE.md). To state its
+own, a space has `mail_rules.yaml` next to its `mailboxes.yaml`:
+
+```yaml
+archive: [newsletters, promotions]   # leave the inbox, if the priority is low enough
+archive_up_to_priority: 2
+mark_read: [notifications]
+```
+
+Only categories of the space can be named, and never `important`.
+
 ## Agent permissions
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private

@@ -125,3 +125,33 @@ def test_a_worker_that_does_not_answer_about_the_triage_is_an_error() -> None:
     code, out, err = run(gateway, "mail", "triage")
     assert (code, out) == (1, [])
     assert "did not answer" in err[0]
+
+
+@pytest.mark.parametrize(
+    ("acted", "said"),
+    [
+        (
+            {"actions": ["apply_labels", "archive"], "applied": False},
+            "shadow mode, nothing changed. Would be: labelled AF/personal, taken out of the inbox",
+        ),
+        (
+            {"actions": ["apply_labels", "mark_read"], "applied": True},
+            "done: labelled AF/personal, marked as read",
+        ),
+        (
+            {"actions": [], "applied": False, "act_note": "gone"},
+            "shadow mode, nothing changed. Would be: nothing"
+            " (then the message was gone from the mailbox)",
+        ),
+        ({"actions": ["something_new"], "applied": True}, "done: ?"),
+    ],
+)
+def test_what_the_rules_did_with_a_message_is_said_under_it(
+    acted: dict[str, Any], said: str
+) -> None:
+    out = run(listing(line(**acted)), "mail", "triage")[1]
+    assert out[4:] == [f"    {said}"]
+
+
+def test_a_message_the_rules_have_not_reached_says_nothing_about_them() -> None:
+    assert len(run(listing(line(actions=[], applied=None)), "mail", "triage")[1]) == 4

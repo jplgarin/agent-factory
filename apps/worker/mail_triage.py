@@ -6,10 +6,14 @@ and writes the verdict down. Between the two the workflow runs the agent, which 
 tool: this code hands it the message and this code reads its answer, so the verdict of a
 message can only ever be stored for that message.
 
-Nothing here changes a mailbox. Sorting works the same in shadow mode.
+`act` then applies the space's rules to what was sorted (PLAN M5b-2): a label, and for
+mail nobody waits for an answer to, marking as read or taking out of the inbox. It goes
+through the code of the mail tools, so in shadow mode every change is recorded and none
+is made.
 """
 
 import asyncio
+import json
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,14 +25,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from apps.shared.space_config import ConfigFileError
 from apps.worker.mail_sync import MailReach, NoAccessError
+from apps.worker.mail_tools import MESSAGE_GONE, NO_SUCH_MESSAGE, MailTools
 from apps.worker.mail_triage_messages import (
     SHOWN_SENDER_CHARS,
     SHOWN_SUBJECT_CHARS,
+    TRIAGE_ACT,
+    TRIAGE_ACTOR,
     TRIAGE_LIST,
     TRIAGE_PENDING,
     TRIAGE_STORE,
     ListTriage,
+    MailboxActed,
     StoreTriage,
     TriageBatch,
     TriageItem,
@@ -38,18 +47,34 @@ from apps.worker.mail_triage_messages import (
     TriageOutcome,
     TriageStored,
 )
+from core.audit.chain import AuditEventDraft, AuditEventType
+from core.domain.mail import Mailbox
 from core.domain.space import Space
 from core.domain.task import RunStatus
+from core.mail.models import MailAction
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
     MailRateLimitedError,
     MailUnavailableError,
 )
+from core.mail.rules import DEFAULT_RULES, MailRules, label_of, planned
 from core.mail.triage import TriageState, Verdict, brief_for, settle, shortened
 from core.runtime.state import RunResult
+from db.audit import append_event
 from db.mail import get_message
-from db.triage import asked_since, claim, decide, records, waiting
+from db.triage import (
+    asked_since,
+    claim,
+    decide,
+    note_act_failed,
+    note_acted,
+    records,
+    to_act_on,
+    waiting,
+)
+from integrations.mail.server import ToolAnswer
+from integrations.mail.tools import ApplyLabelsInput, ArchiveInput, MarkReadInput
 
 log = structlog.get_logger(__name__)
 
@@ -67,6 +92,13 @@ MAX_ATTEMPTS = 3
 # or a mistake here, has a bounded price.
 MAX_PER_DAY = 300
 DAY = timedelta(hours=24)
+
+# How many sorted messages one start applies the rules to, and how often it tries one.
+MAX_ACTED_PER_RUN = 30
+MAX_ACT_TRIES = 5
+# The message left the mailbox before the rules reached it.
+GONE = "gone"
+CHANGE_FAILED = "change_failed"
 
 RUN_NOT_CARRIED_OUT = "run_not_carried_out"
 UNUSABLE_ANSWER = "unusable_answer"
@@ -121,6 +153,8 @@ class MailTriageActivities:
         space: Space,
         engine: AsyncEngine,
         reach: MailReach,
+        tools: MailTools | None = None,
+        rules: Callable[[], MailRules] | None = None,
         provider_budget_s: float = PROVIDER_BUDGET_S,
         max_per_day: int = MAX_PER_DAY,
         now: Callable[[], datetime] = _utc_now,
@@ -128,32 +162,46 @@ class MailTriageActivities:
         self._space = space
         self._engine = engine
         self._reach = reach
+        # What changes a message, or in shadow mode records the change: the same code
+        # the mail tools run, so shadow mode and the record are the same too.
+        self._tools = tools or MailTools(space=space, engine=engine, reach=reach)
+        # The space's rules as its configuration has them now. Read each time.
+        self._rules = rules or (lambda: DEFAULT_RULES[space])
         self._provider_budget_s = provider_budget_s
         self._max_per_day = max_per_day
         self._now = now
 
     def all(self) -> Sequence[Callable[..., Any]]:
-        return [self.pending, self.store, self.listed]
+        return [self.pending, self.store, self.act, self.listed]
 
     def _own(self, space: Space) -> None:
         if space is not self._space:
             raise ApplicationError("wrong_space", type="wrong_space", non_retryable=True)
+
+    def _sorted_mailbox(self, mailbox_id: str) -> tuple[Mailbox, Sequence[Mailbox]] | TriageOutcome:
+        """The mailbox as the space's configuration names it now, if the owner switched
+        sorting on for it, with the others of the space. Or why not."""
+        mailboxes = self._reach.configured()
+        if mailboxes is None:
+            return TriageOutcome.NOT_CONFIGURED
+        mailbox = next(
+            (m for m in mailboxes if m.id == mailbox_id and m.space is self._space), None
+        )
+        if mailbox is None:
+            return TriageOutcome.UNKNOWN_MAILBOX
+        if not mailbox.triage:
+            return TriageOutcome.OFF
+        return mailbox, mailboxes
 
     @activity.defn(name=TRIAGE_PENDING)
     async def pending(self, request: TriageMailbox) -> TriageBatch:
         """Claim the messages that wait and read each one. A message that cannot be
         read now is not claimed, and waits for the next start."""
         self._own(request.space)
-        mailboxes = self._reach.configured()
-        if mailboxes is None:
-            return TriageBatch(outcome=TriageOutcome.NOT_CONFIGURED)
-        mailbox = next(
-            (m for m in mailboxes if m.id == request.mailbox_id and m.space is self._space), None
-        )
-        if mailbox is None:
-            return TriageBatch(outcome=TriageOutcome.UNKNOWN_MAILBOX)
-        if not mailbox.triage:
-            return TriageBatch(outcome=TriageOutcome.OFF)
+        found = self._sorted_mailbox(request.mailbox_id)
+        if isinstance(found, TriageOutcome):
+            return TriageBatch(outcome=found)
+        mailbox, mailboxes = found
         now = self._now()
         async with self._engine.connect() as conn:
             room = self._max_per_day - await asked_since(conn, self._space, mailbox.id, now - DAY)
@@ -235,6 +283,107 @@ class MailTriageActivities:
         )
         return TriageStored(state=state if stored else None)
 
+    async def _change(
+        self, mailbox_id: str, provider_id: str, action: MailAction, verdict: Verdict
+    ) -> ToolAnswer:
+        if action is MailAction.APPLY_LABELS:
+            return await self._tools.apply_labels(
+                ApplyLabelsInput(
+                    mailbox_id=mailbox_id,
+                    message_id=provider_id,
+                    labels=(label_of(verdict.category),),
+                )
+            )
+        if action is MailAction.MARK_READ:
+            return await self._tools.mark_read(
+                MarkReadInput(mailbox_id=mailbox_id, message_id=provider_id)
+            )
+        return await self._tools.archive(
+            ArchiveInput(mailbox_id=mailbox_id, message_id=provider_id)
+        )
+
+    async def _apply(
+        self, mailbox_id: str, provider_id: str, plan: Sequence[MailAction], verdict: Verdict
+    ) -> tuple[list[str], bool, str | None]:
+        """Make the planned changes to one message, in order. The answer is what was
+        done, whether all of it was done in the mailbox, and a word if it stopped."""
+        done: list[str] = []
+        applied = True
+        for action in plan:
+            answer = await self._change(mailbox_id, provider_id, action, verdict)
+            if answer.is_error:
+                gone = answer.text in (NO_SUCH_MESSAGE, MESSAGE_GONE)
+                return done, applied and bool(done), GONE if gone else CHANGE_FAILED
+            applied = applied and json.loads(answer.text).get("applied") is True
+            done.append(action.value)
+        return done, applied, None
+
+    @activity.defn(name=TRIAGE_ACT)
+    async def act(self, request: TriageMailbox) -> MailboxActed:
+        """Apply the space's rules to the mailbox's sorted messages: a label for each,
+        and for mail nobody waits for an answer to, what the rules say. The verdict
+        decides nothing but which of these three changes are made to its own message."""
+        self._own(request.space)
+        found = self._sorted_mailbox(request.mailbox_id)
+        if isinstance(found, TriageOutcome):
+            return MailboxActed(outcome=found)
+        mailbox, _ = found
+        try:
+            rules = self._rules()
+        except ConfigFileError as error:
+            # The message names the file and the field, never a value from it.
+            log.error("mail_rules_unreadable", problem=str(error))
+            return MailboxActed(outcome=TriageOutcome.NOT_CONFIGURED)
+        async with self._engine.connect() as conn:
+            waiting_for_rules = await to_act_on(
+                conn,
+                self._space,
+                mailbox.id,
+                max_tries=MAX_ACT_TRIES,
+                limit=MAX_ACTED_PER_RUN,
+            )
+        acted = failed = 0
+        for provider_id, verdict in waiting_for_rules:
+            plan = planned(rules, verdict)
+            done, applied, note = await self._apply(mailbox.id, provider_id, plan, verdict)
+            async with self._engine.begin() as conn:
+                if note == CHANGE_FAILED:
+                    # Each change is one that can be made twice. The whole plan is
+                    # tried again by the next start.
+                    await note_act_failed(conn, self._space, mailbox.id, provider_id, note=note)
+                    failed += 1
+                    continue
+                first = await note_acted(
+                    conn,
+                    self._space,
+                    mailbox.id,
+                    provider_id,
+                    actions=done,
+                    applied=applied,
+                    note=note,
+                )
+                if first:
+                    await append_event(
+                        conn,
+                        AuditEventDraft(
+                            space=self._space,
+                            event_type=AuditEventType.MAIL_RULES,
+                            actor=TRIAGE_ACTOR,
+                            task_id=None,
+                            run_id=None,
+                            payload={
+                                "mailbox_id": mailbox.id,
+                                "message_id": provider_id,
+                                "category": verdict.category.value,
+                                "actions": [*done],
+                                "applied": applied,
+                                "note": note,
+                            },
+                        ),
+                    )
+            acted += 1
+        return MailboxActed(outcome=TriageOutcome.OK, acted=acted, failed=failed)
+
     @activity.defn(name=TRIAGE_LIST)
     async def listed(self, request: ListTriage) -> TriageListed:
         """What the agent said about the space's latest messages, for the owner."""
@@ -254,6 +403,9 @@ class MailTriageActivities:
                     if record.subject is None
                     else record.subject[:SHOWN_SUBJECT_CHARS],
                     received_at=record.received_at,
+                    actions=record.actions,
+                    applied=record.applied,
+                    act_note=record.act_note,
                 )
                 for record in found
             )
