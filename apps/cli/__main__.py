@@ -341,7 +341,7 @@ _SEND_SENTENCES = {
         "NOT SENT: what would be sent is no longer what you were shown. Look at it again."
     ),
     "draft_changed": (
-        "NOT SENT: the mailbox no longer holds this draft as it was written."
+        "NOT SENT: the mailbox no longer holds this draft as it was written{detail}."
         " It was changed, sent or thrown away there."
     ),
     "already_sent": "NOT SENT AGAIN: this draft was already sent",

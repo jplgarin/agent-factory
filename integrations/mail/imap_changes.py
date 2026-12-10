@@ -50,7 +50,7 @@ from core.mail.provider import (
     MailNotPossibleError,
     MailUnavailableError,
 )
-from core.mail.reply import ReplyDraft, as_message, says_the_same
+from core.mail.reply import GONE, UNREADABLE, ReplyDraft, as_message, difference
 from integrations.mail.imap import (
     INBOX,
     INBOX_KEY,
@@ -226,13 +226,15 @@ class ChangingSession(ImapSession):
         # The same draft twice, after two calls at the same moment: the older one.
         return f"{DRAFTS_KEY}.{validity}.{uids[0]}" if uids else None
 
-    def held_draft(self, reply: ReplyDraft) -> str | None:
-        """The ID of the draft that is this reply still exactly as it was written, or
-        None if the drafts' folder holds none such. A mail program that saves a changed
-        draft may keep its Message-ID, so each message that carries it is read and
-        compared. Read with BODY.PEEK, which does not mark it as read."""
+    def held_draft(self, reply: ReplyDraft) -> tuple[str | None, str | None]:
+        """The ID of the draft that is this reply still exactly as it was written. Or,
+        if the drafts' folder holds none such, no ID and what is wrong: `gone`, or how
+        the first message under the draft's name differs. A mail program that saves a
+        changed draft may keep its Message-ID, so each message that carries it is read
+        and compared. Read with BODY.PEEK, which does not mark it as read."""
         with self._busy:
             validity, uids = self._carrying(self._drafts_folder(), reply.message_id)
+            wrong: str | None = None
             for uid in uids:
                 with talking("no answer"):
                     answer = self._client.fetch([uid], [f"BODY.PEEK[]<0.{DRAFT_BYTES}>"])
@@ -242,9 +244,11 @@ class ChangingSession(ImapSession):
                     if isinstance(item, dict)
                     else None
                 )
-                if isinstance(written, bytes) and says_the_same(written, reply):
-                    return f"{DRAFTS_KEY}.{validity}.{uid}"
-            return None
+                differs = difference(written, reply) if isinstance(written, bytes) else UNREADABLE
+                if differs is None:
+                    return f"{DRAFTS_KEY}.{validity}.{uid}", None
+                wrong = wrong or differs
+            return None, wrong or GONE
 
     def file_sent(
         self, reply: ReplyDraft, written: bytes, sent_at: datetime, draft_id: str
@@ -405,10 +409,10 @@ class ImapSender:
     async def close(self) -> None:
         await asyncio.shield(asyncio.to_thread(self._session.close))
 
-    async def holds_draft(self, reply: ReplyDraft, draft_id: str) -> bool:
+    async def draft_differs(self, reply: ReplyDraft, draft_id: str) -> str | None:
         # Wherever it is now: a folder that was numbered anew gives it a new ID.
-        self._held = await asyncio.to_thread(self._session.held_draft, reply)
-        return self._held is not None
+        self._held, differs = await asyncio.to_thread(self._session.held_draft, reply)
+        return differs
 
     async def send_draft(self, reply: ReplyDraft, draft_id: str) -> str | None:
         """Hand the reply to the server for sending. What goes out is the reply as the

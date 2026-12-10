@@ -60,7 +60,7 @@ from core.mail.provider import (
     MailNotPossibleError,
     MailNotSentError,
 )
-from core.mail.reply import ReplyDraft, build_reply, seal
+from core.mail.reply import GONE, ReplyDraft, build_reply, seal
 from db.audit import append_event
 from db.mail import (
     ASKED,
@@ -296,9 +296,10 @@ class MailSendActivities:
             return ended(SendOutcome.EARLIER_UNKNOWN)
         async with self._reach.sending(mailbox, mailboxes) as sender:
             async with asyncio.timeout(self._provider_budget_s):
-                held = await sender.holds_draft(reply, draft.provider_draft_id)
-            if not held:
-                return ended(SendOutcome.DRAFT_CHANGED)
+                differs = await sender.draft_differs(reply, draft.provider_draft_id)
+            if differs is not None:
+                # What differs is one of a few fixed words, and holds nothing of the draft.
+                return ended(SendOutcome.DRAFT_CHANGED, differs)
             # Written down before the mailbox is asked to send, in one step with the
             # entry in the audit log. Of two requests for the same draft only one gets
             # past this.
@@ -338,8 +339,9 @@ class MailSendActivities:
                 # never asked. The draft may be asked for again.
                 detail = _word(error)
                 await self._note(request, mailbox.id, "not_sent", detail)
-                gone = isinstance(error, MailDraftGoneError)
-                return ended(SendOutcome.DRAFT_CHANGED if gone else SendOutcome.NOT_SENT, detail)
+                if isinstance(error, MailDraftGoneError):
+                    return ended(SendOutcome.DRAFT_CHANGED, GONE)
+                return ended(SendOutcome.NOT_SENT, detail)
             except Exception as error:
                 # Cut off, or something nobody foresaw. The note that the send was
                 # begun stays as it is, and so nothing here sends this draft again.

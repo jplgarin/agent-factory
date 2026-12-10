@@ -225,12 +225,28 @@ password the worker already holds for reading
 | `not_supported` | The mailbox's server has no safe way to do this | Nothing |
 | `no_access` | The mailbox cannot be reached with the access this system holds | Nothing was sent |
 | `no_answer` | The provider did not answer | It was asked about the draft only. Nothing was sent. |
-| `draft_changed` | The mailbox no longer holds the draft as it was written | Nothing was sent |
+| `draft_changed` | The mailbox no longer holds the draft as it was written, and in a word what differs | Nothing was sent |
 | `not_sent` | The provider refused it | Nothing was sent. It can be asked for again. |
 | `unknown` | The send was cut off. Look in sent mail. | Not known. This draft is not sent again from here. |
 
 A draft that is not found is answered with `404`, and the beginning of an ID that fits
 several drafts with `409`.
+
+With `draft_changed` the command says in brackets what about the draft is not as it was
+written. It is the first thing found, as one of a few fixed words, so nothing of the
+draft is in it:
+
+| Word | The draft in the mailbox |
+| --- | --- |
+| `gone` | is not there: sent or thrown away |
+| `not plain text` | has a file, or is written as a web page |
+| `other headers` | has a copy, a blind copy, another address for answers or another sender |
+| `recipient` | does not go to the one address, or goes to more |
+| `sender` | is not from the mailbox's own address |
+| `subject` | is called something else |
+| `message answered` | answers another message, or none |
+| `text` | says something else |
+| `unreadable` | cannot be read as a message |
 
 ## What is recorded
 
