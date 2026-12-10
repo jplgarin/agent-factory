@@ -48,7 +48,7 @@ class SendOutcome(StrEnum):
     SHADOW_MODE = "shadow_mode"
     # The owner has not switched sending on for the mailbox.
     SENDING_OFF = "sending_off"
-    # Nothing sends from this kind of mailbox yet.
+    # The mailbox's server has no safe way to do this.
     NOT_SUPPORTED = "not_supported"
     # What would be sent is not what the owner approved.
     NOT_AS_SHOWN = "not_as_shown"
@@ -131,3 +131,7 @@ class DraftSent(_Message):
     mailbox_id: str | None = Field(default=None, pattern=MAILBOX_ID_PATTERN)
     # The provider's own word for what went wrong, where it gave one.
     detail: str | None = Field(default=None, max_length=80)
+    # For a message that was sent: whether it is in the folder of sent mail and the
+    # draft out of the drafts. False means that the message went out and the mailbox
+    # could not be tidied after it, so the draft may still be there.
+    filed: bool | None = None

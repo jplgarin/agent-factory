@@ -24,8 +24,8 @@ from apps.worker.mail_send_messages import (
 
 # Both read the database and ask no provider.
 READ_TIMEOUT = timedelta(seconds=15)
-# Two questions to a provider, each with its own, shorter, time limit.
-SEND_TIMEOUT = timedelta(seconds=60)
+# Three questions to a provider, each with its own, shorter, time limit.
+SEND_TIMEOUT = timedelta(seconds=75)
 
 
 @workflow.defn(name=DRAFTS_WORKFLOW)

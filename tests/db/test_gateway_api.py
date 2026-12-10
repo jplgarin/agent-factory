@@ -1141,7 +1141,12 @@ async def test_a_send_is_asked_of_the_spaces_worker_under_the_seal_and_in_the_ow
 ) -> None:
     response = await api.post(f"/mail/drafts/{DRAFT}/send", {"seal": SEAL})
     assert response.status_code == 200
-    assert response.json() == {"outcome": "sent", "mailbox_id": "personal_gmail", "detail": None}
+    assert response.json() == {
+        "outcome": "sent",
+        "mailbox_id": "personal_gmail",
+        "detail": None,
+        "filed": None,
+    }
     # Who asked is the gateway's to say, and not the caller's: it is whoever holds the
     # space's token, which is the owner.
     assert api.runs[OWN].send_asked == [
@@ -1165,6 +1170,9 @@ async def test_a_send_is_asked_of_the_spaces_worker_under_the_seal_and_in_the_ow
         DraftSent(outcome=SendOutcome.SHADOW_MODE, mailbox_id="personal_gmail"),
         DraftSent(outcome=SendOutcome.SENDING_OFF, mailbox_id="personal_gmail"),
         DraftSent(outcome=SendOutcome.NO_ACCESS, detail="not_authorised"),
+        # Sent, with the mailbox not tidied after it: an answer like any other.
+        DraftSent(outcome=SendOutcome.SENT, mailbox_id="personal_icloud", filed=False),
+        DraftSent(outcome=SendOutcome.SENT, mailbox_id="personal_icloud", filed=True),
     ],
 )
 async def test_a_send_that_sent_nothing_is_an_answer_and_not_an_error(

@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from apps.worker.mail_messages import SyncOutcome
 from apps.worker.mail_send_messages import (
     LIST_DRAFTS,
     MAX_DRAFTS_LISTED,
@@ -53,6 +54,7 @@ from core.audit.chain import AuditEventDraft, AuditEventType
 from core.domain.mail import Mailbox
 from core.domain.space import Space
 from core.mail.provider import (
+    MailCredentialRefusedError,
     MailDraftGoneError,
     MailError,
     MailNotPossibleError,
@@ -74,8 +76,9 @@ from db.mail import (
 
 log = structlog.get_logger(__name__)
 
-# The longest one question to a provider may take: whether it holds the draft, and the
-# send itself. Both fit into the time the workflow gives the activity.
+# The longest one question to a provider may take: whether it holds the draft, the send
+# itself, and tidying the mailbox after it. All three fit into the time the workflow
+# gives the activity.
 PROVIDER_BUDGET_S = 20.0
 # How much of a draft's ID a log line carries: enough to find it, and no key to anything.
 LOGGED_ID_CHARS = 12
@@ -246,6 +249,10 @@ class MailSendActivities:
             sent = await self._send(request)
         except NoAccessError as error:
             sent = DraftSent(outcome=SendOutcome.NO_ACCESS, detail=error.outcome.value)
+        except MailCredentialRefusedError:
+            # The mail server refuses the password. It is noted, and not tried again.
+            refused = SyncOutcome.CREDENTIAL_REFUSED.value
+            sent = DraftSent(outcome=SendOutcome.NO_ACCESS, detail=refused)
         except MailNotPossibleError:
             sent = DraftSent(outcome=SendOutcome.NOT_SUPPORTED)
         except (MailError, TimeoutError) as error:
@@ -345,5 +352,19 @@ class MailSendActivities:
                 )
                 await self._note(request, mailbox.id, "unknown", type(error).__name__)
                 return ended(SendOutcome.UNKNOWN)
-        await self._note(request, mailbox.id, "sent", named)
-        return ended(SendOutcome.SENT)
+            # Written down as sent before anything else is asked of the mailbox: what
+            # follows only tidies, and must not leave the send without an end.
+            await self._note(request, mailbox.id, "sent", named)
+            try:
+                async with asyncio.timeout(self._provider_budget_s):
+                    filed = await sender.file_sent(reply, draft.provider_draft_id)
+            except Exception as error:
+                log.warning(
+                    "mail_send_not_filed",
+                    mailbox_id=mailbox.id,
+                    draft_id=draft.key[:LOGGED_ID_CHARS],
+                    error=type(error).__name__,
+                    raised_at=raised_at(error),
+                )
+                filed = False
+        return DraftSent(outcome=SendOutcome.SENT, mailbox_id=mailbox.id, filed=filed)

@@ -172,3 +172,11 @@ class MailSender(Protocol):
         Raises `MailNotSentError` when it is certain that nothing was sent. Any other
         error leaves that open, and the caller must not try again by itself."""
         ...
+
+    async def file_sent(self, reply: ReplyDraft, draft_id: str) -> bool:
+        """After `send_draft` said yes: see that the message is in the folder of sent
+        mail and the draft no longer among the drafts. True if both are so. A provider
+        that does this itself when it sends, as Gmail does, has nothing to do here.
+
+        Nothing that goes wrong here unsends the message. It is said, and no more."""
+        ...

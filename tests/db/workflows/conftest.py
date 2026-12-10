@@ -61,11 +61,13 @@ from db.pauses import ALL_AGENTS, pause_states, set_pause
 from integrations.crypto.envelope import KeyRing
 from integrations.google.oauth import GMAIL_MODIFY, GoogleOAuth
 from integrations.mail.imap import ImapServer
+from integrations.mail.smtp import SmtpServer
 from tests.db.conftest import Database
-from tests.fixtures import imap_fake
+from tests.fixtures import imap_fake, smtp_fake
 from tests.fixtures.gmail_fake import FakeGmail
 from tests.fixtures.google_fake import CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN, FakeGoogle
 from tests.fixtures.imap_fake import FakeImap
+from tests.fixtures.smtp_fake import FakeSmtp
 from tests.unit.runtime_fakes import (
     MAILBOXES,
     ORCHESTRATOR,
@@ -390,6 +392,8 @@ class MailAuth:
     google: FakeGoogle
     gmail: FakeGmail
     imap: FakeImap
+    # The server an iCloud mailbox's drafts are sent through.
+    smtp: FakeSmtp
     keys: KeyRing
     mailboxes: list[Mailbox]
     activities: MailboxAuthActivities
@@ -475,14 +479,16 @@ def mailboxes_of(space: Space) -> list[Mailbox]:
     ]
 
 
-def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap) -> MailAuth:
-    """`imap` must be running: the worker is told where it listens."""
+def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeSmtp) -> MailAuth:
+    """`imap` and `smtp` must be running: the worker is told where they listen."""
     google = FakeGoogle(account=SPACE_MAILBOXES[space][0][2])
     gmail = FakeGmail(valid_tokens=google.live_access_tokens)
     reached = ImapAccess(
         imap_fake.PASSWORD,
         server=ImapServer("127.0.0.1", imap.port),
         connect=imap_fake.plain_connect(),
+        smtp_server=SmtpServer("127.0.0.1", smtp.port),
+        smtp_connect=smtp_fake.plain_connect(),
     )
     keys = KeyRing(space, {1: os.urandom(32)})
     mailboxes, http, gmail_http = mailboxes_of(space), google.client(), gmail.client()
@@ -513,6 +519,7 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap) -> MailAuth
         google,
         gmail,
         imap,
+        smtp,
         keys,
         mailboxes,
         activities,
@@ -528,8 +535,8 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap) -> MailAuth
 
 @pytest.fixture
 async def mail_auth(bench: Bench) -> AsyncIterator[MailAuth]:
-    with FakeImap() as imap:
-        auth = mail_auth_for(bench.space, bench.engine, imap)
+    with FakeImap() as imap, FakeSmtp() as smtp:
+        auth = mail_auth_for(bench.space, bench.engine, imap, smtp)
         yield auth
         await auth.http.aclose()
         await auth.gmail_http.aclose()

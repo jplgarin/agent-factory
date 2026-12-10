@@ -41,7 +41,8 @@ mailboxes:
     provider: icloud
     address: alex.example@example.org
     # All optional, and for an iCloud mailbox only:
-    # login: alex.example@example.org   # the name to log in with, if not the part before the @
+    # login: alex.example@example.org   # the name to log in with, if not the part before the @.
+    #                                   # A whole address here is also the name for sending.
     # sent_folder: Sent Messages        # the folder of sent mail, if the server marks none
     # drafts_folder: Drafts             # the folder a reply is put into as a draft, likewise
 ```

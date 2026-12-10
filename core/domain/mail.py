@@ -86,6 +86,13 @@ class Mailbox(BaseModel):
         """What to log in with over IMAP."""
         return self.login or self.address.partition("@")[0]
 
+    @property
+    def send_login_name(self) -> str:
+        """What to log in with for sending. Apple asks for the whole address there, and
+        for the part before the @ to read. A `login` that is a whole address is that
+        account's name for both."""
+        return self.login if self.login is not None and "@" in self.login else self.address
+
     def is_address(self, other: str) -> bool:
         """Whether `other` is this mailbox's address. Providers report it in any case."""
         return other.strip().lower() == self.address

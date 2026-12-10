@@ -215,3 +215,24 @@ def test_an_address_stays_out_of_what_a_mailbox_prints() -> None:
             id="x", space=Space.PERSONAL, provider=MailProviderKind.GMAIL, address="a b@c.example"
         )
     assert "a b@c.example" not in str(refused.value.errors(include_input=False))
+
+
+def test_an_icloud_mailbox_logs_in_to_send_with_its_whole_address() -> None:
+    """Apple asks for the part before the @ to read mail, and for the whole address to
+    send it. A `login` that is a whole address is the account's name for both."""
+
+    def box(login: str | None = None) -> Mailbox:
+        return Mailbox(
+            id="a",
+            space=Space.PERSONAL,
+            provider=MailProviderKind.ICLOUD,
+            address="alex.example@example.org",
+            login=login,
+        )
+
+    plain = box()
+    assert (plain.login_name, plain.send_login_name) == ("alex.example", "alex.example@example.org")
+    short = box(login="alex")
+    assert (short.login_name, short.send_login_name) == ("alex", "alex.example@example.org")
+    whole = box(login="primary@example.net")
+    assert (whole.login_name, whole.send_login_name) == ("primary@example.net",) * 2

@@ -49,7 +49,7 @@ AUTH_TIMEOUT_S = 60.0
 # The gateway waits for the space's worker, which logs in to a mail server.
 CHECK_TIMEOUT_S = 90.0
 # The gateway waits for the space's worker, which asks the mailbox to send.
-SEND_TIMEOUT_S = 90.0
+SEND_TIMEOUT_S = 100.0
 ICLOUD = "icloud"
 # A draft's ID, or the first characters of one.
 DRAFT_ID_START = re.compile(r"[0-9a-f]{8,64}")
@@ -336,7 +336,7 @@ _SEND_SENTENCES = {
         "NOT SENT: sending is switched off for {mailbox}."
         " Add `sending: true` for it in mailboxes.yaml to switch it on."
     ),
-    "not_supported": "NOT SENT: nothing sends from this kind of mailbox yet",
+    "not_supported": "NOT SENT: the mailbox's server has no safe way to do this",
     "not_as_shown": (
         "NOT SENT: what would be sent is no longer what you were shown. Look at it again."
     ),
@@ -363,9 +363,18 @@ _SEND_SENTENCES = {
 }
 
 
+_NOT_FILED = (
+    "sent. The message went out, but the mailbox could not be tidied after it: the draft"
+    " may still be among the drafts, and sent mail may lack the message. Do not send"
+    " the draft again."
+)
+
+
 def _outcome_line(answer: dict[str, Any]) -> str:
     """How a send, or a look at a draft, ended."""
     outcome = answer.get("outcome")
+    if outcome == "sent" and answer.get("filed") is False:
+        return _NOT_FILED
     detail = f" ({answer['detail']})" if answer.get("detail") else ""
     sentence = _SEND_SENTENCES.get(str(outcome), f"NOT SENT: {outcome}")
     return sentence.format(mailbox=answer.get("mailbox_id") or "the mailbox", detail=detail)

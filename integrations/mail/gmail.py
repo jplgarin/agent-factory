@@ -527,6 +527,10 @@ class GmailProvider:
         named = sent.get("id") if isinstance(sent, dict) else None
         return named if isinstance(named, str) and _ID.fullmatch(named) else None
 
+    async def file_sent(self, reply: ReplyDraft, draft_id: str) -> bool:
+        # Gmail did both when it sent the draft.
+        return True
+
     async def _make_label(self, name: str) -> str:
         """Make a label and return its ID. If Gmail refuses because the label is there by
         now, made by another call or by the owner, that one is taken."""

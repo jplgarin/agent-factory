@@ -173,3 +173,32 @@ Decided while building M5a-4d-2. The decision above did not speak of drafts.
   `integrations/mail/imap_changes.py`, and uses a connection of its own, like they do.
 - **Tested** against the project's IMAP server, which now takes an `APPEND` and searches by
   a header. **Not tried against Apple's server.**
+
+## Amendment 2026-12-10: a draft the owner has sent leaves over SMTP
+
+An IMAP server does not send. The owner's send of a draft
+([MAIL_SENDING.md](../MAIL_SENDING.md)) hands the reply to Apple's server for sending,
+and does around it what a mail program does.
+
+- **SMTP is spoken by `smtplib` of the standard library.** No dependency is added. It
+  blocks, like the IMAP library, and runs in a thread. `integrations/mail/smtp.py` is the
+  one place that uses it.
+- **The server is the one Apple names**: `smtp.mail.me.com`, port 587, encrypted with
+  `STARTTLS` before anything else is said, with the mailbox's whole address and the
+  app-specific password. Apple's page of server settings was read on 2026-12-10.
+- **One connection hands over one message for one recipient.** It says for certain when
+  nothing was sent: every refusal comes before the server took the message. Only a
+  message that was handed over whole and got no answer is not known.
+- **Three more things happen in the mailbox**, all in `imap_changes.py`. Before the send
+  the draft is read with `BODY.PEEK` and compared with the reply. After it, what went
+  out is appended to the folder of sent mail, unless a search finds it there. Then the
+  draft is taken out of the drafts' folder with `UID EXPUNGE` of its own number.
+- **`APPEND` to the folder of sent mail is new**, next to the one to the drafts' folder.
+  Nothing else is appended to. `EXPUNGE` and `CLOSE` are still never sent, and a server
+  without `UID EXPUNGE` keeps the draft.
+- **No mail tool reaches any of this.** The tools are handed a connection that can
+  change one message or write one draft. Only the owner's send is handed one that can
+  also send.
+
+Not verified: everything about Apple's sending server
+([MAIL_SENDING.md](../MAIL_SENDING.md#not-verified)).
