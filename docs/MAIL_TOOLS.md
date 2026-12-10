@@ -790,10 +790,12 @@ found again in the mailbox: yes
   keeps a list of shown folders. The code does not depend on either.
 - **No draft has been written into a real iCloud mailbox.** What the tools send is
   written from RFC 3501, RFC 4315 and RFC 6154 and tested against this project's own IMAP
-  server. The first try, on 2026-12-10, ended before anything was sent: the tool found no
-  folder marked for drafts in the owner's iCloud mailbox and refused, as it is meant to.
-  Why none was found is not known yet. The mailbox may have no such folder, or Apple may
-  not mark it. `af mailbox check` now says which, and the owner can name the folder.
+  server. The first try, on 2026-12-10, ended before a draft was written: the tool logged
+  in, found no folder marked for drafts in the owner's iCloud mailbox and refused, as it
+  is meant to. Why none was found is not known yet. The mailbox may have no such folder,
+  or Apple may not mark it. `af mailbox check` now lists the mailbox's folders when it
+  finds none for drafts, which shows which of the two it is, and the owner can name the
+  folder.
   Not seen at Apple: whether it takes the `APPEND` and says where it put the message,
   whether a search by `Message-ID` finds the draft, and whether Apple's mail apps show it
   as a draft that can be opened, changed and sent.
