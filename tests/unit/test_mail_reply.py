@@ -7,7 +7,7 @@ import re
 from datetime import UTC, datetime
 from email import message_from_bytes
 from email.message import EmailMessage
-from email.policy import default
+from email.policy import SMTP, default
 from typing import Any
 
 import pytest
@@ -714,3 +714,73 @@ def test_no_word_for_a_difference_holds_anything_of_the_draft() -> None:
         "text",
         "unreadable",
     } == ALL_DIFFERENCES
+
+
+# A Message-ID of any length (found on the real mailbox, 2026-12-10)
+
+# As long as the ones Gmail gives its messages. With the name of the header before it, it
+# no longer fits on one line of 78 characters, and the library folds the header.
+GMAIL_LONG = "<CA" + "x" * 51 + "@mail.example>"
+
+
+def test_a_message_id_that_makes_the_header_fold_is_still_named_exactly() -> None:
+    assert len(GMAIL_LONG) == 68
+    reply = reply_to(received(message_id=GMAIL_LONG))
+    assert reply.in_reply_to == GMAIL_LONG
+    written = as_message(reply)
+    # Folded: the ID stands on a line of its own, after a space.
+    assert b"In-Reply-To:\r\n " + GMAIL_LONG.encode() + b"\r\n" in written
+    assert b"References:\r\n " + GMAIL_LONG.encode() + b"\r\n" in written
+    # And read back the way a mail server reads it, it is the ID and nothing else.
+    message = read(reply)
+    assert str(message["In-Reply-To"]).strip() == GMAIL_LONG
+    assert str(message["References"]).strip() == GMAIL_LONG
+    assert says_the_same(written, reply)
+    assert difference(written, reply) is None
+
+
+def test_a_message_id_of_every_length_is_written_and_read_back_as_it_is() -> None:
+    """The first reply to a real message from Gmail was refused: its ID was of a length
+    no test had, between the ones that fit on the header's line and the ones too long to
+    fit on any. So every length is tried, with and without a date."""
+    sent_at = datetime(2026, 12, 10, 21, 0, tzinfo=UTC)
+    for length in range(5, 400):
+        for host in ("@m.example", "@mail.gmail.example"):
+            room = length - len("<>") - len(host)
+            if room < 1:
+                continue
+            message_id = f"<{'x' * room}{host}>"
+            reply = reply_to(received(message_id=message_id))
+            assert reply.in_reply_to == message_id, length
+            for date in (None, sent_at):
+                written = as_message(reply, date=date)
+                message = message_from_bytes(written, policy=default)
+                assert str(message["In-Reply-To"]).strip() == message_id, length
+                assert str(message["References"]).strip() == message_id, length
+                assert says_the_same(written, reply), length
+                # No line longer than a mail server has to take (RFC 5322, 2.1.1).
+                assert max(len(line) for line in written.split(b"\r\n")) <= 998, length
+
+
+def test_a_line_of_the_text_that_reads_like_the_header_does_not_stand_in_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the library ever wrote the header another way, the reply must not go out. The
+    text of a reply is a model's, and it could hold the very line that is looked for."""
+    as_a_line = f"In-Reply-To: {LONG_ID}\nReferences: {LONG_ID}"
+    reply = reply_to(received(message_id=LONG_ID), as_a_line)
+    assert as_message(reply)
+    # The library without what makes it write a long ID as one: it breaks it into
+    # encoded words, which name no message.
+    monkeypatch.setattr("core.mail.reply._POLICY", SMTP)
+    with pytest.raises(ValueError, match="not written as it is"):
+        as_message(reply)
+    # A short ID it writes as it is, with or without that.
+    assert as_message(reply_to(received(), as_a_line))
+
+
+def test_a_reply_names_the_message_it_answers_once_in_each_header() -> None:
+    reply = reply_to(received(message_id=GMAIL_LONG))
+    head = as_message(reply).partition(b"\r\n\r\n")[0].lower()
+    assert head.count(b"in-reply-to:") == 1
+    assert head.count(b"references:") == 1

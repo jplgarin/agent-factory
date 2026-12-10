@@ -444,7 +444,9 @@ class GmailProvider:
         if payload.get("mimeType") != "text/plain":
             return False
         answered = [
-            header.get("value")
+            # A header that was folded over two lines may be handed back with the blank
+            # the fold left. An ID holds none, so nothing else is let through by this.
+            "".join(value.split()) if isinstance(value := header.get("value"), str) else value
             for header in payload.get("headers") or []
             if isinstance(header, dict) and str(header.get("name")).lower() == "in-reply-to"
         ]
