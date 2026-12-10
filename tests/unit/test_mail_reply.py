@@ -491,11 +491,15 @@ def test_a_reply_that_differs_in_anything_a_recipient_gets_has_another_seal(
 
 
 def test_a_seal_tells_apart_fields_that_only_together_read_the_same() -> None:
-    # Each part goes in with its length: text moved from one field into the next is seen.
-    reply = reply_to(received())
+    """Each part goes in with its length. Without that, a reply that answers a message
+    would read the same as one that answers none and begins its text with that name."""
+    answered = "<CAF=abc123@mail.example>"
+    reply = reply_to(received(), "Friday works for me.")
+    assert reply.in_reply_to == answered
     moved = ReplyDraft.model_validate(
-        reply.model_dump() | {"subject": reply.subject + "x", "body": reply.body[1:] or "y"}
+        reply.model_dump() | {"in_reply_to": None, "body": answered + reply.body}
     )
+    assert (reply.in_reply_to or "") + reply.body == (moved.in_reply_to or "") + moved.body
     assert seal(moved) != seal(reply)
 
 
@@ -600,8 +604,9 @@ def test_a_draft_that_was_given_a_file_or_another_form_is_not_the_reply() -> Non
     with_file = read(reply)
     with_file.add_attachment(b"%PDF-1.7", maintype="application", subtype="pdf", filename="a.pdf")
     assert not says_the_same(with_file.as_bytes(), reply)
+    # The same words, said to be a web page: a mail program would show them as one.
     as_page = read(reply)
-    as_page.set_content(f"<p>{reply.body}</p>", subtype="html")
+    as_page.set_content(reply.body, subtype="html")
     assert not says_the_same(as_page.as_bytes(), reply)
 
 

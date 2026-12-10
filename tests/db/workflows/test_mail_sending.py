@@ -211,8 +211,14 @@ async def test_the_draft_the_owner_approved_is_sent_once_to_the_one_it_was_writt
     assert gmail.writes == [(SEND, {"id": "r1"})]
     assert gmail.drafts == {}
     assert gmail.messages["m1"]["labelIds"] == ["INBOX", "UNREAD", "CATEGORY_PERSONAL"]
-    # Written down as begun, then as sent, with the owner's name to both.
+    # Written down as begun, then as sent, with the owner's name to both, and under
+    # the seal he was shown the draft under.
     assert await on_record(bench, sends) == [("sent", "sent1")]
+    kept = await bench.conn.fetchrow(
+        "SELECT asked_by, seal, draft_key FROM mail_sends WHERE mailbox_id = $1", sends
+    )
+    assert (kept["asked_by"], kept["draft_key"]) == (OWNER, draft_id)
+    assert kept["seal"] == (await show(mail_auth, draft_id)).seal
     assert await audited(bench, sends) == [(OWNER, "asked"), (OWNER, "sent")]
     assert (await show(mail_auth, draft_id)).send_state == "sent"
     said = [entry for entry in logs if entry["event"] == "mail_send"]
