@@ -217,6 +217,7 @@ async def test_the_draft_the_owner_approved_is_sent_once_to_the_one_it_was_writt
     kept = await bench.conn.fetchrow(
         "SELECT asked_by, seal, draft_key FROM mail_sends WHERE mailbox_id = $1", sends
     )
+    assert kept is not None
     assert (kept["asked_by"], kept["draft_key"]) == (OWNER, draft_id)
     assert kept["seal"] == (await show(mail_auth, draft_id)).seal
     assert await audited(bench, sends) == [(OWNER, "asked"), (OWNER, "sent")]
