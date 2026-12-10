@@ -37,9 +37,10 @@ mailboxes:
   - id: personal_icloud
     provider: icloud
     address: alex.example@example.org
-    # Both optional, and for an iCloud mailbox only:
+    # All optional, and for an iCloud mailbox only:
     # login: alex.example@example.org   # the name to log in with, if not the part before the @
     # sent_folder: Sent Messages        # the folder of sent mail, if the server marks none
+    # drafts_folder: Drafts             # the folder a reply is put into as a draft, likewise
 ```
 
 - A mailbox belongs to the space whose folder names it. A worker is given only its own
@@ -198,6 +199,7 @@ What the check can say, and what to do:
 | `the mail server REFUSES the name or the password` | Apple said no. Nothing is tried again until a check goes through. | Check the password in `.env`, `make up`, check again. If the password is right, set `login:` for the mailbox to its full address. |
 | `the worker has no password to try` | `.env` has none for this space, or the space has two iCloud mailboxes. | Fill it in and `make up`. |
 | `sent mail: NO FOLDER FOUND` | The server marks no folder as sent mail. The check lists the folders. | Add `sent_folder:` with the right one. |
+| `drafts: NO FOLDER FOUND` | The server marks no folder for drafts. Mail is still read and filed. Only `mail.create_draft` has nowhere to put a reply. The check lists the folders. | Add `drafts_folder:` with the right one. If no folder is for drafts, save a draft in the mailbox's own mail program first: that makes one. |
 | `the mail server gave no usable answer` | Apple was not reached. The password was not judged. | Try again later. |
 
 Every check, and the first refusal of a password, is in the audit log as `mailbox_auth`,

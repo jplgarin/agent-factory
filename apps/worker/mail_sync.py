@@ -275,7 +275,13 @@ class ImapAccess:
         return f"ImapAccess({self.server.host})"
 
     def account_for(self, mailbox: Mailbox) -> ImapAccount:
-        return ImapAccount(self.server, mailbox.login_name, self._password, mailbox.sent_folder)
+        return ImapAccount(
+            self.server,
+            mailbox.login_name,
+            self._password,
+            mailbox.sent_folder,
+            mailbox.drafts_folder,
+        )
 
     def open(self, mailbox: Mailbox, known: Known | None = None) -> ImapProvider:
         """A provider for the mailbox. It connects when first used, and must be closed.
@@ -674,6 +680,7 @@ class MailSyncActivities:
                 sent=facts.sent,
                 folders=facts.folders,
                 follows_changes=facts.follows,
+                drafts=facts.drafts,
             )
         finally:
             await imap.close()

@@ -23,6 +23,7 @@ class _Entry(BaseModel):
     address: str
     login: str | None = None
     sent_folder: str | None = None
+    drafts_folder: str | None = None
     # Shadow mode is on unless the file says `shadow: false` in so many words. A number
     # or a word in quotes is refused, and not read as a yes or a no.
     shadow: StrictBool = True
@@ -56,6 +57,7 @@ def load_mailboxes(config_dir: Path, space: Space) -> tuple[Mailbox, ...]:
                 address=entry.address,
                 login=entry.login,
                 sent_folder=entry.sent_folder,
+                drafts_folder=entry.drafts_folder,
                 shadow=entry.shadow,
             )
             for entry in parsed.mailboxes

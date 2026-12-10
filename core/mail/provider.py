@@ -52,6 +52,11 @@ class MailNotPossibleError(MailError):
     nothing."""
 
 
+class MailNoDraftsFolderError(MailNotPossibleError):
+    """The mailbox has no folder that is known to be the one for drafts. Its owner can
+    name one in the configuration."""
+
+
 class MailProvider(Protocol):
     @property
     def follows_changes(self) -> bool:

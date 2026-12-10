@@ -234,6 +234,19 @@ def _check_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
             f"sent mail: the folder {found}",
             "Its sync starts with the next run, within five minutes.",
         ]
+    if answer.get("drafts") == "missing":
+        lines += [
+            "drafts: NO FOLDER FOUND. A reply cannot be put into this mailbox as a draft.",
+            "Add `drafts_folder: <name>` for this mailbox in mailboxes.yaml, with one of:",
+            "  " + ", ".join(json.dumps(folder) for folder in answer["folders"]),
+            "If none of these is for drafts, save a draft in the mailbox's own mail program",
+            "first, and check again.",
+        ]
+    elif answer.get("drafts") is not None:
+        found = (
+            "marked by the server" if answer["drafts"] == "marked" else "named in mailboxes.yaml"
+        )
+        lines.append(f"drafts: the folder {found}")
     if answer.get("follows_changes"):
         lines.append("changes: the server keeps a record of them, and the sync follows it")
     else:

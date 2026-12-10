@@ -21,7 +21,7 @@ from core.mail.models import MessageMeta
 from core.mail.provider import (
     MailCredentialRefusedError,
     MailDrafter,
-    MailNotPossibleError,
+    MailNoDraftsFolderError,
     MailUnavailableError,
 )
 from core.mail.reply import ReplyDraft, build_reply
@@ -55,10 +55,15 @@ def fake() -> Iterator[FakeImap]:
 
 @asynccontextmanager
 async def drafting(
-    fake: FakeImap, *, password: str = PASSWORD, read_s: float = 5.0
+    fake: FakeImap,
+    *,
+    password: str = PASSWORD,
+    drafts_folder: str | None = None,
+    read_s: float = 5.0,
 ) -> AsyncIterator[MailDrafter]:
     """A connection for one draft, closed after it, as a mail tool uses one."""
-    account = ImapAccount(ImapServer("127.0.0.1", fake.port), LOGIN, password)
+    server = ImapServer("127.0.0.1", fake.port)
+    account = ImapAccount(server, LOGIN, password, drafts_folder=drafts_folder)
     writer = ImapWriter(ChangingSession(account, plain_connect(read_s)), lambda: WRITTEN_AT)
     try:
         yield writer
@@ -229,14 +234,37 @@ async def test_a_server_that_marks_no_folder_for_drafts_is_given_no_draft() -> N
     }
     with FakeImap(folders=folders) as fake:
         async with drafting(fake) as drafter:
-            with pytest.raises(MailNotPossibleError):
+            with pytest.raises(MailNoDraftsFolderError):
                 await drafter.create_draft(reply_to())
-            with pytest.raises(MailNotPossibleError):
+            with pytest.raises(MailNoDraftsFolderError):
                 await drafter.find_draft(reply_to())
         # Nothing was appended anywhere, and no folder was made for it.
         assert after_opening(fake) == ["LOGOUT"]
         assert sorted(fake.folders) == ["Drafts", "INBOX", SENT]
         assert kept(fake, "Drafts") == {}
+        # Named by the owner, that folder is the one.
+        reply = reply_to()
+        async with drafting(fake, drafts_folder="Drafts") as drafter:
+            assert await drafter.create_draft(reply) == "drafts.13.1"
+            assert await drafter.find_draft(reply) == "drafts.13.1"
+        assert list(kept(fake, "Drafts")) == [1]
+        # A name the server does not have is no folder, and none is made.
+        with fake.lock:
+            fake.commands.clear()
+        async with drafting(fake, drafts_folder="Borradores") as drafter:
+            with pytest.raises(MailNoDraftsFolderError):
+                await drafter.create_draft(reply_to())
+        assert after_opening(fake) == ["LOGOUT"]
+        assert sorted(fake.folders) == ["Drafts", "INBOX", SENT]
+
+
+async def test_a_folder_the_owner_names_counts_for_more_than_the_one_the_server_marks(
+    fake: FakeImap,
+) -> None:
+    async with drafting(fake, drafts_folder="Archive") as drafter:
+        assert await drafter.create_draft(reply_to()) == "drafts.11.1"
+    assert kept(fake) == {}
+    assert list(kept(fake, "Archive")) == [1]
 
 
 async def test_a_server_that_does_not_say_where_it_put_the_draft_is_asked(

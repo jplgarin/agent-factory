@@ -290,6 +290,10 @@ def test_an_icloud_mailbox_is_reached_with_the_workers_password_over_tls_only() 
     # The name is the part of the address before the @, as Apple says. The password is
     # passed on as it was given, without the blanks a paste leaves around it.
     assert (account.server, account.login, account.sent_folder) == (ICLOUD, "alex.example", None)
+    assert account.drafts_folder is None
+    named = mailbox.model_copy(update={"sent_folder": "Sent Mail", "drafts_folder": "Drafts"})
+    account = access.account_for(named)
+    assert (account.sent_folder, account.drafts_folder) == ("Sent Mail", "Drafts")
     assert account.password == "abcd-efgh-ijkl-mnop"
     for shown in (repr(access), repr(account), repr(access.open(mailbox))):
         assert "abcd" not in shown

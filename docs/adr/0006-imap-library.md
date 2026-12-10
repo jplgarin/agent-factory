@@ -160,11 +160,12 @@ Where that departs from the items above, it says so here.
 
 Decided while building M5a-4d-2. The decision above did not speak of drafts.
 
-- **`mail.create_draft` appends one message** to the folder the server marks as the one
-  for drafts (`\Drafts`, RFC 6154), with the flags `\Draft` and `\Seen`. `APPEND` is the
-  one command this adds to what the tools may send.
-- **The folder is never guessed from a name, and never made.** A server that marks none
-  gets no draft.
+- **`mail.create_draft` appends one message** to the folder for drafts, with the flags
+  `\Draft` and `\Seen`. `APPEND` is the one command this adds to what the tools may send.
+- **The folder is never guessed from a name, and never made.** It is the one the owner
+  named as `drafts_folder`, or else the one the server marks. Without either there is no
+  draft. The first try on the owner's iCloud mailbox, on 2026-12-10, found no marked
+  folder, which is why the owner can name one.
 - **A draft is found again by its `Message-ID`**, with a search of that folder opened
   read-only. An IMAP server keeps a message as it was handed over, which Gmail does not
   ([MAIL_TOOLS.md](../MAIL_TOOLS.md#what-the-first-real-draft-showed-2026-12-09)).

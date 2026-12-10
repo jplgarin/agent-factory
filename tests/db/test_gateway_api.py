@@ -76,7 +76,11 @@ class FakeRuns:
         # What the space's worker answers when asked to check a mailbox's password.
         self.check_asked: list[CheckMailbox] = []
         self.checked = MailboxChecked(
-            outcome=SyncOutcome.OK, capabilities=("UIDPLUS",), sent="marked", follows_changes=True
+            outcome=SyncOutcome.OK,
+            capabilities=("UIDPLUS",),
+            sent="marked",
+            follows_changes=True,
+            drafts="named",
         )
 
     async def start(self, request: RunRequest) -> None:
@@ -936,6 +940,7 @@ async def test_a_check_is_asked_of_the_spaces_worker_and_its_answer_is_passed_on
         "sent": "marked",
         "folders": [],
         "follows_changes": True,
+        "drafts": "named",
     }
     assert api.runs[OWN].check_asked == [
         CheckMailbox(space=OWN, mailbox_id="personal_icloud", requested_by="owner")

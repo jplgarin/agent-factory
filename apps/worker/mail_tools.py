@@ -50,6 +50,7 @@ from core.mail.models import MailAction, MessageContent, MessageMeta
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
+    MailNoDraftsFolderError,
     MailNotPossibleError,
     MailRateLimitedError,
     MailUnavailableError,
@@ -123,6 +124,10 @@ NO_LABEL = (
     " archived into the folder of its label, so give it one with mail.apply_labels first"
 )
 NOT_POSSIBLE = "the mailbox's server has no safe way to do this"
+NO_DRAFTS_FOLDER = (
+    "the mailbox has no folder that is known to be the one for drafts;"
+    " its owner has to name one in the configuration"
+)
 NO_ADDRESS = "the message has no address a reply can go to"
 NOT_RECEIVED = (
     "the message was sent from this mailbox; a reply is written to a message the mailbox was sent"
@@ -215,6 +220,8 @@ class MailTools:
             reason = ACCESS_REFUSED if error.outcome in _REFUSED else NOT_CONNECTED
         except MailCredentialRefusedError:
             reason = ACCESS_REFUSED
+        except MailNoDraftsFolderError:
+            reason = NO_DRAFTS_FOLDER
         except MailNotPossibleError:
             reason = NOT_POSSIBLE
         except MailAuthError:
