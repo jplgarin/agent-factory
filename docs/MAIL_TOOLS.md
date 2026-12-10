@@ -795,19 +795,13 @@ found again in the mailbox: yes
   that can move a message.
 - **Whether Apple removes a message as soon as it is marked for deletion**, and whether it
   keeps a list of shown folders. The code does not depend on either.
-- **No draft has been written into a real iCloud mailbox.** What the tools send is
-  written from RFC 3501, RFC 4315 and RFC 6154 and tested against this project's own IMAP
-  server. The first try, on 2026-12-10, ended before a draft was written: the tool logged
-  in, found no folder marked for drafts in the owner's iCloud mailbox and refused, as it
-  is meant to. Why none was found is not known yet. The mailbox may have no such folder,
-  or Apple may not mark it. `af mailbox check` now lists the mailbox's folders when it
-  finds none for drafts, which shows which of the two it is, and the owner can name the
-  folder.
-  Not seen at Apple: whether it takes the `APPEND` and says where it put the message,
-  whether a search by `Message-ID` finds the draft, and whether Apple's mail apps show it
-  as a draft that can be opened, changed and sent.
-  [The check with `--draft`](#trying-the-tool-that-writes-a-draft) says the first two. The
-  last is for the owner to look at.
+- **What a draft looks like in Apple's mail apps.** A draft was written into the owner's
+  iCloud mailbox on 2026-12-10, once its folder for drafts was named: Apple has such a
+  folder and does not mark it. The server took the `APPEND`, and a search by
+  `Message-ID` found the draft again
+  ([MAIL_SENDING.md](MAIL_SENDING.md#what-the-first-real-sends-showed-2026-12-10)).
+  Nobody has reported whether Apple's mail apps show it as a draft that can be opened
+  and changed.
 - **What Gmail answers when a label of that name is already there.** Its reference does not
   say. The adapter does not depend on it: after any refusal it looks whether the label is
   there, and takes it.
