@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from agents.outputs import Report
+from agents.outputs import Report, Triage
 from apps.shared.agent_specs import (
     AGENTS_DIR,
     AgentSpecError,
@@ -16,6 +16,7 @@ from apps.shared.agent_specs import (
 )
 from apps.shared.space_config import ConfigFileError, load_system_prompt
 from core.domain.space import Space
+from core.mail.triage import RUN_BUDGET, Verdict
 from core.orchestration.registry import AgentRegistry
 from integrations.llm.anthropic.pricing import PRICES
 
@@ -41,10 +42,14 @@ def _agent(root: Path, name: str, text: str) -> None:
 def test_each_space_has_its_orchestrator() -> None:
     specs = load_agent_specs()
     assert AGENTS_DIR == ROOT / "agents"
-    assert [spec.id for spec in specs] == ["orchestrator_personal", "orchestrator_synaption"]
+    assert [spec.id for spec in specs] == [
+        "email",
+        "orchestrator_personal",
+        "orchestrator_synaption",
+    ]
     for space in Space:
         registry = AgentRegistry(space, specs)
-        (orchestrator,) = registry.instances()
+        _, orchestrator = registry.instances()
         assert orchestrator.id == f"orchestrator_{space.value}.{space.value}"
         assert orchestrator.tools == ()
         assert orchestrator.max_delegation_depth == 2
@@ -62,6 +67,21 @@ def test_every_shipped_agent_can_run() -> None:
             prompt = load_system_prompt(EXAMPLE, f"spaces/{space.value}/{spec.system_prompt_path}")
             assert prompt.text.strip()
         assert all(target in {s.id for s in specs} for target in spec.can_delegate_to)
+
+
+def test_the_email_agent_can_only_answer() -> None:
+    """It reads mail other people wrote. It is given no tool to act with and nobody to
+    hand work to, in either space, and the orchestrators cannot hand it work either: it
+    sorts the one message code gives it (docs/MAIL_TRIAGE.md)."""
+    specs = {spec.id: spec for spec in load_agent_specs()}
+    email = specs["email"]
+    assert (email.tools, email.can_delegate_to, email.max_delegation_depth) == ((), (), 0)
+    assert email.spaces == (Space.PERSONAL, Space.SYNAPTION)
+    assert load_output_models((email,))[email.output_schema] is Triage
+    assert issubclass(Triage, Verdict)
+    assert email.budgets == RUN_BUDGET
+    for spec in specs.values():
+        assert "email" not in spec.can_delegate_to
 
 
 def test_the_orchestrators_answer_is_a_report() -> None:

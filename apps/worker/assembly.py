@@ -28,6 +28,7 @@ from apps.worker.mail_sync import (
     MailSyncActivities,
 )
 from apps.worker.mail_tools import MailTools
+from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
@@ -248,6 +249,22 @@ def build_mail_sending(
         imap=parts.imap,
     )
     return MailSendActivities(space=settings.space, engine=engine, reach=reach)
+
+
+def build_mail_triage(
+    settings: WorkerSettings, engine: AsyncEngine, parts: MailParts
+) -> MailTriageActivities:
+    """What hands this space's new mail to the email agent and keeps what it said. It
+    reads a message with the same access as the sync, and changes no mailbox."""
+    reach = MailReach(
+        space=settings.space,
+        engine=engine,
+        mailboxes=parts.mailboxes,
+        access=parts.access,
+        http=parts.http,
+        imap=parts.imap,
+    )
+    return MailTriageActivities(space=settings.space, engine=engine, reach=reach)
 
 
 def build_tool_servers(

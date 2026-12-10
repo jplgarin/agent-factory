@@ -311,9 +311,11 @@ had sent himself from one mailbox to the other.
 
 ## Not verified
 
-- **What the owner's mail programs show after a send**: the message in sent mail, and
-  the draft gone from the drafts. The servers answered that both were done. Nobody has
-  reported looking.
+- **What Gmail's own pages show after a send.** For the iCloud mailbox the owner looked
+  in Apple's Mail on 2026-12-10: the reply had left the drafts and was in sent mail. For
+  the Gmail mailbox the server answered that the draft was sent, and nobody has reported
+  looking at its drafts afterwards. The draft that was `gone` on the first try was one
+  the owner had deleted himself.
 - **What the recipient sees as the sender**, beyond that the message arrived.
 - **Whether Apple keeps a copy of what it sends by itself.** If it does, no second one
   is written.

@@ -25,6 +25,7 @@ from apps.worker.assembly import (
     build_mail_parts,
     build_mail_sending,
     build_mail_sync,
+    build_mail_triage,
     build_mailbox_auth,
     build_tool_servers,
     open_tools,
@@ -73,10 +74,11 @@ def test_a_workers_catalog_holds_its_own_spaces_agents(space: Space) -> None:
     catalog = build_catalog(space, EXAMPLE)
     assert catalog.space is space
     assert [agent.id for agent in catalog.agents.instances()] == [
-        f"orchestrator_{space.value}.{space.value}"
+        f"email.{space.value}",
+        f"orchestrator_{space.value}.{space.value}",
     ]
     assert catalog.tools.names() == ()
-    assert list(catalog.outputs) == ["agents.outputs:Report"]
+    assert sorted(catalog.outputs) == ["agents.outputs:Report", "agents.outputs:Triage"]
     other = next(s for s in Space if s is not space)
     assert catalog.agents.get(f"orchestrator_{other.value}.{other.value}") is None
 
@@ -184,6 +186,16 @@ async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailbo
             assert reach._access is parts.access  # pyright: ignore[reportPrivateUsage]
             assert reach._imap is parts.imap  # pyright: ignore[reportPrivateUsage]
             assert [activity.__name__ for activity in sending.all()] == ["drafts", "show", "send"]
+            # And for what hands new mail to the email agent, which changes no mailbox.
+            triage = build_mail_triage(settings, engine, parts)
+            reach = triage._reach  # pyright: ignore[reportPrivateUsage]
+            assert reach._access is parts.access  # pyright: ignore[reportPrivateUsage]
+            assert reach._imap is parts.imap  # pyright: ignore[reportPrivateUsage]
+            assert [activity.__name__ for activity in triage.all()] == [
+                "pending",
+                "store",
+                "listed",
+            ]
             # An iCloud mailbox sends through Apple's own server, on a connection that is
             # encrypted before anything is said on it.
             assert parts.imap.smtp_server is ICLOUD_SMTP

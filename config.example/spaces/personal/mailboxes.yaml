@@ -12,6 +12,10 @@ mailboxes:
     # a draft of it sent with `af mail send`, and needs `shadow: false` too
     # (docs/MAIL_SENDING.md):
     # sending: true
+    # Optional. Left out, no agent reads the mailbox's new messages. This line has the
+    # email agent sort each new message of the inbox. It changes nothing in the mailbox
+    # and works in shadow mode too (docs/MAIL_TRIAGE.md):
+    # triage: true
   - id: personal_icloud
     provider: icloud
     address: alex.example@example.org

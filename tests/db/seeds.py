@@ -299,6 +299,16 @@ async def _mail_send(conn: asyncpg.Connection, space: Space) -> None:
     )
 
 
+async def _mail_triage(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO mail_triage (space, mailbox_id, provider_id, task_id) VALUES ($1, $2, $3, $4)",
+        space.value,
+        f"box_{uuid.uuid4().hex[:12]}",
+        uuid.uuid4().hex,
+        uuid.uuid4(),
+    )
+
+
 async def _mail_sync_state(conn: asyncpg.Connection, space: Space) -> None:
     await mail_sync_state(conn, space)
 
@@ -328,4 +338,5 @@ SEEDS: dict[str, Seed] = {
     "mail_actions": _mail_action,
     "mail_drafts": _mail_draft,
     "mail_sends": _mail_send,
+    "mail_triage": _mail_triage,
 }

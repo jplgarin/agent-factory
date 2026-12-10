@@ -1914,6 +1914,7 @@ async def reading(
                 mail_auth.activities,
                 mail_auth.sync,
                 mail_auth.sending,
+                mail_auth.triage,
             ):
                 changed = vars(bench) | {"catalog": catalog, "activities": activities}
                 yield Harness(**changed, env=env, client=env.client)

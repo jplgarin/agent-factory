@@ -56,6 +56,7 @@ know what an agent may touch.
 | `POST /oauth/google/start`, `POST /oauth/google/complete` | Authorise a Google mailbox of the space ([MAILBOXES.md](MAILBOXES.md#authorising-a-google-mailbox)). |
 | `GET /mailboxes` | How each mailbox of the space is doing ([MAIL_SYNC.md](MAIL_SYNC.md#what-the-owner-sees)). |
 | `POST /mailboxes/{mailbox_id}/check` | Have the space's worker log in to an iCloud mailbox's server once ([MAILBOXES.md](MAILBOXES.md#giving-an-icloud-mailbox-its-password)). |
+| `GET /mail/triage` | What the email agent said about the space's latest messages, at most `limit` of them, 30 unless said and 100 at most ([MAIL_TRIAGE.md](MAIL_TRIAGE.md)). The gateway holds no mail: it asks the space's worker. `503` if the worker does not answer. |
 | `GET /mail/drafts` | The drafts the space's mailboxes were given ([MAIL_SENDING.md](MAIL_SENDING.md)). |
 | `GET /mail/drafts/{draft_id}` | One draft as its recipient would get it, and the seal a send is asked for under. |
 | `POST /mail/drafts/{draft_id}/send` | Send that draft: `{"seal": "..."}`. |

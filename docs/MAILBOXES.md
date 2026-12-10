@@ -65,6 +65,11 @@ mailboxes:
   lets the owner send a draft with a command. It gives no agent anything. `af mailboxes`
   shows such a mailbox as `SENDING ON`.
 
+- **No agent reads a mailbox's new messages unless its entry says `triage: true`**
+  ([MAIL_TRIAGE.md](MAIL_TRIAGE.md)). The line has the email agent sort each new message
+  of the inbox. It changes nothing in the mailbox and works in shadow mode. `af mailboxes`
+  shows such a mailbox with `sorting on`.
+
 ## Secrets in the database
 
 A secret is stored as an envelope (ADR 0005):

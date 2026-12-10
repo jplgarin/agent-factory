@@ -22,6 +22,7 @@ from sqlalchemy import (
     LargeBinary,
     MetaData,
     Numeric,
+    SmallInteger,
     Text,
     UniqueConstraint,
     func,
@@ -477,6 +478,61 @@ class MailSendRow(Base):
     done_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     # The provider's ID of the message that was sent, where it gave one.
     provider_message_id: Mapped[str | None] = mapped_column(Text)
+
+
+class MailTriageRow(Base):
+    """What the email agent said about one message of the copy (SPEC 5.2). `summary` is
+    the model's words about text written by other people."""
+
+    __tablename__ = "mail_triage"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint("char_length(provider_id) BETWEEN 1 AND 200", name="provider_id_length"),
+        CheckConstraint("state IN ('asked', 'sorted', 'review', 'failed')", name="state_known"),
+        CheckConstraint("attempts BETWEEN 0 AND 100", name="attempts"),
+        CheckConstraint("(state = 'asked') = (decided_at IS NULL)", name="decided_when"),
+        CheckConstraint(
+            "(category IS NULL) = (priority IS NULL)"
+            " AND (category IS NULL) = (needs_reply IS NULL)"
+            " AND (category IS NULL) = (summary IS NULL)"
+            " AND (category IS NULL) = (confidence IS NULL)",
+            name="verdict_whole",
+        ),
+        CheckConstraint(
+            "(state IN ('sorted', 'review')) = (category IS NOT NULL)",
+            name="verdict_when_answered",
+        ),
+        CheckConstraint(
+            "category IS NULL OR (category ~ '^[a-z][a-z_]{0,39}$' AND priority BETWEEN 1 AND 5"
+            " AND char_length(summary) <= 400 AND confidence BETWEEN 0 AND 1)",
+            name="verdict_shape",
+        ),
+        CheckConstraint("reason IS NULL OR reason ~ '^[a-z][a-z0-9_]{0,59}$'", name="reason_shape"),
+        CheckConstraint(
+            "(state <> 'sorted' OR reason IS NULL)"
+            " AND (state NOT IN ('review', 'failed') OR reason IS NOT NULL)",
+            name="reason_when",
+        ),
+        Index(None, "space", "decided_at"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'asked'"))
+    # How often the message was given to the agent.
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    # The task the latest run for this message is recorded under.
+    task_id: Mapped[UUID]
+    category: Mapped[str | None] = mapped_column(Text)
+    priority: Mapped[int | None] = mapped_column(SmallInteger)
+    needs_reply: Mapped[bool | None] = mapped_column(Boolean)
+    summary: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    # Why a message is left for the owner, or why no verdict came. A fixed label.
+    reason: Mapped[str | None] = mapped_column(Text)
+    asked_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
 
 
 class MessageContentRow(Base):

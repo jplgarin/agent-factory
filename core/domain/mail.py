@@ -43,6 +43,10 @@ class Mailbox(BaseModel):
     # Whether the owner may have a draft of this mailbox sent with `af mail send`. Off
     # unless the owner switches it on in the configuration. No agent can send either way.
     sending: bool = False
+    # Whether the email agent is given this mailbox's new messages to sort (SPEC 5.2).
+    # Off unless the owner switches it on: sorting sends what a message says to the
+    # model's provider, and each message costs a little.
+    triage: bool = False
 
     @field_validator("address")
     @classmethod

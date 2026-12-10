@@ -1,0 +1,367 @@
+"""The record of what the email agent said about each message (SPEC 5.2, PLAN M5b): what
+the database itself guarantees about it, with the worker's real role, and how a message
+is claimed, answered and asked about again."""
+
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import asyncpg
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from core.domain.space import Space
+from core.mail.triage import Category, TriageState, Verdict
+from db.engine import create_engine
+from db.triage import TRIAGE_TABLE, asked_since, claim, decide, records, waiting
+from tests.db import seeds
+from tests.db.catalog import sqlstate
+from tests.db.conftest import Database
+
+OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
+CHECK, DENIED = "23514", "42501"
+LONG_AGO = datetime(2000, 1, 1, tzinfo=UTC)
+VERDICT = Verdict(
+    category=Category.FINANCE,
+    priority=2,
+    needs_reply=False,
+    summary="A receipt for the train ticket.",
+    confidence=0.9,
+)
+
+
+@pytest.fixture
+async def worker(database: Database) -> AsyncIterator[asyncpg.Connection]:
+    conn = await database.connect(OWN.db_role)
+    yield conn
+    await conn.close()
+
+
+@pytest.fixture
+async def engine(database: Database) -> AsyncIterator[AsyncEngine]:
+    engine = create_engine(database.space_url(OWN))
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+def box() -> str:
+    """A mailbox no other test has touched: the tests share one database."""
+    return f"box_{uuid.uuid4().hex[:12]}"
+
+
+async def _refused(conn: asyncpg.Connection, sql: str, *args: object) -> str | None:
+    try:
+        async with conn.transaction():
+            await conn.execute(sql, *args)
+    except asyncpg.PostgresError as error:
+        return sqlstate(error)
+    return None
+
+
+async def _message(worker: asyncpg.Connection, box: str, name: str, **changes: Any) -> str:
+    await seeds.mail_message(worker, OWN, box, name)
+    for column, value in changes.items():
+        await worker.execute(
+            f"UPDATE mail_messages SET {column} = $1 WHERE mailbox_id = $2 AND provider_id = $3",
+            value,
+            box,
+            name,
+        )
+    return name
+
+
+async def _waiting(
+    engine: AsyncEngine, box: str, *, limit: int = 10, **when: datetime
+) -> list[str]:
+    now = datetime.now(UTC)
+    times = {
+        "received_after": now - timedelta(hours=48),
+        "stale_before": now - timedelta(minutes=30),
+        "retry_before": now - timedelta(minutes=15),
+    }
+    async with engine.connect() as conn:
+        return await waiting(conn, OWN, box, max_attempts=3, limit=limit, **(times | when))
+
+
+async def _claim(
+    engine: AsyncEngine, box: str, name: str, task: uuid.UUID | None = None
+) -> uuid.UUID:
+    task = task or uuid.uuid4()
+    async with engine.begin() as conn:
+        assert await claim(conn, OWN, box, name, task)
+    return task
+
+
+async def _decide(engine: AsyncEngine, box: str, name: str, task: uuid.UUID, **how: Any) -> bool:
+    async with engine.begin() as conn:
+        return await decide(conn, OWN, box, name, task, **how)
+
+
+async def _row(worker: asyncpg.Connection, box: str, name: str) -> Any:
+    return await worker.fetchrow(
+        "SELECT state, attempts, task_id, category, priority, needs_reply, summary, confidence,"
+        " reason, asked_at, decided_at FROM mail_triage WHERE mailbox_id = $1 AND provider_id = $2",
+        box,
+        name,
+    )
+
+
+async def test_a_new_message_of_the_inbox_waits_and_a_claimed_one_does_not(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    now = datetime.now(UTC)
+    await _message(worker, box, "b", received_at=now - timedelta(hours=1))
+    await _message(worker, box, "a", received_at=now - timedelta(hours=2))
+    await _message(worker, box, "old", received_at=now - timedelta(hours=49))
+    await _message(worker, box, "sent", in_inbox=False, in_sent=True)
+    await _message(worker, box, "both", in_sent=True)
+    await _message(worker, box, "filed", in_inbox=False)
+    await _message(worker, box, "gone", gone_at=now)
+    await seeds.mail_message(worker, OWN, f"{box}_x", "elsewhere")
+    # Oldest first: mail is sorted in the order it came.
+    assert await _waiting(engine, box) == ["a", "b"]
+    assert await _waiting(engine, box, limit=1) == ["a"]
+    task = await _claim(engine, box, "a")
+    assert await _waiting(engine, box) == ["b"]
+    row = await _row(worker, box, "a")
+    assert (row["state"], row["attempts"], row["task_id"]) == ("asked", 1, task)
+    assert (row["decided_at"], row["category"]) == (None, None)
+
+
+async def test_a_verdict_is_stored_for_the_attempt_it_was_asked_under(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _message(worker, box, "m1")
+    task = await _claim(engine, box, "m1")
+    # An answer for an attempt nobody is waiting for changes nothing.
+    assert not await _decide(
+        engine, box, "m1", uuid.uuid4(), state=TriageState.SORTED, verdict=VERDICT
+    )
+    assert (await _row(worker, box, "m1"))["state"] == "asked"
+    assert await _decide(engine, box, "m1", task, state=TriageState.SORTED, verdict=VERDICT)
+    row = await _row(worker, box, "m1")
+    assert (row["state"], row["category"], row["priority"], row["needs_reply"]) == (
+        "sorted",
+        "finance",
+        2,
+        False,
+    )
+    assert (row["summary"], row["confidence"], row["reason"]) == (VERDICT.summary, 0.9, None)
+    assert row["decided_at"] >= row["asked_at"]
+    # It is final: not stored twice, not claimed again, not waiting.
+    other = VERDICT.model_copy(update={"priority": 5})
+    assert not await _decide(engine, box, "m1", task, state=TriageState.SORTED, verdict=other)
+    async with engine.begin() as conn:
+        assert not await claim(conn, OWN, box, "m1", uuid.uuid4())
+    assert (await _row(worker, box, "m1"))["priority"] == 2
+    assert await _waiting(engine, box) == []
+
+
+async def test_a_verdict_left_for_the_owner_is_kept_with_its_reason(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _message(worker, box, "m1")
+    task = await _claim(engine, box, "m1")
+    assert await _decide(
+        engine, box, "m1", task, state=TriageState.REVIEW, verdict=VERDICT, reason="low_confidence"
+    )
+    row = await _row(worker, box, "m1")
+    assert (row["state"], row["category"], row["reason"]) == ("review", "finance", "low_confidence")
+    assert await _waiting(engine, box) == []
+
+
+async def test_a_failed_try_is_asked_again_later_and_three_times_at_most(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _message(worker, box, "m1")
+    soon = datetime.now(UTC) + timedelta(hours=1)
+    for attempt in (1, 2, 3):
+        task = await _claim(engine, box, "m1")
+        assert await _decide(
+            engine, box, "m1", task, state=TriageState.FAILED, reason="invalid_output"
+        )
+        row = await _row(worker, box, "m1")
+        assert (row["state"], row["attempts"], row["reason"]) == (
+            "failed",
+            attempt,
+            "invalid_output",
+        )
+        # Not at once: only a try that failed a while ago is repeated.
+        assert await _waiting(engine, box) == []
+        assert await _waiting(engine, box, retry_before=soon) == (["m1"] if attempt < 3 else [])
+
+
+async def test_a_try_that_had_nothing_to_do_with_the_message_is_not_counted(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _message(worker, box, "m1")
+    soon = datetime.now(UTC) + timedelta(hours=1)
+    for _ in range(5):
+        task = await _claim(engine, box, "m1")
+        assert await _decide(
+            engine, box, "m1", task, state=TriageState.FAILED, reason="agent_paused", counted=False
+        )
+        assert (await _row(worker, box, "m1"))["attempts"] == 0
+        assert await _waiting(engine, box, retry_before=soon) == ["m1"]
+
+
+async def test_a_claim_nobody_answered_is_taken_over_once_it_is_old(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _message(worker, box, "m1")
+    first = await _claim(engine, box, "m1")
+    assert await _waiting(engine, box) == []
+    later = datetime.now(UTC) + timedelta(hours=1)
+    assert await _waiting(engine, box, stale_before=later) == ["m1"]
+    second = await _claim(engine, box, "m1")
+    row = await _row(worker, box, "m1")
+    assert (row["state"], row["attempts"], row["task_id"]) == ("asked", 2, second)
+    # The first attempt's answer comes too late to be taken.
+    assert not await _decide(engine, box, "m1", first, state=TriageState.SORTED, verdict=VERDICT)
+    # The same task claims nothing twice.
+    async with engine.begin() as conn:
+        assert not await claim(conn, OWN, box, "m1", second)
+
+
+async def test_how_many_were_asked_about_is_counted_per_mailbox(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    for name in ("m1", "m2"):
+        await _message(worker, box, name)
+        await _claim(engine, box, name)
+    await _claim(engine, f"{box}_x", "m1")
+    async with engine.connect() as conn:
+        assert await asked_since(conn, OWN, box, LONG_AGO) == 2
+        assert await asked_since(conn, OWN, box, datetime.now(UTC) + timedelta(hours=1)) == 0
+
+
+async def test_the_record_is_listed_with_its_message_newest_first(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _message(worker, box, "m1", subject="Your receipt", sender="Rail <r@example.com>")
+    task = await _claim(engine, box, "m1")
+    await _decide(engine, box, "m1", task, state=TriageState.SORTED, verdict=VERDICT)
+    await _claim(engine, box, "lost")
+    await worker.execute(
+        "UPDATE mail_triage SET asked_at = now() + interval '1 minute'"
+        " WHERE mailbox_id = $1 AND provider_id = 'lost'",
+        box,
+    )
+    async with engine.connect() as conn:
+        found = [r for r in await records(conn, OWN, limit=100) if r.mailbox_id == box]
+        assert len(await records(conn, OWN, limit=1)) == 1
+        ahead = datetime.now(UTC) + timedelta(seconds=30)
+        since = [r for r in await records(conn, OWN, limit=100, since=ahead) if r.mailbox_id == box]
+    assert [r.provider_id for r in found] == ["lost", "m1"]
+    assert [r.provider_id for r in since] == ["lost"]
+    lost, sorted_ = found
+    # A message the copy does not hold is listed without who and what.
+    assert (lost.state, lost.verdict, lost.sender, lost.subject) == (
+        TriageState.ASKED,
+        None,
+        None,
+        None,
+    )
+    assert (sorted_.state, sorted_.verdict, sorted_.attempts) == (TriageState.SORTED, VERDICT, 1)
+    assert (sorted_.sender, sorted_.subject) == ("Rail <r@example.com>", "Your receipt")
+    assert None not in (sorted_.received_at, sorted_.decided_at)
+
+
+async def test_a_worker_sees_and_writes_only_its_own_spaces_record(
+    database: Database, worker: asyncpg.Connection, box: str
+) -> None:
+    other = await database.connect(OTHER.db_role)
+    try:
+        await other.execute(
+            "INSERT INTO mail_triage (space, mailbox_id, provider_id, task_id)"
+            " VALUES ('synaption', $1, 'm1', $2)",
+            box,
+            uuid.uuid4(),
+        )
+        assert (
+            await worker.fetchval("SELECT count(*) FROM mail_triage WHERE mailbox_id = $1", box)
+            == 0
+        )
+        insert = (
+            "INSERT INTO mail_triage (space, mailbox_id, provider_id, task_id)"
+            " VALUES ($1, $2, 'm2', $3)"
+        )
+        assert await _refused(worker, insert, "synaption", box, uuid.uuid4()) == DENIED
+        changed = await worker.execute(
+            "UPDATE mail_triage SET reason = 'x' WHERE mailbox_id = $1", box
+        )
+        assert changed == "UPDATE 0"
+    finally:
+        await other.close()
+
+
+async def test_a_worker_begins_a_row_as_asked_and_deletes_none(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _claim(engine, box, "m1")
+    own = "WHERE mailbox_id = $1"
+    assert await _refused(worker, f"DELETE FROM mail_triage {own}", box) == DENIED
+    assert await _refused(worker, f"UPDATE mail_triage SET provider_id = 'm9' {own}", box) == DENIED
+    assert (
+        await _refused(worker, f"UPDATE mail_triage SET mailbox_id = 'other' {own}", box) == DENIED
+    )
+    for column, value in (("state", "'sorted'"), ("attempts", "5"), ("asked_at", "now()")):
+        insert = (
+            f"INSERT INTO mail_triage (space, mailbox_id, provider_id, task_id, {column})"
+            f" VALUES ('personal', $1, 'm2', $2, {value})"
+        )
+        assert await _refused(worker, insert, box, uuid.uuid4()) == DENIED, column
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # A verdict is whole or absent.
+        "state = 'sorted', decided_at = now(), category = 'finance'",
+        "state = 'sorted', decided_at = now()",
+        # Only an answer has one.
+        "state = 'failed', decided_at = now(), reason = 'x', category = 'finance', priority = 2,"
+        " needs_reply = false, summary = '', confidence = 0.5",
+        # A decided row says when, and a waiting one does not.
+        "state = 'failed', reason = 'x'",
+        "decided_at = now()",
+        # A message left for the owner, or failed, says why. A sorted one has no why.
+        "state = 'failed', decided_at = now()",
+        "state = 'review', decided_at = now(), category = 'finance', priority = 2,"
+        " needs_reply = false, summary = '', confidence = 0.5",
+        "state = 'sorted', decided_at = now(), reason = 'x', category = 'finance', priority = 2,"
+        " needs_reply = false, summary = '', confidence = 0.5",
+        # The shapes.
+        "state = 'done', decided_at = now()",
+        "state = 'sorted', decided_at = now(), category = 'Finance!', priority = 2,"
+        " needs_reply = false, summary = '', confidence = 0.5",
+        "state = 'sorted', decided_at = now(), category = 'finance', priority = 6,"
+        " needs_reply = false, summary = '', confidence = 0.5",
+        "state = 'sorted', decided_at = now(), category = 'finance', priority = 2,"
+        " needs_reply = false, summary = '', confidence = 1.5",
+        "state = 'sorted', decided_at = now(), category = 'finance', priority = 2,"
+        " needs_reply = false, summary = repeat('x', 401), confidence = 0.5",
+        "state = 'failed', decided_at = now(), reason = 'Not a label'",
+        "attempts = -1",
+        "attempts = 101",
+    ],
+)
+async def test_the_database_keeps_a_row_in_shape(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str, change: str
+) -> None:
+    await _claim(engine, box, "m1")
+    sql = f"UPDATE mail_triage SET {change} WHERE mailbox_id = $1"
+    assert await _refused(worker, sql, box) == CHECK
+
+
+async def test_the_shapes_of_the_keys_are_kept(worker: asyncpg.Connection) -> None:
+    insert = (
+        "INSERT INTO mail_triage (space, mailbox_id, provider_id, task_id)"
+        " VALUES ('personal', $1, $2, $3)"
+    )
+    assert await _refused(worker, insert, "Not A Box", "m1", uuid.uuid4()) == CHECK
+    assert await _refused(worker, insert, "box", "", uuid.uuid4()) == CHECK
+    assert await _refused(worker, insert, "box", "x" * 201, uuid.uuid4()) == CHECK
+    assert TRIAGE_TABLE == "mail_triage"

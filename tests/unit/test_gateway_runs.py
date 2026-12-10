@@ -43,6 +43,7 @@ from apps.worker.mail_send_messages import (
 from apps.worker.mail_send_workflows import READ_TIMEOUT, SEND_TIMEOUT
 from apps.worker.mail_sending import PROVIDER_BUDGET_S
 from apps.worker.mail_sync import CHECK_BUDGET_S
+from apps.worker.mail_triage_messages import TRIAGE_LIST_WORKFLOW, ListTriage, TriageListed
 from apps.worker.mail_workflows import CHECK_TIMEOUT
 from apps.worker.mailbox_messages import (
     BEGIN_WORKFLOW,
@@ -283,6 +284,25 @@ async def test_the_mailboxes_of_the_other_space_are_never_asked_about() -> None:
     client.start_error = RPCError("away", RPCStatusCode.UNAVAILABLE, b"")
     with pytest.raises(RPCError):
         await runs(client).mailbox_status(MailboxStatusRequest(space=Space.PERSONAL))
+
+
+async def test_the_spaces_worker_is_asked_what_the_agent_said_about_its_mail() -> None:
+    client = FakeClient()
+    client.answer = TriageListed()
+    listing = ListTriage(space=Space.PERSONAL, limit=7)
+    assert await runs(client).list_triage(listing) == client.answer
+    (asked,) = client.started
+    assert (asked["workflow"], asked["arg"], asked["result_type"]) == (
+        TRIAGE_LIST_WORKFLOW,
+        listing,
+        TriageListed,
+    )
+    assert asked["task_queue"] == Space.PERSONAL.task_queue
+    assert asked["id"].startswith("mail-triage-listed-")
+    assert asked["execution_timeout"] == MAIL_DRAFTS_TIMEOUT
+    with pytest.raises(ValueError, match="in that space"):
+        await runs(client, Space.SYNAPTION).list_triage(listing)
+    assert len(client.started) == 1
 
 
 DRAFT, SEAL = "3fa9c2d1e0b4" + "a" * 52, "5ea1" + "0" * 60
