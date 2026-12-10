@@ -710,32 +710,44 @@ been written by the tools before. The check then still looked for the draft by t
   now gives a draft a `Message-ID` of its own, so the old way fails there as it did here.
 - **Shadow mode is kept for each mailbox apart.** `af mailboxes` showed the Gmail mailbox
   as `LIVE` and the iCloud one in shadow mode.
-- **Not said by the owner yet**: whether the mailbox shows the draft, once, and inside
-  the conversation of the message it answers.
-- **Not seen yet**: the new way of looking, on the real mailbox. The same check says it.
+
+The same evening, after the way of looking was changed and merged, the owner ran the check
+again with `shadow: false`, on the draft that was already there:
+
+```
+mail.create_draft: applied
+asked again: the same draft
+found again in the mailbox: yes
+```
+
+- **The draft was found the new way**, by its thread, the message it answers and its
+  text. No second draft was made: the tool answered from the record, and the check only
+  looked. So Gmail keeps those three as they were handed over, and gives the text of a
+  draft inside the answer in `full` format.
+- **The mailbox shows the draft once, inside the conversation.** A picture of the mailbox
+  from the owner: the drafts folder counts one draft, and the inbox lists the
+  conversation of the check's message with two messages, one of them a draft.
+- **The mailbox was back in shadow mode afterwards**, by the owner's own two commands
+  around the check.
+- **Not seen**: who the draft says it is from. The picture does not show it.
 
 ## Not verified
 
 - **One real message of each mailbox has been changed, on purpose.** That is all. No run
   has called these tools on real mail, every mailbox is in shadow mode, and no agent
   exists yet.
-- **One real draft has been written, by the check.** No run has drafted on real mail.
-- **That a draft is found again in a real mailbox.** `users.drafts.list` without a search
-  and `users.drafts.get` are written from Google's reference, read on 2026-12-09, and
-  tested against the fake. It rests on Gmail keeping a draft's thread, its `In-Reply-To`
-  and its text as they were handed over, and on `full` giving the text of a draft inside
-  the answer. [The check with `--draft`](#trying-the-tool-that-writes-a-draft) says
-  whether it does. Until it has said yes, a call that was cut off could leave the same
-  draft twice.
+- **One real draft has been written, by the check, and found again.** No run has drafted
+  on real mail. That one draft has a short text in plain ASCII, in a mailbox with one
+  draft. Not seen on a real mailbox: a text with other characters or with long lines
+  found again, a draft found beyond the first page of a listing, and a call that was
+  really cut off.
 - **What Gmail does with the `Message-ID` a draft is handed.** Not found by it is all that
   was seen.
 - **What Gmail answers when the thread a draft is to join is gone.** The code takes a
   `404` for it, as for a message that is gone. Any other refusal is answered as a provider
   that did not answer, and no draft is made.
-- **Whether Gmail shows the draft inside the conversation** of the message it answers,
-  and with the mailbox's own address as its sender. Google's guide says a draft joins a
-  thread when it names the thread, carries `In-Reply-To` and `References`, and its
-  subject matches.
+- **Whether Gmail shows a draft with the mailbox's own address as its sender.** That it
+  joins the conversation of the message it answers was seen once.
 - **An archive on iCloud that is cut off between its steps** has been seen only against
   this project's own IMAP server. So has a copy that Apple does not confirm, and a server
   that can move a message.
