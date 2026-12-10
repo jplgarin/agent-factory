@@ -198,6 +198,9 @@ def _policy() -> "EmailPolicy[EmailMessage]":
 
 
 _POLICY = _policy()
+# Where a header that is too long for one line was folded: a line break that a space or
+# a tab follows.
+_FOLD = re.compile(rb"\r\n(?=[ \t])")
 
 
 def as_message(reply: ReplyDraft, *, date: datetime | None = None) -> bytes:
@@ -219,11 +222,18 @@ def as_message(reply: ReplyDraft, *, date: datetime | None = None) -> bytes:
     if reply.in_reply_to is not None:
         # How the standard library writes these two headers is its own business, and
         # this relies on it. A reply that would name another message, or none, is not
-        # handed to anybody.
+        # handed to anybody. So the headers are read back the way a mail server reads
+        # them: a header that does not fit on one line is folded, with its value on the
+        # next line after a space, and the reader takes the line break out again
+        # (RFC 5322, 2.2.3). Read so, each of the two has to be there once, and be the
+        # ID and nothing else. Only the headers count: a line of the text that reads
+        # like one of them names nothing.
         named = reply.in_reply_to.encode("ascii")
-        lines = written.split(b"\r\n")
-        if b"In-Reply-To: " + named not in lines or b"References: " + named not in lines:
-            raise ValueError("a Message-ID that was not written as it is")
+        head = written.partition(b"\r\n\r\n")[0]
+        lines = _FOLD.sub(b"", head).split(b"\r\n")
+        for name in (b"In-Reply-To:", b"References:"):
+            if [line for line in lines if line.startswith(name)] != [name + b" " + named]:
+                raise ValueError("a Message-ID that was not written as it is")
     return written
 
 
