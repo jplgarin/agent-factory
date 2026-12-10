@@ -26,6 +26,14 @@ offers neither MOVE (RFC 6851) nor UID EXPUNGE is not asked to move anything.
 
 A draft is found again by the Message-ID it was given: an IMAP server keeps a message as
 it was handed over, so a search of the drafts' folder for that header finds it.
+
+A draft the owner had sent (docs/MAIL_SENDING.md) leaves the mailbox over SMTP, which is
+`integrations/mail/smtp.py` and not here. What is here is what a mail program does around
+a send. Before it, the draft is read and compared with the reply, without marking it.
+After it, a copy of what was sent is put into the folder of sent mail, unless the server
+put one there itself, and only then is the draft taken out of the drafts, by its own
+number as above. So the message is moved from the drafts to sent mail, and never only
+removed.
 """
 
 import asyncio
@@ -37,11 +45,12 @@ from typing import Any
 from imapclient.exceptions import IMAPClientAbortError, IMAPClientError
 
 from core.mail.provider import (
+    MailDraftGoneError,
     MailNoDraftsFolderError,
     MailNotPossibleError,
     MailUnavailableError,
 )
-from core.mail.reply import ReplyDraft, as_message
+from core.mail.reply import ReplyDraft, as_message, says_the_same
 from integrations.mail.imap import (
     INBOX,
     INBOX_KEY,
@@ -51,12 +60,16 @@ from integrations.mail.imap import (
     id_parts,
     talking,
 )
+from integrations.mail.smtp import SmtpAccount, SmtpConnect, submit
 
 DELETED = "\\Deleted"
 DRAFT = "\\Draft"
 # What the ID of a draft begins with, where the ID of a message begins with its folder.
 DRAFTS_KEY = "drafts"
 # RFC 4315, APPENDUID: the UIDVALIDITY of the folder appended to, and the new message.
+_DRAFT_ID = re.compile(rf"{DRAFTS_KEY}\.(?P<validity>\d{{1,10}})\.(?P<uid>\d{{1,10}})")
+# How much of a draft is read to compare it. A reply this system wrote is far smaller.
+DRAFT_BYTES = 262_144
 _APPENDED = re.compile(rb"\[APPENDUID (?P<validity>\d{1,10}) (?P<uid>\d{1,10})\]")
 MOVE, UIDPLUS = b"MOVE", b"UIDPLUS"
 # Every folder this makes or files into is under this one.
@@ -195,8 +208,9 @@ class ChangingSession(ImapSession):
             raise MailNoDraftsFolderError("no folder known to be the one for drafts")
         return self._drafts
 
-    def _find(self, reply: ReplyDraft) -> str | None:
-        folder = self._drafts_folder()
+    def _carrying(self, folder: str, message_id: str) -> tuple[int, list[int]]:
+        """The messages of a folder that carry this Message-ID, oldest first, and the
+        folder's UIDVALIDITY. The folder is opened read-only."""
         with talking("no answer"):
             answer = self._client.select_folder(folder, readonly=True)
             # What is remembered about the open folder is about the inbox or sent mail.
@@ -204,10 +218,71 @@ class ChangingSession(ImapSession):
             validity = answer.get(b"UIDVALIDITY")
             if not isinstance(validity, int) or validity < 0:
                 raise MailUnavailableError("no UIDVALIDITY")
-            found = self._client.search(["HEADER", "Message-ID", reply.message_id])
-        uids = sorted(uid for uid in found if isinstance(uid, int))
+            found = self._client.search(["HEADER", "Message-ID", message_id])
+        return validity, sorted(uid for uid in found if isinstance(uid, int))
+
+    def _find(self, reply: ReplyDraft) -> str | None:
+        validity, uids = self._carrying(self._drafts_folder(), reply.message_id)
         # The same draft twice, after two calls at the same moment: the older one.
         return f"{DRAFTS_KEY}.{validity}.{uids[0]}" if uids else None
+
+    def held_draft(self, reply: ReplyDraft) -> str | None:
+        """The ID of the draft that is this reply still exactly as it was written, or
+        None if the drafts' folder holds none such. A mail program that saves a changed
+        draft may keep its Message-ID, so each message that carries it is read and
+        compared. Read with BODY.PEEK, which does not mark it as read."""
+        with self._busy:
+            validity, uids = self._carrying(self._drafts_folder(), reply.message_id)
+            for uid in uids:
+                with talking("no answer"):
+                    answer = self._client.fetch([uid], [f"BODY.PEEK[]<0.{DRAFT_BYTES}>"])
+                item = answer.get(uid)
+                written = (
+                    next((v for n, v in item.items() if n.upper().startswith(b"BODY[]")), None)
+                    if isinstance(item, dict)
+                    else None
+                )
+                if isinstance(written, bytes) and says_the_same(written, reply):
+                    return f"{DRAFTS_KEY}.{validity}.{uid}"
+            return None
+
+    def file_sent(
+        self, reply: ReplyDraft, written: bytes, sent_at: datetime, draft_id: str
+    ) -> bool:
+        """After the message went out: keep it in the folder of sent mail and take the
+        draft out of the drafts. True if both are so.
+
+        The draft is taken out only once the message is in sent mail, and by its own
+        number: a server without UID EXPUNGE keeps the draft."""
+        with self._busy:
+            self._opened()
+            if self._sent is None:
+                return False
+            _, there = self._carrying(self._sent, reply.message_id)
+            if not there:
+                # A server may keep what it sends by itself. This one did not.
+                with talking("no answer"):
+                    self._client.append(self._sent, written, flags=(SEEN,), msg_time=sent_at)
+            named = _DRAFT_ID.fullmatch(draft_id)
+            with talking("no answer"):
+                offered = self._client.capabilities()
+            if named is None or UIDPLUS not in offered:
+                return False
+            with talking("no answer"):
+                answer = self._client.select_folder(self._drafts_folder(), readonly=False)
+            self._open_folder = None
+            if answer.get(b"UIDVALIDITY") != int(named["validity"]):
+                # The folder was numbered anew since the draft was looked at.
+                return False
+            uid = int(named["uid"])
+            if self._flags(uid) is None:
+                # Gone already: somebody else took it out.
+                return True
+            with talking("no answer"):
+                self._client.add_flags([uid], [DELETED], silent=True)
+                # This message and no other, as when a message is filed.
+                self._client.uid_expunge([uid])
+            return True
 
     def find_draft(self, reply: ReplyDraft) -> str | None:
         """The ID of the draft that carries this reply's Message-ID, or None if the
@@ -305,3 +380,53 @@ class ImapWriter:
         # Never None: a reply needs no thread here, so a message that left the mailbox
         # since the last sync is still answered.
         return await asyncio.to_thread(self._session.append_draft, reply, self._clock())
+
+
+class ImapSender:
+    """Implements `MailSender` for a mailbox on an IMAP server. The draft is looked at
+    over IMAP, the reply is handed to the server's sending side over SMTP, and the mailbox
+    is tidied over IMAP again. Close it when the send is over."""
+
+    def __init__(
+        self,
+        session: ChangingSession,
+        account: SmtpAccount,
+        connect: SmtpConnect,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._session = session
+        self._account = account
+        self._connect = connect
+        self._clock = clock
+        # Where the draft was when it was looked at, and what went out when.
+        self._held: str | None = None
+        self._went: tuple[bytes, datetime] | None = None
+
+    async def close(self) -> None:
+        await asyncio.shield(asyncio.to_thread(self._session.close))
+
+    async def holds_draft(self, reply: ReplyDraft, draft_id: str) -> bool:
+        # Wherever it is now: a folder that was numbered anew gives it a new ID.
+        self._held = await asyncio.to_thread(self._session.held_draft, reply)
+        return self._held is not None
+
+    async def send_draft(self, reply: ReplyDraft, draft_id: str) -> str | None:
+        """Hand the reply to the server for sending. What goes out is the reply as the
+        owner was shown it, written anew with the moment it is sent. It is not read from
+        the mailbox, which was only asked whether it still holds the same."""
+        if self._held is None:
+            raise MailDraftGoneError("no draft that was looked at")
+        sent_at = self._clock()
+        written = as_message(reply, date=sent_at)
+        await asyncio.to_thread(
+            submit, self._account, self._connect, sender=reply.sender, to=reply.to, message=written
+        )
+        self._went = (written, sent_at)
+        # An SMTP server gives a message no name its sender could use.
+        return None
+
+    async def file_sent(self, reply: ReplyDraft, draft_id: str) -> bool:
+        if self._held is None or self._went is None:
+            return False
+        written, sent_at = self._went
+        return await asyncio.to_thread(self._session.file_sent, reply, written, sent_at, self._held)

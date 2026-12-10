@@ -2,7 +2,8 @@
 
 How a reply an agent drafted leaves a mailbox (SPEC 5.1, M5a-4d-3 in the plan). An agent
 cannot send. The owner sends, one draft at a time, with a command that first shows him who
-the draft goes to and all of what it says.
+the draft goes to and all of what it says. It works for a Gmail mailbox and for an iCloud
+one.
 
 What a draft is and how an agent writes one is in
 [MAIL_TOOLS.md](MAIL_TOOLS.md#mailcreate_draft).
@@ -12,6 +13,8 @@ What a draft is and how an agent writes one is in
 | The seal of a reply, and whether a mailbox still holds it as written | `core/mail/reply.py` |
 | What a provider must be able to do to send | `core/mail/provider.py` (`MailSender`) |
 | Asking Gmail | `integrations/mail/gmail.py` |
+| Handing a message to a mail server (SMTP) | `integrations/mail/smtp.py` |
+| Around a send in an iCloud mailbox: the look before, the filing after | `integrations/mail/imap_changes.py` |
 | The record of sends | `db/mail.py`, migration `0011` |
 | Showing the drafts and sending one, inside a space's worker | `apps/worker/mail_sending.py` |
 | The workflows the gateway asks through | `apps/worker/mail_send_workflows.py` |
@@ -164,11 +167,45 @@ part must not make. So it would rather not send than send twice.
 - Between the look and the send there is a moment in which a draft could still be
   changed. Gmail has no request that sends a draft only if it is unchanged.
 
-## An iCloud mailbox
+## What an iCloud mailbox is asked
 
-Nothing sends from an iCloud mailbox yet. A draft of one is listed and shown, and
-`af mail send` answers that nothing sends from this kind of mailbox. Sending there needs
-SMTP, which is the next part (M5a-4d-4).
+An IMAP server does not send. A draft of an iCloud mailbox leaves over SMTP, through the
+server Apple names for it, `smtp.mail.me.com` on port 587, with the app-specific
+password the worker already holds for reading
+([ADR 0006](adr/0006-imap-library.md)). Around that, this does what a mail program does.
+
+| Step | Sent to the server |
+| --- | --- |
+| Is the draft still as it was written | IMAP: the drafts' folder opened read-only, a search for the draft's `Message-ID`, and each message found read whole with `BODY.PEEK` and compared |
+| Send it | SMTP: `STARTTLS`, `AUTH`, `MAIL FROM`, one `RCPT TO`, `DATA` |
+| Keep it as sent mail | IMAP: a search of the folder of sent mail for the `Message-ID`, and an `APPEND` of what went out if it is not there |
+| Take the draft out | IMAP: the drafts' folder opened for writing, `\Deleted` set on the one draft, `UID EXPUNGE` of that one |
+
+- **What goes out is the reply as it was shown**, written anew with the moment it is
+  sent. It is not read from the mailbox. The mailbox is only asked whether it still
+  holds the same.
+- **One recipient, named in the conversation with the server**: the one address the
+  reply goes to. The headers of a message decide nothing about where an SMTP server
+  delivers it.
+- **Nothing is said on the connection before it is encrypted**, and the server's
+  certificate is checked against its name. A server that offers no encryption is not
+  given the password.
+- **The name to log in with for sending is the mailbox's whole address**, which is what
+  Apple asks for. A `login:` that is a whole address is used for both
+  ([MAILBOXES.md](MAILBOXES.md)).
+- **A refusal is certain up to the last moment.** The server says no to the login, the
+  sender, the recipient or the message, each with its number, and nothing went out.
+  Only when the whole message was handed over and no answer came is the send `unknown`.
+- **The draft is moved, and never only removed.** It is taken out of the drafts only
+  once the message is in the folder of sent mail, and by its own number. A server
+  without `UID EXPUNGE` keeps the draft: the other way to remove a message would take
+  every message with it that another mail program marked for deletion.
+- **Tidying cannot undo a send.** If the copy cannot be written or the draft not taken
+  out, the send is still recorded as `sent`, and the command says that the draft may
+  still be among the drafts and must not be sent again.
+- **A draft changed in a mail program is not sent.** A mail program may save a changed
+  draft under the same `Message-ID`, so finding the name is not enough: what is found is
+  read and compared.
 
 ## Every way a send can end
 
@@ -177,6 +214,7 @@ SMTP, which is the next part (M5a-4d-4).
 | Outcome | What the command says | What was done |
 | --- | --- | --- |
 | `sent` | `sent` | The provider took the message |
+| `sent`, not filed | The message went out, but the mailbox could not be tidied. Do not send the draft again. | The provider took the message. The draft may still be among the drafts. The command succeeds. |
 | `shadow_mode` | The mailbox is in shadow mode | Nothing. The mailbox was not asked. |
 | `sending_off` | Sending is switched off for the mailbox | Nothing. The mailbox was not asked. |
 | `not_as_shown` | What would be sent is no longer what you were shown | Nothing. The mailbox was not asked. |
@@ -184,7 +222,7 @@ SMTP, which is the next part (M5a-4d-4).
 | `earlier_unknown` | An earlier send was cut off. Look in sent mail. | Nothing |
 | `not_kept` | The draft can no longer be shown in full | Nothing |
 | `unknown_mailbox` | The draft's mailbox is no longer in the configuration | Nothing |
-| `not_supported` | Nothing sends from this kind of mailbox yet | Nothing |
+| `not_supported` | The mailbox's server has no safe way to do this | Nothing |
 | `no_access` | The mailbox cannot be reached with the access this system holds | Nothing was sent |
 | `no_answer` | The provider did not answer | It was asked about the draft only. Nothing was sent. |
 | `draft_changed` | The mailbox no longer holds the draft as it was written | Nothing was sent |
@@ -225,6 +263,9 @@ answer to a message the owner sent himself:
 The reply of that check goes to the owner's own address, because the message it answers
 came from there.
 
+For an iCloud mailbox the steps are the same. In step 5, look also whether the draft is
+gone from the drafts in Apple's Mail.
+
 ## Not verified
 
 **Nothing has been sent from a real mailbox.** What is asked of Gmail is written from
@@ -243,12 +284,27 @@ Google:
 - **A send that is really cut off.** It is tested with a provider that sends and never
   answers.
 
+**Nothing has been sent through Apple's server either.** What is said to it is written
+from RFC 5321, RFC 3207 and RFC 4954 and from Apple's page of server settings, and tested
+against this project's own SMTP and IMAP servers. Not seen at Apple:
+
+- **Whether it takes the login**: the whole address and the app-specific password.
+- **Whether it lets the mailbox's address be the sender.** For an address that is an
+  alias of the account, Apple may want the account's own.
+- **Whether it keeps a copy of what it sends.** If it does, no second one is written.
+- **Whether Apple's mail apps show the filed message in sent mail**, and the draft as
+  gone.
+- **Whether a draft that Apple's Mail saved again keeps its `Message-ID`.** If it does
+  not, a changed draft is simply not found, and nothing is sent either way.
+
 ## Tests
 
 | What | Where |
 | --- | --- |
 | The seal, and telling a draft that was changed from one that was not | `tests/unit/test_mail_reply.py` |
 | What Gmail is asked, and telling a refusal from no answer | `tests/unit/test_gmail_sending.py` |
+| Handing a message over by SMTP: taken, certainly not, or not known | `tests/unit/test_smtp_sending.py` |
+| Around a send in an IMAP mailbox: the look, the copy in sent mail, the draft taken out and no other message | `tests/unit/test_imap_sending.py` |
 | The switch in the configuration | `tests/unit/test_mailboxes.py` |
 | The two commands: what is shown, what is asked, what each ending says | `tests/unit/test_cli_mail_send.py` |
 | The table of sends: one beginner, the steps a row may take, what a worker may not do | `tests/db/test_mail_sends.py` |

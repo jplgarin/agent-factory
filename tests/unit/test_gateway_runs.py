@@ -338,9 +338,9 @@ async def test_the_spaces_worker_is_asked_to_send_a_draft_and_given_time_to_do_i
     assert asked["task_queue"] == Space.PERSONAL.task_queue
     assert asked["id"].startswith("mail-draft-send-")
     assert asked["execution_timeout"] == MAIL_SEND_TIMEOUT
-    # Each waits a little longer than the one it asks: the worker for the mailbox, twice,
-    # the gateway for the worker, and the command for the gateway.
-    assert SEND_TIMEOUT.total_seconds() > 2 * PROVIDER_BUDGET_S
+    # Each waits a little longer than the one it asks: the worker for the mailbox, three
+    # times, the gateway for the worker, and the command for the gateway.
+    assert SEND_TIMEOUT.total_seconds() > 3 * PROVIDER_BUDGET_S
     assert SEND_TIMEOUT < MAIL_SEND_TIMEOUT
     assert MAIL_SEND_TIMEOUT.total_seconds() < SEND_TIMEOUT_S
     with pytest.raises(ValueError, match="in its own space"):

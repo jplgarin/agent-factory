@@ -52,6 +52,7 @@ from integrations.crypto.envelope import SecretError, new_key_entry
 from integrations.embeddings.models import DEFAULT_MODEL
 from integrations.llm.anthropic.provider import AnthropicProvider
 from integrations.mail.imap import ICLOUD, connect_tls
+from integrations.mail.smtp import ICLOUD_SMTP, connect_starttls
 from tests.unit.runtime_fakes import RUN_ID, T0, TASK_ID
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "config.example"
@@ -183,6 +184,11 @@ async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailbo
             assert reach._access is parts.access  # pyright: ignore[reportPrivateUsage]
             assert reach._imap is parts.imap  # pyright: ignore[reportPrivateUsage]
             assert [activity.__name__ for activity in sending.all()] == ["drafts", "show", "send"]
+            # An iCloud mailbox sends through Apple's own server, on a connection that is
+            # encrypted before anything is said on it.
+            assert parts.imap.smtp_server is ICLOUD_SMTP
+            assert parts.imap.smtp_connect is connect_starttls
+            assert (ICLOUD_SMTP.host, ICLOUD_SMTP.port) == ("smtp.mail.me.com", 587)
             # A worker that was given nothing still has its parts, and reaches no mailbox.
             bare = build_mail_parts(_settings(), engine, http)
             assert (bare.access, bare.imap) == (None, None)

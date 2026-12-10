@@ -47,7 +47,6 @@ from core.mail.provider import (
     MailCredentialRefusedError,
     MailDrafter,
     MailError,
-    MailNotPossibleError,
     MailProvider,
     MailRateLimitedError,
     MailReader,
@@ -86,7 +85,14 @@ from integrations.mail.imap import (
     Known,
     connect_tls,
 )
-from integrations.mail.imap_changes import ChangingSession, ImapWriter
+from integrations.mail.imap_changes import ChangingSession, ImapSender, ImapWriter
+from integrations.mail.smtp import (
+    ICLOUD_SMTP,
+    SmtpAccount,
+    SmtpConnect,
+    SmtpServer,
+    connect_starttls,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -267,11 +273,20 @@ class ImapAccess:
     environment, stays in this object, and goes nowhere but to the mail server over TLS."""
 
     def __init__(
-        self, password: str, *, server: ImapServer = ICLOUD, connect: Connect = connect_tls
+        self,
+        password: str,
+        *,
+        server: ImapServer = ICLOUD,
+        connect: Connect = connect_tls,
+        smtp_server: SmtpServer = ICLOUD_SMTP,
+        smtp_connect: SmtpConnect = connect_starttls,
     ) -> None:
         self._password = password
         self.server = server
         self.connect = connect
+        # Where the same password sends from, at its owner's word.
+        self.smtp_server = smtp_server
+        self.smtp_connect = smtp_connect
 
     def __repr__(self) -> str:
         return f"ImapAccess({self.server.host})"
@@ -295,6 +310,15 @@ class ImapAccess:
         """Something to change one message of the mailbox with. It connects when first
         used, and must be closed."""
         return ImapWriter(ChangingSession(self.account_for(mailbox), self.connect))
+
+    def send(self, mailbox: Mailbox) -> ImapSender:
+        """Something to send one draft of the mailbox with. It connects when first used,
+        and must be closed. No mail tool is handed this."""
+        return ImapSender(
+            ChangingSession(self.account_for(mailbox), self.connect),
+            SmtpAccount(self.smtp_server, mailbox.send_login_name, self._password),
+            self.smtp_connect,
+        )
 
 
 class MailReach:
@@ -447,9 +471,12 @@ class MailReach:
     ) -> AsyncIterator[MailSender]:
         """Something to send a draft of the mailbox with. No mail tool is handed this:
         it is for the owner's own request alone (apps/worker/mail_sending.py)."""
-        if mailbox.provider is MailProviderKind.ICLOUD:
-            raise MailNotPossibleError("nothing sends from this kind of mailbox yet")
-        yield self.gmail(mailbox)
+        if mailbox.provider is not MailProviderKind.ICLOUD:
+            yield self.gmail(mailbox)
+            return
+        sender = self._password(mailboxes).send(mailbox)
+        async with self._for_a_tool(mailbox, sender):
+            yield sender
 
 
 def _utc_now() -> datetime:

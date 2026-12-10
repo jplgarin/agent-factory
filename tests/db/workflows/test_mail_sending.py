@@ -1,6 +1,7 @@
 """The owner's send of a draft (SPEC 5.1, PLAN M5a-4d-3), inside a space's worker: the real
-database behind it, and Google and Gmail played by fakes. The fake Gmail keeps every
-message that leaves the mailbox, so each test can say what went out and to whom.
+database behind it, and Google, Gmail, an IMAP server and an SMTP server played by fakes.
+The fake Gmail and the SMTP server keep every message that leaves a mailbox, so each test
+can say what went out and to whom.
 
 No agent sends. An agent's tool writes the draft. What sends it is asked for by the owner
 alone, under the seal of what he was shown, and it sends that one draft once. Every address
@@ -8,7 +9,9 @@ and text is synthetic."""
 
 import asyncio
 import json
+from email import message_from_bytes
 from email.message import EmailMessage
+from email.policy import default
 from typing import Any
 
 import httpx
@@ -34,8 +37,10 @@ from core.domain.space import Space
 from core.mail.reply import draft_key
 from db.mail import claim_send, note_draft_made, record_draft
 from integrations.mail.gmail import GmailProvider
+from integrations.mail.imap_changes import ImapSender
 from integrations.mail.tools import MAIL_TOOLS, CreateDraftInput
 from tests.db.workflows.conftest import Bench, Harness, MailAuth
+from tests.fixtures import imap_fake, smtp_fake
 from tests.fixtures.gmail_fake import not_enabled
 
 REPLY = "Friday works for me. See you at one."
@@ -195,7 +200,7 @@ async def test_the_draft_the_owner_approved_is_sent_once_to_the_one_it_was_writt
     gmail.writes.clear()
     with capture_logs() as logs:
         sent = await send(mail_auth, draft_id)
-    assert sent == DraftSent(outcome=SendOutcome.SENT, mailbox_id=sends)
+    assert sent == DraftSent(outcome=SendOutcome.SENT, mailbox_id=sends, filed=True)
     # One message left the mailbox: the reply, to the sender of the message it answers.
     assert went_out(mail_auth) == [("sam@example.com", REPLY)]
     (went,) = gmail.sent
@@ -715,28 +720,225 @@ async def test_a_mailbox_this_system_holds_no_access_to_sends_nothing(
     assert await on_record(bench, sends) == []
 
 
-async def test_nothing_sends_from_an_icloud_mailbox_yet(
-    bench: Bench, mail_auth: MailAuth, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A draft of an iCloud mailbox is listed and shown. Sending it is not built yet, and
-    saying so begins no send."""
+# An iCloud mailbox: the reply goes out over SMTP, and the mailbox is tidied after it
+
+RECEIVED = (
+    b"From: Sam Sender <sam@example.com>\r\nTo: alex.example@example.org\r\n"
+    b"Subject: Lunch on Friday?\r\nMessage-ID: <m1@mail.example>\r\n\r\nSee you.\r\n"
+)
+
+
+@pytest.fixture
+def apple(mail_auth: MailAuth) -> str:
+    """The space's one iCloud mailbox, with shadow mode off and sending on. Its sending
+    server knows it by its whole address, as Apple's does."""
     kept = [m for m in mail_auth.mailboxes if m.provider is not MailProviderKind.ICLOUD]
     mail_auth.mailboxes[:] = kept
     box = mail_auth.add_mailbox(MailProviderKind.ICLOUD, shadow=False)
     mail_auth.set_sending(box, True)
-    uid = mail_auth.imap.deliver(
-        raw=b"From: Sam Sender <sam@example.com>\r\nTo: alex.example@example.com\r\n"
-        b"Subject: Lunch on Friday?\r\nMessage-ID: <m1@mail.example>\r\n\r\nSee you.\r\n"
-    )
-    await sync(mail_auth, box)
-    wanted = CreateDraftInput(mailbox_id=box, message_id=f"inbox.7.{uid}", body=REPLY)
-    answer = await mail_auth.tools.create_draft(wanted)
+    mail_auth.smtp.login = f"{box}@example.com"
+    return box
+
+
+async def an_icloud_draft(mail: MailAuth, box: str, body: str = REPLY) -> str:
+    """A message in the iCloud mailbox and in its copy, and an agent's draft of a reply
+    to it. Returns the draft's ID."""
+    uid = mail.imap.deliver(raw=RECEIVED)
+    await sync(mail, box)
+    wanted = CreateDraftInput(mailbox_id=box, message_id=f"inbox.7.{uid}", body=body)
+    answer = await mail.tools.create_draft(wanted)
     assert answer.is_error is False, answer.text
-    draft_id = json.loads(answer.text)["draft_id"]
+    return str(json.loads(answer.text)["draft_id"])
+
+
+def in_folder(mail: MailAuth, folder: str) -> list[bytes]:
+    with mail.imap.lock:
+        return [message.raw or b"" for message in mail.imap.folders[folder].messages.values()]
+
+
+async def test_a_draft_of_an_icloud_mailbox_is_sent_and_moved_to_sent_mail(
+    bench: Bench, mail_auth: MailAuth, apple: str
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
     shown = await show(mail_auth, draft_id)
-    assert (shown.outcome, shown.to, shown.body) == (SendOutcome.OK, "sam@example.com", REPLY)
-    assert (await send(mail_auth, draft_id, shown.seal)).outcome is SendOutcome.NOT_SUPPORTED
-    assert await on_record(bench, box) == []
+    assert (shown.sender, shown.to, shown.body) == (
+        f"{apple}@example.com",
+        "sam@example.com",
+        REPLY,
+    )
+    assert len(in_folder(mail_auth, imap_fake.DRAFTS)) == 1
+    sent = await send(mail_auth, draft_id, shown.seal)
+    assert sent == DraftSent(outcome=SendOutcome.SENT, mailbox_id=apple, filed=True)
+    # One message left, for the sender of the message it answers, from the mailbox.
+    (taken,) = mail_auth.smtp.taken
+    assert (taken.sender, taken.recipients) == (f"{apple}@example.com", ("sam@example.com",))
+    went = message_from_bytes(taken.message, policy=default)
+    assert went.get_content().strip() == REPLY
+    assert (str(went["To"]), went["Cc"], went["Bcc"]) == ("sam@example.com", None, None)
+    # Moved, as a mail program does it: in sent mail what went out, and no draft left.
+    assert in_folder(mail_auth, imap_fake.SENT) == [taken.message]
+    assert in_folder(mail_auth, imap_fake.DRAFTS) == []
+    # An SMTP server gives the message no name to write down.
+    assert await on_record(bench, apple) == [("sent", None)]
+    assert await audited(bench, apple) == [(OWNER, "asked"), (OWNER, "sent")]
+    # Asked again: nothing more is said to either server about sending.
+    assert (await send(mail_auth, draft_id, shown.seal)).outcome is SendOutcome.ALREADY_SENT
+    assert len(mail_auth.smtp.taken) == 1
+    assert mail_auth.smtp.logins == 1
+
+
+async def test_a_refusal_by_apples_sending_server_sends_nothing_and_can_be_tried_again(
+    bench: Bench, mail_auth: MailAuth, apple: str
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    seal = (await show(mail_auth, draft_id)).seal
+    mail_auth.smtp.refuse = smtp_fake.RECIPIENT
+    assert await send(mail_auth, draft_id, seal) == DraftSent(
+        outcome=SendOutcome.NOT_SENT, mailbox_id=apple, detail="recipient refused 550"
+    )
+    assert mail_auth.smtp.taken == []
+    assert await on_record(bench, apple) == [("not_sent", None)]
+    # The draft is a draft still, and sent mail is as it was.
+    assert len(in_folder(mail_auth, imap_fake.DRAFTS)) == 1
+    assert in_folder(mail_auth, imap_fake.SENT) == []
+    mail_auth.smtp.refuse = None
+    assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.SENT
+    assert len(mail_auth.smtp.taken) == 1
+
+
+async def test_a_sending_login_apple_refuses_sends_nothing(
+    bench: Bench, mail_auth: MailAuth, apple: str
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    # The sending server knows the account under another name than the mailbox's address.
+    mail_auth.smtp.login = "another.name@example.org"
+    refused = await send(mail_auth, draft_id)
+    assert (refused.outcome, refused.detail) == (SendOutcome.NOT_SENT, "login refused 535")
+    assert mail_auth.smtp.taken == []
+    assert "MAIL" not in mail_auth.smtp.verbs()
+    assert await on_record(bench, apple) == [("not_sent", None)]
+
+
+async def test_an_icloud_send_that_was_cut_off_is_never_tried_again(
+    bench: Bench, mail_auth: MailAuth, apple: str
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    seal = (await show(mail_auth, draft_id)).seal
+    # The server takes the message and hangs up without a word.
+    mail_auth.smtp.silent = smtp_fake.TAKEN_AND_SILENT
+    with capture_logs():
+        cut_off = await send(mail_auth, draft_id, seal)
+    assert cut_off == DraftSent(outcome=SendOutcome.UNKNOWN, mailbox_id=apple)
+    assert await on_record(bench, apple) == [("asked", None)]
+    mail_auth.smtp.silent = None
+    for _ in range(2):
+        assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.EARLIER_UNKNOWN
+    # It went out once. Nothing was tidied, because nobody here knows that it did.
+    assert len(mail_auth.smtp.taken) == 1
+    assert mail_auth.smtp.logins == 1
+    assert len(in_folder(mail_auth, imap_fake.DRAFTS)) == 1
+    assert in_folder(mail_auth, imap_fake.SENT) == []
+
+
+async def test_an_icloud_draft_that_is_gone_from_the_drafts_is_not_sent(
+    bench: Bench, mail_auth: MailAuth, apple: str
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    seal = (await show(mail_auth, draft_id)).seal
+    with mail_auth.imap.lock:
+        mail_auth.imap.folders[imap_fake.DRAFTS].messages.clear()
+    assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.DRAFT_CHANGED
+    # The sending server was not even connected to.
+    assert mail_auth.smtp.commands == []
+    assert await on_record(bench, apple) == []
+
+
+async def test_a_sent_message_the_mailbox_could_not_be_tidied_after_is_still_sent(
+    bench: Bench, mail_auth: MailAuth, apple: str
+) -> None:
+    """The message went out. That its copy could not be put into sent mail changes
+    nothing about that: the send is written down as sent, and the owner is told that the
+    draft may still be there."""
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    seal = (await show(mail_auth, draft_id)).seal
+    mail_auth.imap.failing["APPEND"] = "NO [OVERQUOTA] Quota exceeded"
+    with capture_logs() as logs:
+        sent = await send(mail_auth, draft_id, seal)
+    assert sent == DraftSent(outcome=SendOutcome.SENT, mailbox_id=apple, filed=False)
+    assert len(mail_auth.smtp.taken) == 1
+    assert await on_record(bench, apple) == [("sent", None)]
+    assert "mail_send_not_filed" in [entry["event"] for entry in logs]
+    # The draft was not taken out, because the message is not in sent mail.
+    assert len(in_folder(mail_auth, imap_fake.DRAFTS)) == 1
+    del mail_auth.imap.failing["APPEND"]
+    assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.ALREADY_SENT
+    assert len(mail_auth.smtp.taken) == 1
+
+
+async def test_tidying_that_never_ends_does_not_hold_up_the_answer(
+    bench: Bench, mail_auth: MailAuth, apple: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    seal = (await show(mail_auth, draft_id)).seal
+
+    async def never(self: ImapSender, reply: Any, draft: str) -> bool:
+        await asyncio.sleep(30)
+        return True
+
+    monkeypatch.setattr(ImapSender, "file_sent", never)
+    impatient = MailSendActivities(
+        space=mail_auth.space,
+        engine=mail_auth.engine,
+        reach=mail_auth.reach(),
+        provider_budget_s=1.0,
+    )
+    with capture_logs():
+        sent = await send(mail_auth, draft_id, seal, sending=impatient)
+    assert sent == DraftSent(outcome=SendOutcome.SENT, mailbox_id=apple, filed=False)
+    assert await on_record(bench, apple) == [("sent", None)]
+
+
+async def test_an_icloud_mailbox_whose_password_is_refused_sends_nothing(
+    bench: Bench, mail_auth: MailAuth, apple: str
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    seal = (await show(mail_auth, draft_id)).seal
+    mail_auth.imap.password = "wxyz-wxyz-wxyz-wxyz"
+    logins = mail_auth.imap.logins
+    with capture_logs():
+        refused = await send(mail_auth, draft_id, seal)
+        # Noted, and not tried a second time.
+        again = await send(mail_auth, draft_id, seal)
+    assert (refused.outcome, again.outcome) == (SendOutcome.NO_ACCESS, SendOutcome.NO_ACCESS)
+    assert (refused.detail, again.detail) == ("credential_refused", "credential_refused")
+    assert mail_auth.imap.logins == logins + 1
+    assert mail_auth.smtp.commands == []
+    assert await on_record(bench, apple) == []
+
+
+async def test_an_icloud_mailbox_that_lost_its_folder_for_drafts_sends_nothing(
+    bench: Bench, mail_auth: MailAuth, apple: str
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    seal = (await show(mail_auth, draft_id)).seal
+    # The server no longer marks a folder for drafts, and the owner named none.
+    with mail_auth.imap.lock:
+        mail_auth.imap.folders[imap_fake.DRAFTS].marks = ()
+    assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.NOT_SUPPORTED
+    assert mail_auth.smtp.commands == []
+    assert await on_record(bench, apple) == []
+
+
+async def test_an_icloud_mailbox_in_shadow_mode_reaches_neither_server(
+    mail_auth: MailAuth, apple: str
+) -> None:
+    draft_id = await an_icloud_draft(mail_auth, apple)
+    seal = (await show(mail_auth, draft_id)).seal
+    mail_auth.set_shadow(apple, True)
+    connections = mail_auth.imap.connections
+    assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.SHADOW_MODE
+    assert mail_auth.imap.connections == connections
+    assert mail_auth.smtp.commands == []
 
 
 # Whose it is
@@ -787,7 +989,9 @@ async def test_the_gateway_lists_shows_and_sends_through_the_spaces_worker(
     assert (shown.outcome, shown.to, shown.body) == (SendOutcome.OK, "sam@example.com", REPLY)
     assert shown.seal is not None
     request = SendDraft(space=harness.space, draft_id=draft_id, seal=shown.seal, requested_by=OWNER)
-    assert await runs.send_draft(request) == DraftSent(outcome=SendOutcome.SENT, mailbox_id=sends)
+    assert await runs.send_draft(request) == DraftSent(
+        outcome=SendOutcome.SENT, mailbox_id=sends, filed=True
+    )
     assert went_out(mail_auth) == [("sam@example.com", REPLY)]
     # Asked again through the same door: nothing more goes out.
     assert (await runs.send_draft(request)).outcome is SendOutcome.ALREADY_SENT

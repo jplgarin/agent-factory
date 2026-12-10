@@ -235,7 +235,7 @@ def test_how_to_switch_sending_on_is_said_where_it_is_off() -> None:
         ("no_answer", None, "NOT SENT: the provider did not answer. Try again later."),
         ("shadow_mode", None, "NOT SENT: personal_gmail is in shadow mode"),
         ("sending_off", None, "NOT SENT: sending is switched off for personal_gmail."),
-        ("not_supported", None, "NOT SENT: nothing sends from this kind of mailbox yet"),
+        ("not_supported", None, "NOT SENT: the mailbox's server has no safe way to do this"),
         ("not_kept", None, "NOT SENT: this draft can no longer be shown in full."),
         ("unknown_mailbox", None, "NOT SENT: the draft's mailbox is no longer in"),
         ("not_configured", None, "NOT SENT: the worker cannot read the space's mailboxes"),
@@ -250,6 +250,19 @@ def test_every_way_a_send_can_end_is_said_and_only_a_sent_one_succeeds(
     assert code == 1
     assert out[-1].startswith(said)
     assert out[-1] != "sent"
+
+
+def test_a_message_that_went_out_and_was_not_filed_says_so_and_still_succeeds() -> None:
+    """The message is sent, and that is what the command's success says. But the draft
+    may still be among the drafts, and the owner must not send it again."""
+    gateway = sending({"outcome": "sent", "filed": False})
+    code, out, err = run(gateway, "mail", "send", DRAFT[:12], typed=Typed("send"))
+    assert (code, err) == (0, [])
+    assert out[-1].startswith("sent. The message went out, but the mailbox could not be tidied")
+    assert "Do not send the draft again." in out[-1]
+    for filed in (True, None):
+        gateway = sending({"outcome": "sent", "filed": filed})
+        assert run(gateway, "mail", "send", DRAFT[:12], typed=Typed("send"))[1][-1] == "sent"
 
 
 def test_a_send_that_was_cut_off_tells_the_owner_where_to_look() -> None:

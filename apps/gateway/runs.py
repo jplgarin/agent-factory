@@ -48,8 +48,9 @@ MAILBOX_STATUS_TIMEOUT = timedelta(seconds=20)
 MAILBOX_CHECK_TIMEOUT = timedelta(seconds=70)
 # The worker reads its database, and asks no provider.
 MAIL_DRAFTS_TIMEOUT = timedelta(seconds=20)
-# The worker asks the mailbox twice: whether it holds the draft, and to send it.
-MAIL_SEND_TIMEOUT = timedelta(seconds=70)
+# The worker asks the mailbox three times: whether it holds the draft, to send it, and
+# to file it.
+MAIL_SEND_TIMEOUT = timedelta(seconds=85)
 
 
 class Runs(Protocol):
