@@ -282,36 +282,47 @@ came from there.
 For an iCloud mailbox the steps are the same. In step 5, look also whether the draft is
 gone from the drafts in Apple's Mail.
 
+## What the first real sends showed (2026-12-10)
+
+The owner ran the check on his own two mailboxes, with drafts that answer messages he
+had sent himself from one mailbox to the other.
+
+- **An iCloud mailbox has a folder for drafts that the server does not mark as such.**
+  It marks the folder of sent mail. So the folder has to be named once with
+  `drafts_folder` ([MAILBOXES.md](MAILBOXES.md)). After that the draft was written,
+  found again, and reported once.
+- **The first reply to a message from Gmail was refused by this system's own check**,
+  and nothing was written. A Message-ID of Gmail's is 68 characters long, and with the
+  header's name before it the header is folded over two lines. The check that a reply
+  names exactly the message it answers did not read a folded header. It was corrected
+  the same evening, and every length is tested now.
+- **Apple's server took the send**: the login with the mailbox's whole address and the
+  app-specific password, the mailbox's address as the sender, and the message. The
+  command answered `sent`, which says that the copy for sent mail and the removal of
+  the draft went through. The message arrived at the Gmail mailbox.
+- **Gmail took the send**: the look before it found the draft as it was written, so
+  Gmail hands a draft back with the recipient, the sender and the subject it was given.
+  `users.drafts.send` answered yes, and the message arrived at the iCloud mailbox.
+- **A draft that had been sent was not sent again.** The command answered that it was
+  already sent.
+- **A draft that was no longer in the Gmail mailbox was not sent**, and the command
+  said `gone`. The record still lists such a draft as not sent: it does not learn that
+  a draft was thrown away in the mailbox.
+
 ## Not verified
 
-**Nothing has been sent from a real mailbox.** What is asked of Gmail is written from
-Google's reference and tested against this project's own fake of the API. Not seen at
-Google:
-
-- **Whether Gmail hands a draft back with the headers it was given.** The look before a
-  send needs the one recipient, the sender and the subject to read as they were written.
-  The first real draft showed that Gmail replaces the `Message-ID`
-  ([MAIL_TOOLS.md](MAIL_TOOLS.md#what-the-first-real-draft-showed-2026-12-09)), which
-  the look does not depend on. If Gmail changes more, the send answers `draft_changed`
-  and nothing goes out.
-- **What Gmail answers to `users.drafts.send`**, and that the message then is in sent
-  mail and in the conversation.
-- **What the recipient sees as the sender.**
-- **A send that is really cut off.** It is tested with a provider that sends and never
-  answers.
-
-**Nothing has been sent through Apple's server either.** What is said to it is written
-from RFC 5321, RFC 3207 and RFC 4954 and from Apple's page of server settings, and tested
-against this project's own SMTP and IMAP servers. Not seen at Apple:
-
-- **Whether it takes the login**: the whole address and the app-specific password.
-- **Whether it lets the mailbox's address be the sender.** For an address that is an
-  alias of the account, Apple may want the account's own.
-- **Whether it keeps a copy of what it sends.** If it does, no second one is written.
-- **Whether Apple's mail apps show the filed message in sent mail**, and the draft as
-  gone.
+- **What the owner's mail programs show after a send**: the message in sent mail, and
+  the draft gone from the drafts. The servers answered that both were done. Nobody has
+  reported looking.
+- **What the recipient sees as the sender**, beyond that the message arrived.
+- **Whether Apple keeps a copy of what it sends by itself.** If it does, no second one
+  is written.
+- **An address that is an alias of the iCloud account as the sender.**
 - **Whether a draft that Apple's Mail saved again keeps its `Message-ID`.** If it does
   not, a changed draft is simply not found, and nothing is sent either way.
+- **A send that is really cut off.** It is tested with a provider that sends and never
+  answers.
+- **A reply with letters outside ASCII, or to anybody but the owner himself.**
 
 ## Tests
 
