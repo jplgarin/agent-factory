@@ -15,7 +15,9 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator, Sequence
+from email import message_from_bytes
 from email.message import EmailMessage
+from email.policy import default
 from typing import Any
 
 import httpx
@@ -72,7 +74,7 @@ from tests.db.workflows.conftest import (
 )
 from tests.fixtures import imap_fake
 from tests.fixtures.gmail_fake import rate_limited
-from tests.fixtures.imap_fake import CHANGING, READING, SENT, plain_connect
+from tests.fixtures.imap_fake import CHANGING, DRAFTING, READING, SENT, plain_connect
 from tests.unit.runtime_fakes import PRICES, Triage, call, final, reply
 
 PDF = b"%PDF-1.4 synthetic"
@@ -1453,22 +1455,171 @@ async def test_shadow_mode_is_what_the_configuration_says_when_a_draft_is_asked_
     assert await drafted(bench, box) == [("m1", True, None), ("m1", False, "r1")]
 
 
-async def test_an_icloud_mailbox_has_drafts_recorded_and_none_made_yet(
+async def to_answer(mail: MailAuth, box: str) -> tuple[int, str]:
+    """A message in the inbox of an iCloud mailbox and in its copy, which names itself
+    as a message a mail program sent does. Returns its UID and its ID."""
+    message = written()
+    message["Message-ID"] = "<lunch@mail.example>"
+    uid = mail.imap.deliver("INBOX", raw=crlf(message))
+    await sync(mail, box)
+    return uid, f"inbox.7.{uid}"
+
+
+def in_drafts(mail: MailAuth) -> list[tuple[EmailMessage, set[str]]]:
+    """The drafts of the iCloud mailbox, as a mail program reads them, with their flags."""
+    with mail.imap.lock:
+        kept = [(m.raw or b"", set(m.flags)) for m in mail.imap.folders["Drafts"].messages.values()]
+    read = [(message_from_bytes(raw, policy=default), flags) for raw, flags in kept]
+    return [(message, flags) for message, flags in read if isinstance(message, EmailMessage)]
+
+
+async def test_in_shadow_mode_an_icloud_draft_is_recorded_and_the_server_is_not_asked(
     bench: Bench, mail_auth: MailAuth, icloud: str
 ) -> None:
-    uid, message_id = await delivered(mail_auth, icloud)
+    uid, message_id = await to_answer(mail_auth, icloud)
     connections = mail_auth.imap.connections
     answer = told(await mail_auth.tools.create_draft(answering(icloud, message_id)))
     assert (answer["applied"], answer["note"]) == (False, mail_tools.SHADOW_NOTE)
     assert await drafted(bench, icloud) == [(message_id, True, None)]
-    # With shadow mode off there is nothing that could write the draft yet, and the tool
-    # says so before it writes anything down.
-    mail_auth.set_shadow(icloud, False)
-    for ask in (mail_auth.tools.create_draft, mail_auth.tools.draft_found):
-        assert refusal(await ask(answering(icloud, message_id))) == mail_tools.NO_DRAFTS_YET
-    assert await drafted(bench, icloud) == [(message_id, True, None)]
     assert mail_auth.imap.connections == connections
+    assert in_drafts(mail_auth) == []
     assert in_folder(mail_auth, "INBOX") == {uid: set()}
+
+
+async def test_with_shadow_mode_off_the_reply_is_put_into_iclouds_drafts_and_not_sent(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    uid, message_id = await to_answer(mail_auth, icloud_live)
+    connections = mail_auth.imap.connections
+    with capture_logs() as logs:
+        answer = told(await mail_auth.tools.create_draft(answering(icloud_live, message_id)))
+    assert answer == {
+        "mailbox_id": icloud_live,
+        "id": message_id,
+        "action": "create_draft",
+        "draft_id": key_of(mail_auth, icloud_live, message_id),
+        "applied": True,
+    }
+    # One connection of its own, logged in and out again.
+    assert mail_auth.imap.connections == connections + 1
+    [(kept, flags)] = in_drafts(mail_auth)
+    assert flags == {"\\Draft", "\\Seen"}
+    assert (str(kept["From"]), kept.get_all("To")) == (
+        f"{icloud_live}@example.com",
+        ["sam@example.com"],
+    )
+    assert str(kept["Subject"]) == "Re: Lunch on Friday?"
+    assert str(kept["In-Reply-To"]) == str(kept["References"]) == "<lunch@mail.example>"
+    assert kept.get_content().replace("\r\n", "\n") == REPLY + "\n"
+    # The server keeps the Message-ID a draft was given. It is what finds it again.
+    assert str(kept["Message-ID"]) == (
+        f"<af.{key_of(mail_auth, icloud_live, message_id)[:32]}@example.com>"
+    )
+    assert await drafted(bench, icloud_live) == [(message_id, False, "drafts.13.1")]
+    assert said(logs) == [("mail_action", icloud_live, "create_draft", True)]
+    # The message it answers is as it was, and nothing but one message was added.
+    assert in_folder(mail_auth, "INBOX") == {uid: set()}
+    assert mail_auth.imap.verbs() <= READING | DRAFTING
+    # Asked for again: the record says the mailbox holds it, and the server is not asked.
+    connections = mail_auth.imap.connections
+    assert told(await mail_auth.tools.create_draft(answering(icloud_live, message_id))) == answer
+    assert mail_auth.imap.connections == connections
+    assert len(in_drafts(mail_auth)) == 1
+    # The copy holds the inbox and sent mail. A draft is neither.
+    await sync(mail_auth, icloud_live)
+    found = told(await mail_auth.tools.search(SearchInput(mailbox_id=icloud_live)))["messages"]
+    assert [message["id"] for message in found] == [message_id]
+
+
+async def test_an_icloud_call_cut_off_after_the_draft_was_kept_finds_it_and_adds_no_second(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, message_id = await to_answer(mail_auth, icloud_live)
+    note = mail_tools.note_draft_made
+    failing = [True]
+
+    async def breaks_once(*args: Any, **more: Any) -> None:
+        if failing.pop() if failing else False:
+            raise ConnectionError(PRIVATE)
+        await note(*args, **more)
+
+    monkeypatch.setattr(mail_tools, "note_draft_made", breaks_once)
+    wanted = answering(icloud_live, message_id)
+    with capture_logs():
+        assert refusal(await mail_auth.tools.create_draft(wanted)) == FAILED
+    assert len(in_drafts(mail_auth)) == 1
+    assert await drafted(bench, icloud_live) == [(message_id, False, None)]
+    # The call that follows searches the drafts for the reply's Message-ID before it
+    # hands anything over, and finds it.
+    appended = mail_auth.imap.count("APPEND")
+    assert told(await mail_auth.tools.create_draft(wanted))["applied"] is True
+    assert mail_auth.imap.count("APPEND") == appended == 1
+    assert len(in_drafts(mail_auth)) == 1
+    assert await drafted(bench, icloud_live) == [(message_id, False, "drafts.13.1")]
+    assert told(await mail_auth.tools.draft_found(wanted)) == {
+        "mailbox_id": icloud_live,
+        "found": True,
+    }
+
+
+async def test_an_icloud_server_that_marks_no_folder_for_drafts_gets_no_draft(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    _, message_id = await to_answer(mail_auth, icloud_live)
+    with mail_auth.imap.lock:
+        # A folder that is only called like one.
+        mail_auth.imap.folders["Drafts"].marks = ()
+    with capture_logs() as logs:
+        for ask in (mail_auth.tools.create_draft, mail_auth.tools.draft_found):
+            answer = await ask(answering(icloud_live, message_id))
+            assert refusal(answer) == mail_tools.NOT_POSSIBLE
+    assert [line["reason"] for line in logs] == [mail_tools.NOT_POSSIBLE] * 2
+    assert in_drafts(mail_auth) == []
+    assert "APPEND" not in mail_auth.imap.verbs()
+    assert "CREATE" not in mail_auth.imap.verbs()
+
+
+@pytest.mark.parametrize(
+    ("trouble", "reason"),
+    [
+        ({"failing": {"APPEND": "NO [OVERQUOTA] Quota exceeded"}}, mail_tools.NO_ANSWER),
+        ({"drop_at": "APPEND"}, mail_tools.NO_ANSWER),
+        (
+            {"login_refusal": "[AUTHENTICATIONFAILED] Authentication failed."},
+            mail_tools.ACCESS_REFUSED,
+        ),
+    ],
+)
+async def test_a_draft_the_icloud_server_does_not_take_is_not_recorded_as_made(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str, trouble: dict[str, Any], reason: str
+) -> None:
+    _, message_id = await to_answer(mail_auth, icloud_live)
+    for knob, value in trouble.items():
+        setattr(mail_auth.imap, knob, value)
+    with capture_logs():
+        answer = await mail_auth.tools.create_draft(answering(icloud_live, message_id))
+        assert refusal(answer) == reason
+    assert in_drafts(mail_auth) == []
+    # Asked for, and not known to be in the mailbox.
+    assert await drafted(bench, icloud_live) == [(message_id, False, None)]
+
+
+async def test_an_icloud_draft_that_takes_too_long_ends_the_call(
+    bench: Bench, mail_auth: MailAuth, icloud_live: str
+) -> None:
+    _, message_id = await to_answer(mail_auth, icloud_live)
+    mail_auth.imap.stall_at = "APPEND"
+    impatient = MailTools(
+        space=mail_auth.space,
+        engine=mail_auth.engine,
+        reach=mail_auth.reach(),
+        provider_budget_s=0.2,
+    )
+    with capture_logs():
+        answer = await impatient.create_draft(answering(icloud_live, message_id))
+        assert refusal(answer) == mail_tools.TOO_SLOW
+    assert in_drafts(mail_auth) == []
+    assert await drafted(bench, icloud_live) == [(message_id, False, None)]
 
 
 async def test_a_mailbox_nobody_authorised_gets_no_draft(

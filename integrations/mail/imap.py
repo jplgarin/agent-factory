@@ -77,6 +77,8 @@ INBOX_KEY = "inbox"
 # Between the parts of a folder's name, for a server that does not say what it uses.
 DEFAULT_SEPARATOR = "/"
 SENT_MARK = b"\\sent"
+# How a server marks the folder its drafts are kept in (RFC 6154).
+DRAFTS_MARK = b"\\drafts"
 SEEN = "\\Seen"
 # Set by the server for one session. It says nothing about the message.
 RECENT = "\\recent"
@@ -328,6 +330,8 @@ class ImapSession:
         # server puts between the parts of a folder's name. Known after a login.
         self._folders: dict[str, str] = {}
         self._separator = DEFAULT_SEPARATOR
+        # The folder the server marks as the one for drafts, if it marks one.
+        self._drafts: str | None = None
         self._facts: ServerFacts | None = None
         # Where both folders stood at the login, if the server numbers every change.
         self._statuses: dict[str, FolderStatus] | None = None
@@ -380,6 +384,14 @@ class ImapSession:
             for flags, _, name in folders
             if any(isinstance(flag, bytes) and flag.lower() == SENT_MARK for flag in flags)
         ]
+        self._drafts = next(
+            (
+                str(name)
+                for flags, _, name in folders
+                if any(isinstance(flag, bytes) and flag.lower() == DRAFTS_MARK for flag in flags)
+            ),
+            None,
+        )
         capabilities = tuple(
             name
             for name in (c.decode("ascii", errors="replace") for c in client.capabilities())

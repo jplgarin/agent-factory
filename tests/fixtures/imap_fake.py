@@ -75,6 +75,10 @@ READING = frozenset(
 CHANGING = frozenset(
     {"SELECT", "UID STORE", "UID COPY", "UID EXPUNGE", "UID MOVE", "CREATE", "SUBSCRIBE"}
 )
+# What writing a draft takes besides reading: one message put into one folder.
+DRAFTING = frozenset({"APPEND"})
+DRAFTS = "Drafts"
+DRAFT = "\\Draft"
 DELETED = "\\Deleted"
 # What Apple's server announces without the record of changes: a server that is kept up to
 # date by passes.
@@ -89,6 +93,13 @@ _STORE = re.compile(
     r"(?P<set>[0-9,:*]+) (?P<how>[+-]?)FLAGS(?P<silent>\.SILENT)? \((?P<flags>[^)]*)\)"
 )
 _FIELDS = re.compile(r"BODY\.PEEK\[HEADER\.FIELDS \((?P<names>[^)]*)\)\]")
+# RFC 3501, APPEND: a folder, flags and a date if the client gives them, and how many
+# bytes of message follow once the server has said to go on.
+_APPEND = re.compile(
+    r'(?P<folder>"(?:[^"\\]|\\.)*"|\S+)(?: \((?P<flags>[^)]*)\))?(?: "(?P<date>[^"]*)")?'
+    r" \{(?P<size>\d+)\}"
+)
+_BY_HEADER = re.compile(r'HEADER (?P<name>[\w-]+) (?:"(?P<quoted>[^"]*)"|(?P<plain>\S+))')
 
 
 def plain_connect(read_s: float = 5.0) -> Callable[[Any], Any]:
@@ -245,6 +256,27 @@ class _Connection(socketserver.StreamRequestHandler):
                 self._send(
                     f"{tag} NO [ALREADYEXISTS] Mailbox exists" if taken else f"{tag} OK CREATE"
                 )
+            elif verb == "APPEND":
+                given = _APPEND.fullmatch(args)
+                if given is None:
+                    self._send(f"{tag} BAD Could not parse command")
+                    continue
+                self._send("+ Ready for literal data")
+                message = self.rfile.read(int(given["size"]))
+                self.rfile.readline()
+                name = _words(given["folder"])[0]
+                said = ""
+                with fake.lock:
+                    known = name in fake.folders
+                    if known:
+                        flags = tuple((given["flags"] or "").split())
+                        uid = fake.deliver(name, raw=message, flags=flags, days_old=0)
+                        if fake.confirms_appends:
+                            said = f"[APPENDUID {fake.folders[name].uidvalidity} {uid}] "
+                if known:
+                    self._send(f"{tag} OK {said}APPEND completed")
+                else:
+                    self._send(f"{tag} NO [TRYCREATE] No such mailbox")
             elif verb == "SUBSCRIBE":
                 name = (_words(args) or [""])[0]
                 with fake.lock:
@@ -454,6 +486,17 @@ class _Connection(socketserver.StreamRequestHandler):
         by_change = re.fullmatch(r"MODSEQ (\d{1,20})", text)
         by_uid = re.fullmatch(r"UID ([0-9,:*]+)", text)
         by_day = re.fullmatch(r"SINCE (\d{1,2})-([A-Za-z]{3})-(\d{4})", text)
+        by_header = _BY_HEADER.fullmatch(text)
+        if by_header is not None:
+            # RFC 3501: the header of that name holds the text, in whatever letters.
+            name = by_header["name"].lower()
+            wanted = (by_header["quoted"] or by_header["plain"] or "").lower().encode()
+            found = sorted(
+                uid
+                for uid, message in folder.messages.items()
+                if any(n.lower() == name and wanted in v.lower() for n, v in message.headers)
+            )
+            return "".join(f" {uid}" for uid in found)
         if by_change is not None and fake.numbers_changes(folder.name):
             # RFC 7162: this number of change or a higher one. A result that is not empty
             # ends with the highest number among what was found.
@@ -577,6 +620,9 @@ class FakeImap:
     confirms_copies: bool = True
     # Name this message as the one copied, whichever was.
     copy_names: int | None = None
+    # Say where an appended message was put (RFC 4315). Without it the message is put
+    # there all the same.
+    confirms_appends: bool = True
     # Lines the server adds, unasked, when a folder is opened.
     said_on_opening: tuple[str, ...] = ()
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
@@ -589,6 +635,7 @@ class FakeImap:
                 "INBOX": FakeFolder("INBOX"),
                 SENT: FakeFolder(SENT, marks=("\\Sent",), uidvalidity=9),
                 "Archive": FakeFolder("Archive", marks=("\\Archive",), uidvalidity=11),
+                DRAFTS: FakeFolder(DRAFTS, marks=("\\Drafts",), uidvalidity=13),
             }
 
     # The server

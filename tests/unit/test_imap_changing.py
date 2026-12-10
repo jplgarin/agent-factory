@@ -27,6 +27,7 @@ from tests.fixtures.imap_fake import (
     AFTER_LOGIN,
     CHANGING,
     DELETED,
+    DRAFTS,
     LOGIN,
     PASSWORD,
     READING,
@@ -187,7 +188,7 @@ async def test_a_label_changes_nothing_at_the_server(fake: FakeImap) -> None:
     assert fake.verbs() <= READING
     assert after_opening(fake) == ['EXAMINE "INBOX"', f"UID FETCH {uid} (FLAGS)", "LOGOUT"]
     assert flags_in(fake, "INBOX") == {uid: {"\\Flagged"}}
-    assert sorted(fake.folders) == ["Archive", "INBOX", SENT]
+    assert sorted(fake.folders) == ["Archive", DRAFTS, "INBOX", SENT]
 
 
 # Filing
@@ -200,7 +201,7 @@ async def test_archiving_moves_the_message_into_the_folder_of_its_label(fake: Fa
     async with changing(fake) as writer:
         assert await writer.archive(inbox(uid), FINANCE) is True
     # The folder was made, and asked to be shown.
-    assert sorted(fake.folders) == [FINANCE, "Archive", "INBOX", SENT]
+    assert sorted(fake.folders) == [FINANCE, "Archive", DRAFTS, "INBOX", SENT]
     assert fake.subscribed == {FINANCE}
     # The message is there as it was, read and flagged, and not marked for deletion.
     assert subjects_in(fake, FINANCE) == [b"Invoice"]
@@ -325,6 +326,7 @@ async def test_sent_mail_is_not_in_the_inbox_and_stays_where_it_is(fake: FakeIma
         "INBOX",
         "Deleted Messages",
         "Archive",
+        "Drafts",
         "finance",
         "AF/",
         "AF/Finance",
@@ -347,7 +349,7 @@ async def test_nothing_but_a_label_of_this_system_names_a_folder(
         with pytest.raises(MailNotPossibleError, match=r"^no label to file under$"):
             await writer.archive(inbox(uid), label)
     assert flags_in(fake, "INBOX") == {uid: set()}
-    assert sorted(fake.folders) == ["Archive", "INBOX", SENT]
+    assert sorted(fake.folders) == ["Archive", DRAFTS, "INBOX", SENT]
     assert fake.verbs() <= READING - {"EXAMINE"}
 
 
@@ -520,7 +522,7 @@ async def test_a_server_with_no_safe_way_to_move_is_not_asked_to(fake: FakeImap)
         # Marking as read needs neither.
         assert await writer.mark_read(inbox(uid)) is True
     assert flags_in(fake, "INBOX") == {theirs: {DELETED}, uid: {SEEN}}
-    assert sorted(fake.folders) == ["Archive", "INBOX", SENT]
+    assert sorted(fake.folders) == ["Archive", DRAFTS, "INBOX", SENT]
     assert {"UID COPY", "UID EXPUNGE", "EXPUNGE", "CLOSE", "CREATE"}.isdisjoint(fake.verbs())
 
 
