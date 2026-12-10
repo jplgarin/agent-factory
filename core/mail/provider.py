@@ -159,10 +159,12 @@ class MailSender(Protocol):
     """Sends a draft the mailbox holds. Only the owner's own request gets here, with the
     reply he was shown and approved."""
 
-    async def holds_draft(self, reply: ReplyDraft, draft_id: str) -> bool:
-        """Whether the mailbox still holds this draft exactly as it was written: to the
-        same one address and nobody else, with the same subject and the same text. A
-        draft that was changed in a mail program is not this draft any more."""
+    async def draft_differs(self, reply: ReplyDraft, draft_id: str) -> str | None:
+        """What about the draft in the mailbox is no longer as it was written, as one
+        fixed word of `core.mail.reply`, such as `recipient` or `gone`. None if the
+        mailbox holds it still exactly as written: to the same one address and nobody
+        else, with the same subject and the same text. A draft that was changed in a
+        mail program is not this draft any more."""
         ...
 
     async def send_draft(self, reply: ReplyDraft, draft_id: str) -> str | None:

@@ -225,7 +225,16 @@ def test_how_to_switch_sending_on_is_said_where_it_is_off() -> None:
     ("outcome", "detail", "said"),
     [
         ("not_as_shown", None, "NOT SENT: what would be sent is no longer what you were shown."),
-        ("draft_changed", None, "NOT SENT: the mailbox no longer holds this draft as it was"),
+        (
+            "draft_changed",
+            None,
+            "NOT SENT: the mailbox no longer holds this draft as it was written.",
+        ),
+        (
+            "draft_changed",
+            "recipient",
+            "NOT SENT: the mailbox no longer holds this draft as it was written (recipient).",
+        ),
         ("already_sent", None, "NOT SENT AGAIN: this draft was already sent"),
         ("earlier_unknown", None, "NOT SENT: an earlier send of this draft was cut off"),
         ("not_sent", "forbidden", "NOT SENT: the provider refused it (forbidden). Nothing went"),

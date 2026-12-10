@@ -236,45 +236,66 @@ def _one_line(value: str) -> str:
     return " ".join(value.split())
 
 
-def says_the_same(written: bytes, reply: ReplyDraft) -> bool:
-    """Whether a message, as a mailbox holds it, is still this reply and nothing more:
-    plain text, from the mailbox's own address to the one address the reply goes to,
-    with the same subject and the same text, in answer to the same message, and with no
-    header that names anybody else.
+# What can be wrong with a draft a mailbox holds, one word each. None of them holds
+# anything out of the draft, so they can be said and logged.
+GONE = "gone"
+NOT_PLAIN_TEXT = "not plain text"
+OTHER_HEADERS = "other headers"
+RECIPIENT = "recipient"
+SENDER = "sender"
+SUBJECT = "subject"
+ANSWERS = "message answered"
+TEXT = "text"
+UNREADABLE = "unreadable"
+
+
+def difference(written: bytes, reply: ReplyDraft) -> str | None:
+    """What about a message, as a mailbox holds it, is not this reply: the first thing
+    found, as one fixed word. None if it is still this reply and nothing more: plain
+    text, from the mailbox's own address to the one address the reply goes to, with the
+    same subject and the same text, in answer to the same message, and with no header
+    that names anybody else.
 
     This is asked before a draft is sent. A draft somebody changed in a mail program,
-    gave a second recipient or a file, is not what the owner was shown, and the answer
-    is no. So is the answer for anything this cannot read."""
+    gave a second recipient or a file, is not what the owner was shown. Neither is
+    anything this cannot read."""
     try:
         message = message_from_bytes(written)
         if message.is_multipart() or message.get_content_type() != "text/plain":
-            return False
+            return NOT_PLAIN_TEXT
         if any(
             name.lower() in _NEVER_WRITTEN or name.lower().startswith("resent-") for name in message
         ):
             # A header of this name, even an empty one, is not something this wrote.
-            return False
+            return OTHER_HEADERS
         to, sender, subject = (
             [str(value) for value in message.get_all(name) or []]
             for name in ("To", "From", "Subject")
         )
-        if len(to) != 1 or len(sender) != 1 or len(subject) != 1:
-            return False
         # The addresses are read by this module's own two patterns, as a sender line is:
         # a line that could hold a second address is not understood, and is refused.
-        if (reply_address(to[0]) or "").casefold() != reply.to.casefold():
-            return False
-        if (reply_address(sender[0]) or "").casefold() != reply.sender.casefold():
-            return False
-        if _one_line(str(make_header(decode_header(subject[0])))) != _one_line(reply.subject):
-            return False
+        if len(to) != 1 or (reply_address(to[0]) or "").casefold() != reply.to.casefold():
+            return RECIPIENT
+        if len(sender) != 1 or (
+            (reply_address(sender[0]) or "").casefold() != reply.sender.casefold()
+        ):
+            return SENDER
+        if len(subject) != 1 or (
+            _one_line(str(make_header(decode_header(subject[0])))) != _one_line(reply.subject)
+        ):
+            return SUBJECT
         answered = [_one_line(str(value)) for value in message.get_all("In-Reply-To") or []]
         if answered != ([reply.in_reply_to] if reply.in_reply_to is not None else []):
-            return False
+            return ANSWERS
         # One part, read with its transfer encoding undone: that is bytes.
         content = cast(bytes, message.get_payload(decode=True))
         text = content.decode(message.get_content_charset() or "utf-8")
     except (ValueError, LookupError, TypeError, MessageError):
-        return False
+        return UNREADABLE
     # A mail server ends a line with two characters and a text with a line end.
-    return text_of(text).rstrip("\n") == reply.body.rstrip("\n")
+    return None if text_of(text).rstrip("\n") == reply.body.rstrip("\n") else TEXT
+
+
+def says_the_same(written: bytes, reply: ReplyDraft) -> bool:
+    """Whether a message, as a mailbox holds it, is still this reply and nothing more."""
+    return difference(written, reply) is None

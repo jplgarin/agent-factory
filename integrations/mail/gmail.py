@@ -45,7 +45,7 @@ from core.mail.provider import (
     MailUnavailableError,
     PageExpiredError,
 )
-from core.mail.reply import ReplyDraft, as_message, says_the_same
+from core.mail.reply import GONE, UNREADABLE, ReplyDraft, as_message, difference
 from integrations.mail.content import MAX_DEPTH, MAX_PARTS, Leaf, compose, is_attached
 from integrations.mail.text import cut, split_addresses
 
@@ -477,16 +477,17 @@ class GmailProvider:
             return made
         raise MailUnavailableError("a draft that could not be made")
 
-    async def holds_draft(self, reply: ReplyDraft, draft_id: str) -> bool:
-        """Whether the mailbox still holds this draft as it was written. The whole
-        message is read, as Gmail keeps it, because that is what a send hands out: a
-        recipient or a file somebody added since would go with it."""
+    async def draft_differs(self, reply: ReplyDraft, draft_id: str) -> str | None:
+        """What about the draft is no longer as it was written, or None if the mailbox
+        holds it still as written. The whole message is read, as Gmail keeps it,
+        because that is what a send hands out: a recipient or a file somebody added
+        since would go with it."""
         if _ID.fullmatch(draft_id) is None:
-            return False
+            return GONE
         response = await self._get(f"/drafts/{draft_id}", {"format": "raw"})
         if response.status_code == httpx.codes.NOT_FOUND:
             # Sent or thrown away since.
-            return False
+            return GONE
         message = self._body(response).get("message")
         raw = message.get("raw") if isinstance(message, dict) else None
         if response.status_code != httpx.codes.OK or not isinstance(raw, str):
@@ -494,8 +495,8 @@ class GmailProvider:
         try:
             written = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
         except ValueError:
-            return False
-        return says_the_same(written, reply)
+            return UNREADABLE
+        return difference(written, reply)
 
     async def send_draft(self, reply: ReplyDraft, draft_id: str) -> str | None:
         """Have Gmail send the draft, as it is in the mailbox. Gmail takes it out of the

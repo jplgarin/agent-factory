@@ -268,17 +268,19 @@ async def test_a_request_that_comes_second_by_a_moment_sends_nothing(
     draft_id = await a_draft(mail_auth, sends)
     seal = (await show(mail_auth, draft_id)).seal
     assert seal is not None
-    look = GmailProvider.holds_draft
+    look = GmailProvider.draft_differs
 
-    async def and_another_begins_meanwhile(self: GmailProvider, reply: Any, draft: str) -> bool:
-        held = await look(self, reply, draft)
+    async def and_another_begins_meanwhile(
+        self: GmailProvider, reply: Any, draft: str
+    ) -> str | None:
+        differs = await look(self, reply, draft)
         async with mail_auth.engine.begin() as conn:
             assert await claim_send(
                 conn, mail_auth.space, sends, draft_id, seal=seal, asked_by="another request"
             )
-        return held
+        return differs
 
-    monkeypatch.setattr(GmailProvider, "holds_draft", and_another_begins_meanwhile)
+    monkeypatch.setattr(GmailProvider, "draft_differs", and_another_begins_meanwhile)
     assert await send(mail_auth, draft_id, seal) == DraftSent(
         outcome=SendOutcome.EARLIER_UNKNOWN, mailbox_id=sends
     )
@@ -522,13 +524,20 @@ async def test_a_space_whose_mailboxes_cannot_be_read_shows_and_sends_nothing(
 
 
 @pytest.mark.parametrize(
-    "headers", [{"To": EVE}, {"Cc": EVE}, {"Bcc": EVE}, {"Subject": "Re: Wire the money"}]
+    ("headers", "word"),
+    [
+        ({"To": EVE}, "recipient"),
+        ({"Cc": EVE}, "other headers"),
+        ({"Bcc": EVE}, "other headers"),
+        ({"Subject": "Re: Wire the money"}, "subject"),
+    ],
 )
 async def test_a_draft_somebody_changed_in_the_mailbox_is_not_sent(
-    bench: Bench, mail_auth: MailAuth, sends: str, headers: dict[str, str]
+    bench: Bench, mail_auth: MailAuth, sends: str, headers: dict[str, str], word: str
 ) -> None:
     """What the owner was shown is the draft as it was written. If the mailbox holds
-    something else under its name by now, such as a second recipient, that is not sent."""
+    something else under its name by now, such as a second recipient, that is not sent.
+    The owner is told what differs, in a word that holds nothing of the draft."""
     draft_id = await a_draft(mail_auth, sends)
     seal = (await show(mail_auth, draft_id)).seal
     written, _ = mail_auth.gmail.drafts["r1"]
@@ -536,7 +545,7 @@ async def test_a_draft_somebody_changed_in_the_mailbox_is_not_sent(
         del written[name]
         written[name] = value
     assert await send(mail_auth, draft_id, seal) == DraftSent(
-        outcome=SendOutcome.DRAFT_CHANGED, mailbox_id=sends
+        outcome=SendOutcome.DRAFT_CHANGED, mailbox_id=sends, detail=word
     )
     assert mail_auth.gmail.count(SEND) == 0
     assert went_out(mail_auth) == []
@@ -551,7 +560,8 @@ async def test_a_draft_with_another_text_in_the_mailbox_is_not_sent(
     draft_id = await a_draft(mail_auth, sends)
     written, _ = mail_auth.gmail.drafts["r1"]
     written.set_content(f"{REPLY} And the door code is 4471.")
-    assert (await send(mail_auth, draft_id)).outcome is SendOutcome.DRAFT_CHANGED
+    changed = await send(mail_auth, draft_id)
+    assert (changed.outcome, changed.detail) == (SendOutcome.DRAFT_CHANGED, "text")
     assert went_out(mail_auth) == []
 
 
@@ -560,7 +570,8 @@ async def test_a_draft_the_owner_sent_or_threw_away_himself_is_not_sent(
 ) -> None:
     draft_id = await a_draft(mail_auth, sends)
     mail_auth.gmail.discard_draft("r1")
-    assert (await send(mail_auth, draft_id)).outcome is SendOutcome.DRAFT_CHANGED
+    gone = await send(mail_auth, draft_id)
+    assert (gone.outcome, gone.detail) == (SendOutcome.DRAFT_CHANGED, "gone")
     assert mail_auth.gmail.count(SEND) == 0
     assert await on_record(bench, sends) == []
 
@@ -573,7 +584,8 @@ async def test_a_draft_that_vanishes_between_the_look_and_the_send_is_not_sent(
     mail_auth.gmail.fail(
         SEND, httpx.Response(404, json={"error": {"errors": [{"reason": "notFound"}]}})
     )
-    assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.DRAFT_CHANGED
+    vanished = await send(mail_auth, draft_id, seal)
+    assert (vanished.outcome, vanished.detail) == (SendOutcome.DRAFT_CHANGED, "gone")
     assert went_out(mail_auth) == []
     # Certain: Gmail said that there is no such draft. The send is over as not sent.
     assert await on_record(bench, sends) == [("not_sent", None)]
@@ -684,11 +696,11 @@ async def test_a_mailbox_that_does_not_answer_before_the_send_began_no_send(
     mail_auth.gmail.fail("drafts.get", httpx.Response(503, text="<html>down</html>"))
     assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.NO_ANSWER
 
-    async def never(self: GmailProvider, reply: Any, draft: str) -> bool:
+    async def never(self: GmailProvider, reply: Any, draft: str) -> str | None:
         await asyncio.sleep(30)
-        return True
+        return None
 
-    monkeypatch.setattr(GmailProvider, "holds_draft", never)
+    monkeypatch.setattr(GmailProvider, "draft_differs", never)
     impatient = MailSendActivities(
         space=mail_auth.space,
         engine=mail_auth.engine,
@@ -847,7 +859,8 @@ async def test_an_icloud_draft_that_is_gone_from_the_drafts_is_not_sent(
     seal = (await show(mail_auth, draft_id)).seal
     with mail_auth.imap.lock:
         mail_auth.imap.folders[imap_fake.DRAFTS].messages.clear()
-    assert (await send(mail_auth, draft_id, seal)).outcome is SendOutcome.DRAFT_CHANGED
+    gone = await send(mail_auth, draft_id, seal)
+    assert (gone.outcome, gone.detail) == (SendOutcome.DRAFT_CHANGED, "gone")
     # The sending server was not even connected to.
     assert mail_auth.smtp.commands == []
     assert await on_record(bench, apple) == []

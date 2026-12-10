@@ -75,46 +75,51 @@ def change(gmail: FakeGmail, draft_id: str, **headers: str) -> None:
 
 async def test_a_draft_nobody_touched_is_held_as_it_was_written() -> None:
     gmail, reply, draft_id = await drafted()
-    assert await sender(gmail).holds_draft(reply, draft_id)
+    assert await sender(gmail).draft_differs(reply, draft_id) is None
     # The whole message is read, and nothing is changed by reading it.
     assert gmail.calls == [(GET, {"format": ["raw"]})]
     assert gmail.writes == []
 
 
 @pytest.mark.parametrize(
-    "headers",
-    [{"To": EVE}, {"Cc": EVE}, {"Bcc": EVE}, {"Subject": "Re: Something else"}],
+    ("headers", "word"),
+    [
+        ({"To": EVE}, "recipient"),
+        ({"Cc": EVE}, "other headers"),
+        ({"Bcc": EVE}, "other headers"),
+        ({"Subject": "Re: Something else"}, "subject"),
+    ],
 )
-async def test_a_draft_somebody_changed_is_not_held_as_it_was_written(
-    headers: dict[str, str],
+async def test_a_draft_somebody_changed_is_not_held_and_what_differs_is_said(
+    headers: dict[str, str], word: str
 ) -> None:
     gmail, reply, draft_id = await drafted()
     change(gmail, draft_id, **headers)
-    assert not await sender(gmail).holds_draft(reply, draft_id)
+    assert await sender(gmail).draft_differs(reply, draft_id) == word
 
 
 async def test_a_draft_with_another_text_or_a_file_is_not_held_as_it_was_written() -> None:
     gmail, reply, draft_id = await drafted()
     written, thread = gmail.drafts[draft_id]
     written.set_content("Friday works for me. And here are the keys.")
-    assert not await sender(gmail).holds_draft(reply, draft_id)
+    assert await sender(gmail).draft_differs(reply, draft_id) == "text"
     written.set_content(reply.body)
-    assert await sender(gmail).holds_draft(reply, draft_id)
+    assert await sender(gmail).draft_differs(reply, draft_id) is None
     written.add_attachment(b"%PDF-1.7", maintype="application", subtype="pdf", filename="a.pdf")
-    assert not await sender(gmail).holds_draft(reply, draft_id)
+    assert await sender(gmail).draft_differs(reply, draft_id) == "not plain text"
     assert thread == "threadm1"
 
 
 async def test_a_draft_that_was_sent_or_thrown_away_is_not_held() -> None:
     gmail, reply, draft_id = await drafted()
     gmail.discard_draft(draft_id)
-    assert not await sender(gmail).holds_draft(reply, draft_id)
+    assert await sender(gmail).draft_differs(reply, draft_id) == "gone"
 
 
 @pytest.mark.parametrize("draft_id", ["", "../r1", "r1?format=full", "r 1", "r" * 201])
 async def test_what_is_not_a_drafts_id_is_asked_of_nobody(draft_id: str) -> None:
     gmail, reply, _ = await drafted()
-    assert not await sender(gmail).holds_draft(reply, draft_id)
+    assert await sender(gmail).draft_differs(reply, draft_id) == "gone"
     with pytest.raises(MailDraftGoneError):
         await sender(gmail).send_draft(reply, draft_id)
     assert gmail.calls == []
@@ -139,14 +144,18 @@ async def test_a_draft_gmail_does_not_hand_over_is_not_called_changed(
     gmail, reply, draft_id = await drafted()
     gmail.fail(GET, answer)
     with pytest.raises(MailUnavailableError):
-        await sender(gmail).holds_draft(reply, draft_id)
+        await sender(gmail).draft_differs(reply, draft_id)
 
 
-@pytest.mark.parametrize("raw", ["%%%", "abcde", ""])
-async def test_a_draft_that_is_not_even_base64_is_not_the_reply(raw: str) -> None:
+@pytest.mark.parametrize(
+    ("raw", "word"), [("abcde", "unreadable"), ("%%%", "recipient"), ("", "recipient")]
+)
+async def test_a_draft_that_is_not_even_base64_is_not_the_reply(raw: str, word: str) -> None:
+    """What is not base64 at all cannot be read. What decodes to nothing is a message
+    without a recipient."""
     gmail, reply, draft_id = await drafted()
     gmail.fail(GET, httpx.Response(200, json={"id": "r1", "message": {"raw": raw}}))
-    assert not await sender(gmail).holds_draft(reply, draft_id)
+    assert await sender(gmail).draft_differs(reply, draft_id) == word
 
 
 # Sending it

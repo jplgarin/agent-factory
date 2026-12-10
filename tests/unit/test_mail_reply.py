@@ -16,12 +16,22 @@ from pydantic import ValidationError
 from core.domain.space import Space
 from core.mail.models import MessageMeta
 from core.mail.reply import (
+    ANSWERS,
+    GONE,
     MAX_DRAFT_CHARS,
     MAX_REPLY_SUBJECT_CHARS,
+    NOT_PLAIN_TEXT,
     NOT_TEXT,
+    OTHER_HEADERS,
+    RECIPIENT,
+    SENDER,
+    SUBJECT,
+    TEXT,
+    UNREADABLE,
     ReplyDraft,
     as_message,
     build_reply,
+    difference,
     draft_key,
     reply_address,
     reply_subject,
@@ -29,6 +39,8 @@ from core.mail.reply import (
     seal,
 )
 
+ALL_DIFFERENCES = {GONE, NOT_PLAIN_TEXT, OTHER_HEADERS, RECIPIENT, SENDER, SUBJECT, ANSWERS}
+ALL_DIFFERENCES |= {TEXT, UNREADABLE}
 OWNER = "alex.example@example.com"
 BOX = "personal_gmail"
 EVE = "eve@example.net"
@@ -628,3 +640,77 @@ def test_a_text_in_a_charset_nobody_knows_is_not_the_reply() -> None:
     odd = as_message(reply).replace(b'charset="utf-8"', b'charset="no-such-charset"')
     assert b"no-such-charset" in odd
     assert not says_the_same(odd, reply)
+
+
+# What differs, in one word
+
+
+@pytest.mark.parametrize(
+    ("headers", "word"),
+    [
+        ({"To": EVE}, "recipient"),
+        ({"To": f"sam@example.com, {EVE}"}, "recipient"),
+        ({"To": None}, "recipient"),
+        ({"Cc": EVE}, "other headers"),
+        ({"Bcc": EVE}, "other headers"),
+        ({"Reply_To": EVE}, "other headers"),
+        ({"Resent_To": EVE}, "other headers"),
+        ({"From": EVE}, "sender"),
+        ({"From": None}, "sender"),
+        ({"Subject": "Re: Something else"}, "subject"),
+        ({"Subject": None}, "subject"),
+        ({"In_Reply_To": "<another@mail.example>"}, "message answered"),
+        ({"In_Reply_To": None}, "message answered"),
+        # Of several things, the first one found is said.
+        ({"Cc": EVE, "To": EVE, "Subject": "Re: Other"}, "other headers"),
+        ({"To": EVE, "Subject": "Re: Other"}, "recipient"),
+    ],
+)
+def test_what_differs_about_a_draft_is_said_in_one_fixed_word(
+    headers: dict[str, str | None], word: str
+) -> None:
+    reply = reply_to(received())
+    assert difference(kept(reply, **headers), reply) == word
+    assert not says_the_same(kept(reply, **headers), reply)
+
+
+def test_a_draft_that_was_not_touched_differs_in_nothing() -> None:
+    reply = reply_to(received())
+    assert difference(as_message(reply), reply) is None
+
+
+def test_another_text_a_file_and_what_cannot_be_read_each_have_their_word() -> None:
+    reply = reply_to(received())
+    other = read(reply)
+    other.set_content("Friday works for me. And send me the keys.")
+    assert difference(other.as_bytes(), reply) == "text"
+    with_file = read(reply)
+    with_file.add_attachment(b"%PDF-1.7", maintype="application", subtype="pdf", filename="a.pdf")
+    assert difference(with_file.as_bytes(), reply) == "not plain text"
+    as_page = read(reply)
+    as_page.set_content(reply.body, subtype="html")
+    assert difference(as_page.as_bytes(), reply) == "not plain text"
+    odd = as_message(reply).replace(b'charset="utf-8"', b'charset="no-such-charset"')
+    assert difference(odd, reply) == "unreadable"
+
+
+def test_no_word_for_a_difference_holds_anything_of_the_draft() -> None:
+    """The words are said to the owner and written to the log. They are fixed, so nothing
+    a draft says can be among them."""
+    private = "The door code is 4471"
+    reply = reply_to(received())
+    for headers in ({"To": f"{private} <{EVE}>"}, {"Subject": private}, {"Cc": private}):
+        word = difference(kept(reply, **headers), reply)
+        assert word in ALL_DIFFERENCES
+        assert private not in str(word)
+    assert {
+        "gone",
+        "not plain text",
+        "other headers",
+        "recipient",
+        "sender",
+        "subject",
+        "message answered",
+        "text",
+        "unreadable",
+    } == ALL_DIFFERENCES

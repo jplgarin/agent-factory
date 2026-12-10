@@ -158,7 +158,7 @@ async def test_a_draft_nobody_touched_is_held_and_looking_changes_nothing(
     draft_id = await drafted(imap, reply)
     before = kept(imap, DRAFTS)
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
     # Read-only: the folder was not opened for writing, and nothing was stored.
     assert imap.verbs() <= READING
     assert kept(imap, DRAFTS) == before
@@ -173,7 +173,7 @@ async def test_a_draft_that_was_sent_or_thrown_away_by_hand_is_not_held(
     with imap.lock:
         imap.folders[DRAFTS].messages.clear()
     async with sending(imap, smtp) as sender:
-        assert not await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) == "gone"
         # And what was not found is not sent, whoever asks.
         with pytest.raises(MailDraftGoneError):
             await sender.send_draft(reply, draft_id)
@@ -182,10 +182,15 @@ async def test_a_draft_that_was_sent_or_thrown_away_by_hand_is_not_held(
 
 
 @pytest.mark.parametrize(
-    "headers", [{"To": "eve@example.net"}, {"Cc": "eve@example.net"}, {"Subject": "Re: Other"}]
+    ("headers", "word"),
+    [
+        ({"To": "eve@example.net"}, "recipient"),
+        ({"Cc": "eve@example.net"}, "other headers"),
+        ({"Subject": "Re: Other"}, "subject"),
+    ],
 )
 async def test_a_draft_saved_again_with_something_changed_is_not_held(
-    imap: FakeImap, smtp: FakeSmtp, headers: dict[str, str]
+    imap: FakeImap, smtp: FakeSmtp, headers: dict[str, str], word: str
 ) -> None:
     """A mail program that saves a changed draft may keep its Message-ID. Finding the
     name is not enough: what is found is read."""
@@ -195,7 +200,7 @@ async def test_a_draft_saved_again_with_something_changed_is_not_held(
         imap.folders[DRAFTS].messages.clear()
     imap.deliver(DRAFTS, raw=changed(reply, **headers), flags=(DRAFT, SEEN), days_old=0)
     async with sending(imap, smtp) as sender:
-        assert not await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) == word
     assert smtp.commands == []
 
 
@@ -210,7 +215,7 @@ async def test_of_a_changed_copy_and_the_draft_itself_the_draft_is_the_one_held(
     )
     await drafted(imap, reply)
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, "drafts.13.1")
+        assert await sender.draft_differs(reply, "drafts.13.1") is None
         await sender.send_draft(reply, "drafts.13.1")
         assert await sender.file_sent(reply, "drafts.13.1") is True
     # The changed copy is somebody's own work. It stays, and it was not what went out.
@@ -227,7 +232,7 @@ async def test_a_folder_that_was_numbered_anew_still_holds_the_draft(
         imap.folders[DRAFTS].uidvalidity += 1
     async with sending(imap, smtp) as sender:
         # Not where the record says, and there all the same.
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         await sender.send_draft(reply, draft_id)
         assert await sender.file_sent(reply, draft_id) is True
     assert kept(imap, DRAFTS) == {}
@@ -238,7 +243,7 @@ async def test_a_mailbox_without_a_folder_for_drafts_holds_none(smtp: FakeSmtp) 
     with FakeImap(folders=folders) as imap:
         async with sending(imap, smtp) as sender:
             with pytest.raises(MailError):
-                await sender.holds_draft(reply_to(), "drafts.13.1")
+                await sender.draft_differs(reply_to(), "drafts.13.1")
     assert smtp.commands == []
 
 
@@ -251,7 +256,7 @@ async def test_the_reply_goes_out_to_the_one_it_was_written_to_as_it_was_shown(
     reply = reply_to("Friday works for me.\nSee you at one.")
     draft_id = await drafted(imap, reply)
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         assert await sender.send_draft(reply, draft_id) is None
     (taken,) = smtp.taken
     # One recipient, named by code when the draft was written. From the mailbox itself.
@@ -287,7 +292,7 @@ async def test_a_refusal_by_the_sending_server_is_certain_and_leaves_the_mailbox
     before = kept(imap, DRAFTS), kept(imap, SENT)
     smtp.refuse = smtp_fake.RECIPIENT
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         with pytest.raises(MailNotSentError, match="recipient refused 550"):
             await sender.send_draft(reply, draft_id)
         # Nothing went out, so there is nothing to file: the draft stays a draft.
@@ -303,7 +308,7 @@ async def test_no_answer_from_the_sending_server_is_not_called_a_refusal(
     draft_id = await drafted(imap, reply)
     smtp.silent = smtp_fake.TAKEN_AND_SILENT
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         with pytest.raises(MailUnavailableError) as cut_off:
             await sender.send_draft(reply, draft_id)
         assert not isinstance(cut_off.value, MailNotSentError)
@@ -326,7 +331,7 @@ async def test_after_a_send_the_message_is_in_sent_mail_and_the_draft_out_of_the
     marked = imap.deliver(DRAFTS, subject="On its way out", flags=(DRAFT, DELETED), days_old=0)
     draft_id = await drafted(imap, reply)
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         await sender.send_draft(reply, draft_id)
         assert await sender.file_sent(reply, draft_id) is True
     # In sent mail: what went out, byte for byte, marked as read and not as a draft.
@@ -349,7 +354,7 @@ async def test_a_server_that_kept_what_it_sent_is_not_given_a_second_copy(
     reply = reply_to()
     draft_id = await drafted(imap, reply)
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         await sender.send_draft(reply, draft_id)
         # The server files what it sends, as some do.
         imap.deliver(SENT, raw=smtp.taken[0].message, flags=(SEEN,), days_old=0)
@@ -369,7 +374,7 @@ async def test_a_server_that_cannot_remove_one_message_keeps_the_draft(
     marked = imap.deliver(DRAFTS, subject="On its way out", flags=(DRAFT, DELETED), days_old=0)
     imap.after_login = tuple(word for word in imap.after_login if word != "UIDPLUS")
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         await sender.send_draft(reply, draft_id)
         assert await sender.file_sent(reply, draft_id) is False
     # The message is in sent mail all the same.
@@ -386,7 +391,7 @@ async def test_a_draft_is_not_taken_out_while_the_message_is_not_in_sent_mail(
     draft_id = await drafted(imap, reply)
     imap.failing["APPEND"] = "NO [OVERQUOTA] Quota exceeded"
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         await sender.send_draft(reply, draft_id)
         with pytest.raises(MailError):
             await sender.file_sent(reply, draft_id)
@@ -405,7 +410,7 @@ async def test_a_mailbox_without_a_folder_of_sent_mail_keeps_the_draft(smtp: Fak
     with FakeImap(folders=folders) as imap:
         draft_id = await drafted(imap, reply)
         async with sending(imap, smtp) as sender:
-            assert await sender.holds_draft(reply, draft_id)
+            assert await sender.draft_differs(reply, draft_id) is None
             await sender.send_draft(reply, draft_id)
             assert await sender.file_sent(reply, draft_id) is False
         assert len(kept(imap, DRAFTS)) == 1
@@ -420,7 +425,7 @@ async def test_a_draft_somebody_took_out_meanwhile_is_tidied_all_the_same(
     reply = reply_to()
     draft_id = await drafted(imap, reply)
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         await sender.send_draft(reply, draft_id)
         with imap.lock:
             imap.folders[DRAFTS].messages.clear()
@@ -435,7 +440,7 @@ async def test_a_folder_numbered_anew_after_the_look_keeps_its_messages(
     reply = reply_to()
     draft_id = await drafted(imap, reply)
     async with sending(imap, smtp) as sender:
-        assert await sender.holds_draft(reply, draft_id)
+        assert await sender.draft_differs(reply, draft_id) is None
         await sender.send_draft(reply, draft_id)
         with imap.lock:
             imap.folders[DRAFTS].uidvalidity += 1
