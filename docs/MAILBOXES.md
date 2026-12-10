@@ -34,6 +34,9 @@ mailboxes:
     # Optional. Left out, the mailbox is in shadow mode: the mail tools record what they
     # would change and change nothing. This line lets them change the mailbox:
     # shadow: false
+    # Optional. Left out, nothing is sent from the mailbox. This line lets the owner have
+    # a draft of it sent with `af mail send`. It needs `shadow: false` too:
+    # sending: true
   - id: personal_icloud
     provider: icloud
     address: alex.example@example.org
@@ -56,6 +59,10 @@ mailboxes:
   file is read each time, the line counts from the next call of a tool, and
   `af mailboxes` shows the mailbox as `LIVE`. What the tools then do to an iCloud mailbox
   is not what they do to a Gmail mailbox: it has folders and no labels.
+- **Nothing is sent from a mailbox unless its entry says `sending: true`**
+  ([MAIL_SENDING.md](MAIL_SENDING.md)), and nothing while it is in shadow mode. The line
+  lets the owner send a draft with a command. It gives no agent anything. `af mailboxes`
+  shows such a mailbox as `SENDING ON`.
 
 ## Secrets in the database
 

@@ -18,12 +18,19 @@ An iCloud mailbox has an app-specific password, which the worker is given in `.e
 command has the worker log in with it once and says what the mail server answered:
 
     af --space personal mailbox check personal_icloud
+
+An agent writes drafts into a mailbox and can send nothing. These two commands show you the
+drafts and send the one you say, after showing you who it goes to and all of what it says:
+
+    af --space personal mail drafts
+    af --space personal mail send <draft id>
 """
 
 import argparse
 import json
 import os
 import platform
+import re
 import sys
 import uuid
 import webbrowser
@@ -41,8 +48,18 @@ TIMEOUT_S = 30.0
 AUTH_TIMEOUT_S = 60.0
 # The gateway waits for the space's worker, which logs in to a mail server.
 CHECK_TIMEOUT_S = 90.0
+# The gateway waits for the space's worker, which asks the mailbox to send.
+SEND_TIMEOUT_S = 90.0
 ICLOUD = "icloud"
+# A draft's ID, or the first characters of one.
+DRAFT_ID_START = re.compile(r"[0-9a-f]{8,64}")
+# How much of a draft's ID is shown. It is enough to name the draft.
+SHOWN_ID_CHARS = 12
+# What you type to have a draft sent.
+SEND_WORD = "send"
+RULE = "-" * 60
 Printer = Callable[[str], None]
+Asker = Callable[[str], str]
 
 
 class CliError(Exception):
@@ -99,6 +116,12 @@ def _parser() -> argparse.ArgumentParser:
     check = actions.add_parser("check", help="log in to an iCloud mailbox once")
     check.add_argument("mailbox_id", help="for example personal_icloud")
     commands.add_parser("mailboxes", help="how each mailbox of the space is doing")
+
+    mail = commands.add_parser("mail", help="see the drafts in your mailboxes, and send one")
+    mails = mail.add_subparsers(dest="action", required=True)
+    mails.add_parser("drafts", help="the drafts your mailboxes were given")
+    send = mails.add_parser("send", help="read one draft and, if you say so, send it")
+    send.add_argument("draft_id", help="from `af mail drafts`: a draft's ID or its beginning")
     return parser
 
 
@@ -143,6 +166,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "GET", "/mailboxes", None
     if args.command == "mailbox":
         return "POST", f"/mailboxes/{args.mailbox_id}/check", None
+    if args.command == "mail":
+        return "GET", "/mail/drafts", None
     return "GET", "/pauses", None
 
 
@@ -174,6 +199,9 @@ def _mailbox_line(mailbox: dict[str, Any]) -> str:
     shadow = mailbox.get("shadow")
     if shadow is not None:
         parts.append("shadow mode" if shadow else "LIVE")
+    if mailbox.get("sending"):
+        # Nothing is sent from a mailbox in shadow mode, whatever this says.
+        parts.append("SENDING ON" if shadow is False else "sending on, unused in shadow mode")
     if mailbox["last_run_at"] is None:
         return "  ".join([*parts, "not synced yet"])
     parts.append(f"{mailbox['messages']} messages")
@@ -255,8 +283,102 @@ def _check_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _visible(text: str) -> str:
+    """A text with nothing in it that a terminal would act on or leave unseen. What you
+    approve has to be all of what is sent, so a character that does not show is written
+    out as its number."""
+    return "".join(c if c.isprintable() or c in "\n\t" else f"\\u{ord(c):04x}" for c in text)
+
+
+_SEND_STATES = {
+    None: "not sent",
+    "sent": "SENT",
+    "not_sent": "not sent (refused once)",
+    "asked": "NOT KNOWN whether it was sent",
+}
+
+
+def _draft_line(draft: dict[str, Any]) -> str:
+    parts = [draft["draft_id"][:SHOWN_ID_CHARS], draft["mailbox_id"], draft["made_at"]]
+    if draft.get("to") is None:
+        parts.append("can no longer be shown")
+    else:
+        parts += [f"to {_visible(draft['to'])}", json.dumps(_visible(draft["subject"] or ""))]
+    parts.append(_SEND_STATES.get(draft.get("send_state"), "?"))
+    return "  ".join(parts)
+
+
+def _shown_lines(shown: dict[str, Any]) -> list[str]:
+    """A draft as its recipient would get it."""
+    return [
+        f"draft {shown['draft_id'][:SHOWN_ID_CHARS]} in {shown['mailbox_id']}",
+        f"from:     {_visible(shown['sender'])}",
+        f"to:       {_visible(shown['to'])}",
+        f"subject:  {_visible(shown['subject'])}",
+        RULE,
+        *_visible(shown["body"]).split("\n"),
+        RULE,
+    ]
+
+
+_LOOK = "Look in the mailbox's sent mail."
+_SEND_SENTENCES = {
+    "sent": "sent",
+    "not_configured": "NOT SENT: the worker cannot read the space's mailboxes file",
+    "unknown_mailbox": "NOT SENT: the draft's mailbox is no longer in mailboxes.yaml",
+    "not_kept": (
+        "NOT SENT: this draft can no longer be shown in full. The message it answers has"
+        " left the copy of the mailbox, or its text was deleted. Send it from your mail"
+        " program."
+    ),
+    "shadow_mode": "NOT SENT: {mailbox} is in shadow mode, and nothing is sent from it",
+    "sending_off": (
+        "NOT SENT: sending is switched off for {mailbox}."
+        " Add `sending: true` for it in mailboxes.yaml to switch it on."
+    ),
+    "not_supported": "NOT SENT: nothing sends from this kind of mailbox yet",
+    "not_as_shown": (
+        "NOT SENT: what would be sent is no longer what you were shown. Look at it again."
+    ),
+    "draft_changed": (
+        "NOT SENT: the mailbox no longer holds this draft as it was written."
+        " It was changed, sent or thrown away there."
+    ),
+    "already_sent": "NOT SENT AGAIN: this draft was already sent",
+    "earlier_unknown": (
+        "NOT SENT: an earlier send of this draft was cut off, and it is not known whether"
+        f" the message went out. {_LOOK} If it is not there, send the draft from your"
+        " mail program."
+    ),
+    "not_sent": "NOT SENT: the provider refused it{detail}. Nothing went out.",
+    "unknown": (
+        "NOT KNOWN: the send was cut off, and it is not known whether the message went out."
+        f" {_LOOK} This draft is not sent again from here."
+    ),
+    "no_access": (
+        "NOT SENT: the mailbox cannot be reached with the access this system holds{detail}."
+        " See `af mailboxes`."
+    ),
+    "no_answer": "NOT SENT: the provider did not answer{detail}. Try again later.",
+}
+
+
+def _outcome_line(answer: dict[str, Any]) -> str:
+    """How a send, or a look at a draft, ended."""
+    outcome = answer.get("outcome")
+    detail = f" ({answer['detail']})" if answer.get("detail") else ""
+    sentence = _SEND_SENTENCES.get(str(outcome), f"NOT SENT: {outcome}")
+    return sentence.format(mailbox=answer.get("mailbox_id") or "the mailbox", detail=detail)
+
+
 def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
+    if args.command == "mail" and args.action == "send":
+        return [_outcome_line(answer)]
+    if args.command == "mail":
+        return [_draft_line(draft) for draft in answer["drafts"]] or [
+            "no drafts in the mailboxes of this space"
+        ]
     if args.command == "mailbox" and args.action == "check":
         return _check_lines(args, answer)
     if args.command == "mailbox":
@@ -352,6 +474,53 @@ def _authorise(
     )
 
 
+def _send_draft(
+    args: argparse.Namespace,
+    http: httpx.Client,
+    headers: dict[str, str],
+    out: Printer,
+    ask: Asker,
+) -> httpx.Response | None:
+    """Show one draft and send it if the owner says so. None if he left it.
+
+    The send is asked for under the seal the draft was shown under. If the draft is not
+    the same any more by the time the worker looks, nothing is sent."""
+    if DRAFT_ID_START.fullmatch(args.draft_id) is None:
+        raise CliError("a draft's ID is at least 8 characters of the ones `af mail drafts` shows")
+    looked = http.get(f"/mail/drafts/{args.draft_id}", headers=headers, timeout=TIMEOUT_S)
+    if looked.status_code >= 400:
+        return looked
+    shown = looked.json()
+    if shown["outcome"] != "ok":
+        raise FailedError(_outcome_line(shown))
+    for line in _shown_lines(shown):
+        out(line)
+    # Said before the question, so that nobody is asked about a send that cannot happen.
+    stopped = (
+        "already_sent"
+        if shown["send_state"] == "sent"
+        else "earlier_unknown"
+        if shown["send_state"] == "asked"
+        else "shadow_mode"
+        if shown["shadow"]
+        else "sending_off"
+        if not shown["sending"]
+        else None
+    )
+    if stopped is not None:
+        raise FailedError(_outcome_line(shown | {"outcome": stopped}))
+    answer = ask(f"Type {SEND_WORD} to send this to {_visible(shown['to'])}: ")
+    if answer.strip() != SEND_WORD:
+        out("not sent: left as a draft")
+        return None
+    return http.post(
+        f"/mail/drafts/{shown['draft_id']}/send",
+        json={"seal": shown["seal"]},
+        headers=headers,
+        timeout=SEND_TIMEOUT_S,
+    )
+
+
 def _inside_wsl(release: str | None = None, environ: Mapping[str, str] | None = None) -> bool:
     """Whether this is Linux running inside Windows (WSL). It has no browser of its own:
     trying to open one only prints a failure. The address is copied into the browser of
@@ -369,6 +538,7 @@ def main(
     err: Printer = lambda line: print(line, file=sys.stderr),
     open_browser: Callable[[str], object] = webbrowser.open,
     inside_wsl: Callable[[], bool] = _inside_wsl,
+    ask: Asker = input,
 ) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -378,6 +548,11 @@ def main(
         with client or httpx.Client(base_url=args.url, timeout=TIMEOUT_S) as http:
             if args.command == "mailbox" and args.action == "auth":
                 response = _authorise(args, http, headers, out, open_browser, inside_wsl)
+            elif args.command == "mail" and args.action == "send":
+                answered = _send_draft(args, http, headers, out, ask)
+                if answered is None:
+                    return 0
+                response = answered
             else:
                 method, path, body = _request(args)
                 wait = CHECK_TIMEOUT_S if args.command == "mailbox" else TIMEOUT_S
@@ -402,6 +577,9 @@ def main(
         [json.dumps(answer, indent=2, sort_keys=True)] if args.json else _lines(args, answer)
     ):
         out(line)
+    if args.command == "mail" and args.action == "send":
+        # The gateway answered, and the answer may be that nothing was sent.
+        return 0 if isinstance(answer, dict) and answer.get("outcome") == "sent" else 1
     if args.command == "mailbox" and args.action == "check":
         # The gateway answered, and the answer may be that the server said no.
         usable = isinstance(answer, dict) and (answer.get("outcome"), answer.get("sent"))

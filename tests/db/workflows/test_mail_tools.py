@@ -1908,7 +1908,12 @@ async def reading(
                 channel=bench.channel,
             )
             async with build_worker(
-                env.client, space, activities, mail_auth.activities, mail_auth.sync
+                env.client,
+                space,
+                activities,
+                mail_auth.activities,
+                mail_auth.sync,
+                mail_auth.sending,
             ):
                 changed = vars(bench) | {"catalog": catalog, "activities": activities}
                 yield Harness(**changed, env=env, client=env.client)

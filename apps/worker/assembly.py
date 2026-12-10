@@ -19,6 +19,7 @@ from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import (
     GoogleAccess,
     ImapAccess,
@@ -231,6 +232,22 @@ def build_mail_tools(settings: WorkerSettings, engine: AsyncEngine, parts: MailP
         imap=parts.imap,
     )
     return MailTools(space=settings.space, engine=engine, reach=reach)
+
+
+def build_mail_sending(
+    settings: WorkerSettings, engine: AsyncEngine, parts: MailParts
+) -> MailSendActivities:
+    """What shows the owner this space's drafts and sends the one he approves, with the
+    same access to its mailboxes as its sync. No tool server is given this."""
+    reach = MailReach(
+        space=settings.space,
+        engine=engine,
+        mailboxes=parts.mailboxes,
+        access=parts.access,
+        http=parts.http,
+        imap=parts.imap,
+    )
+    return MailSendActivities(space=settings.space, engine=engine, reach=reach)
 
 
 def build_tool_servers(

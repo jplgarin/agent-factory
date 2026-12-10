@@ -28,6 +28,7 @@ FUNCTIONS = {
     "approval_expire",
     "tool_effects_finished_is_final",
     "runs_progress_is_ordered",
+    "mail_send_step",
 }
 
 

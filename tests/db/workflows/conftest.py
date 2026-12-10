@@ -32,6 +32,7 @@ from apps.gateway.runs import TemporalRuns
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailReach, MailSyncActivities
 from apps.worker.mail_tools import MailTools
 from apps.worker.mailbox_auth import MailboxAuthActivities
@@ -400,6 +401,8 @@ class MailAuth:
     # with the same access as its sync.
     reached: ImapAccess
     tools: MailTools
+    # What shows the owner the space's drafts and sends the one he approves.
+    sending: MailSendActivities
 
     def reach(self, **changes: Any) -> MailReach:
         """How the worker reaches its mailboxes, with something about it changed."""
@@ -437,8 +440,16 @@ class MailAuth:
 
     def set_shadow(self, mailbox_id: str, shadow: bool) -> None:
         """What the owner does by changing `shadow:` in the space's configuration."""
+        self.change(mailbox_id, shadow=shadow)
+
+    def set_sending(self, mailbox_id: str, sending: bool) -> None:
+        """What the owner does by changing `sending:` in the space's configuration."""
+        self.change(mailbox_id, sending=sending)
+
+    def change(self, mailbox_id: str, **settings: Any) -> None:
+        """What the owner does by changing anything about a mailbox in the configuration."""
         at = next(i for i, mailbox in enumerate(self.mailboxes) if mailbox.id == mailbox_id)
-        changed = self.mailboxes[at].model_dump() | {"shadow": shadow}
+        changed = self.mailboxes[at].model_dump() | settings
         self.mailboxes[at] = Mailbox.model_validate(changed)
 
     async def authorise(self, mailbox_id: str, refresh_token: str = REFRESH_TOKEN) -> None:
@@ -511,6 +522,7 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap) -> MailAuth
         gmail_http,
         reached,
         MailTools(space=space, engine=engine, reach=reach),
+        MailSendActivities(space=space, engine=engine, reach=reach),
     )
 
 
@@ -531,7 +543,12 @@ async def harness(
     env = await environment(time_skipping)
     try:
         async with build_worker(
-            env.client, bench.space, bench.activities, mail_auth.activities, mail_auth.sync
+            env.client,
+            bench.space,
+            bench.activities,
+            mail_auth.activities,
+            mail_auth.sync,
+            mail_auth.sending,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

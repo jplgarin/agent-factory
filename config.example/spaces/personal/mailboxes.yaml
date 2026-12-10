@@ -8,6 +8,10 @@ mailboxes:
     # would change and change nothing. This line lets them change the mailbox
     # (docs/MAIL_TOOLS.md):
     # shadow: false
+    # Optional. Left out, nothing is sent from the mailbox. This line lets the owner have
+    # a draft of it sent with `af mail send`, and needs `shadow: false` too
+    # (docs/MAIL_SENDING.md):
+    # sending: true
   - id: personal_icloud
     provider: icloud
     address: alex.example@example.org

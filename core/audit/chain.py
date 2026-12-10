@@ -36,6 +36,7 @@ class AuditEventType(StrEnum):
     DELEGATION = "delegation"
     PAUSE = "pause"
     MAILBOX_AUTH = "mailbox_auth"
+    MAIL_SEND = "mail_send"
 
 
 def canonical_json(value: dict[str, JsonValue]) -> str:

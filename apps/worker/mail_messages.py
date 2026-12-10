@@ -142,6 +142,9 @@ class MailboxState(_Message):
     # Shadow mode: the tools record what they would change in the mailbox and change
     # nothing. Off only where the owner switched it off in the configuration.
     shadow: bool = True
+    # Whether the owner may have a draft of the mailbox sent. On only where he switched
+    # it on in the configuration.
+    sending: bool = False
 
 
 class MailboxStates(_Message):

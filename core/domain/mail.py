@@ -40,6 +40,9 @@ class Mailbox(BaseModel):
     # Shadow mode (SPEC 5.2): what a tool would change in the mailbox is recorded, and
     # nothing is changed. It is on unless the owner switches it off in the configuration.
     shadow: bool = True
+    # Whether the owner may have a draft of this mailbox sent with `af mail send`. Off
+    # unless the owner switches it on in the configuration. No agent can send either way.
+    sending: bool = False
 
     @field_validator("address")
     @classmethod

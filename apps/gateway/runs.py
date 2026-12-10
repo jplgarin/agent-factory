@@ -17,6 +17,17 @@ from apps.worker.mail_messages import (
     MailboxStates,
     MailboxStatusRequest,
 )
+from apps.worker.mail_send_messages import (
+    DRAFTS_WORKFLOW,
+    SEND_WORKFLOW,
+    SHOW_WORKFLOW,
+    DraftSent,
+    DraftShown,
+    DraftsListed,
+    ListDrafts,
+    SendDraft,
+    ShowDraft,
+)
 from apps.worker.mailbox_messages import (
     BEGIN_WORKFLOW,
     COMPLETE_WORKFLOW,
@@ -35,6 +46,10 @@ MAILBOX_AUTH_COMPLETE_TIMEOUT = timedelta(seconds=45)
 MAILBOX_STATUS_TIMEOUT = timedelta(seconds=20)
 # The worker logs in to the mail server, which may take its time to refuse.
 MAILBOX_CHECK_TIMEOUT = timedelta(seconds=70)
+# The worker reads its database, and asks no provider.
+MAIL_DRAFTS_TIMEOUT = timedelta(seconds=20)
+# The worker asks the mailbox twice: whether it holds the draft, and to send it.
+MAIL_SEND_TIMEOUT = timedelta(seconds=70)
 
 
 class Runs(Protocol):
@@ -61,6 +76,18 @@ class Runs(Protocol):
 
     async def check_mailbox(self, request: CheckMailbox) -> MailboxChecked:
         """Ask the space's worker to log in to one of its mailboxes' server once."""
+        ...
+
+    async def list_drafts(self, request: ListDrafts) -> DraftsListed:
+        """Ask the space's worker which drafts its mailboxes were given."""
+        ...
+
+    async def show_draft(self, request: ShowDraft) -> DraftShown:
+        """Ask the space's worker for one draft as its recipient would get it."""
+        ...
+
+    async def send_draft(self, request: SendDraft) -> DraftSent:
+        """Have the space's worker send one draft, under the seal the owner approved."""
         ...
 
 
@@ -141,4 +168,42 @@ class TemporalRuns:
             task_queue=self._space.task_queue,
             result_type=MailboxChecked,
             execution_timeout=MAILBOX_CHECK_TIMEOUT,
+        )
+
+    async def list_drafts(self, request: ListDrafts) -> DraftsListed:
+        if request.space is not self._space:
+            raise ValueError("a space's drafts are asked about in that space")
+        return await self._client.execute_workflow(
+            DRAFTS_WORKFLOW,
+            request,
+            id=f"mail-drafts-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=DraftsListed,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def show_draft(self, request: ShowDraft) -> DraftShown:
+        if request.space is not self._space:
+            raise ValueError("a draft is shown in its own space")
+        return await self._client.execute_workflow(
+            SHOW_WORKFLOW,
+            request,
+            id=f"mail-draft-shown-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=DraftShown,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def send_draft(self, request: SendDraft) -> DraftSent:
+        if request.space is not self._space:
+            raise ValueError("a draft is sent in its own space")
+        return await self._client.execute_workflow(
+            SEND_WORKFLOW,
+            request,
+            # A name of its own each time: the note the worker writes before it sends is
+            # what keeps a draft from going out twice, and not this.
+            id=f"mail-draft-send-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=DraftSent,
+            execution_timeout=MAIL_SEND_TIMEOUT,
         )

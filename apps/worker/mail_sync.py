@@ -47,9 +47,11 @@ from core.mail.provider import (
     MailCredentialRefusedError,
     MailDrafter,
     MailError,
+    MailNotPossibleError,
     MailProvider,
     MailRateLimitedError,
     MailReader,
+    MailSender,
     MailUnavailableError,
     MailWriter,
 )
@@ -439,6 +441,16 @@ class MailReach:
         async with self._for_a_tool(mailbox, writer):
             yield writer
 
+    @asynccontextmanager
+    async def sending(
+        self, mailbox: Mailbox, mailboxes: Sequence[Mailbox]
+    ) -> AsyncIterator[MailSender]:
+        """Something to send a draft of the mailbox with. No mail tool is handed this:
+        it is for the owner's own request alone (apps/worker/mail_sending.py)."""
+        if mailbox.provider is MailProviderKind.ICLOUD:
+            raise MailNotPossibleError("nothing sends from this kind of mailbox yet")
+        yield self.gmail(mailbox)
+
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
@@ -617,6 +629,7 @@ class MailSyncActivities:
                     last_detail=summary.last_detail if summary else None,
                     messages=counts.get(mailbox.id, 0),
                     shadow=mailbox.shadow,
+                    sending=mailbox.sending,
                 )
             )
         return MailboxStates(mailboxes=tuple(states))

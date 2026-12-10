@@ -2,7 +2,8 @@
 test calls the real API. The JSON has the shape of Google's reference: `users.getProfile`,
 `users.messages.list` and `get` (in `metadata` and in `full` format), `users.history.list`,
 `users.labels.list`, and for the tools that change a mailbox `users.messages.modify`,
-`users.labels.create`, `users.drafts.create`, `users.drafts.list` and `users.drafts.get`.
+`users.labels.create`, `users.drafts.create`, `users.drafts.list` and `users.drafts.get`,
+and for the owner's send `users.drafts.send`.
 
 Where Google's pages say nothing, the fake does what a real mailbox was seen to do. A
 draft gets a Message-ID of Gmail's own, whatever the request carried: seen with the
@@ -85,6 +86,8 @@ class FakeGmail:
     )
     # The most drafts one listing hands over. Gmail's own limit is 500.
     draft_page_limit: int = 500
+    # Every message that left the mailbox, as it was sent.
+    sent: list[EmailMessage] = field(default_factory=list[EmailMessage])
     # Every request that changes something, as (method of the API, what it carried).
     writes: list[tuple[str, dict[str, Any]]] = field(
         default_factory=list[tuple[str, dict[str, Any]]]
@@ -320,13 +323,39 @@ class FakeGmail:
 
     def _draft_read(self, draft_id: str, params: dict[str, list[str]]) -> httpx.Response:
         """One draft with its message in `full` format: every header, and the text
-        inside the answer."""
-        assert params == {"format": ["full"]}, params
+        inside the answer. Or in `raw` format: the whole message as Gmail keeps it."""
+        assert params in ({"format": ["full"]}, {"format": ["raw"]}), params
         if draft_id not in self.drafts:
             return _error(404, "notFound", "Requested entity was not found.")
         written, _ = self.drafts[draft_id]
-        message = self._brief(f"of{draft_id}") | {"payload": payload_of(written)}
+        if params["format"] == ["raw"]:
+            raw = base64.urlsafe_b64encode(written.as_bytes()).decode("ascii")
+            message = self._brief(f"of{draft_id}") | {"raw": raw}
+        else:
+            message = self._brief(f"of{draft_id}") | {"payload": payload_of(written)}
         return httpx.Response(200, json={"id": draft_id, "message": message})
+
+    def _send_draft(self, body: dict[str, Any]) -> httpx.Response:
+        """`users.drafts.send`: the draft goes out as it is in the mailbox, to whoever
+        its headers name. It leaves the drafts and becomes a message of sent mail, in the
+        thread it was in."""
+        assert set(body) == {"id"}, body
+        if body["id"] not in self.drafts:
+            return _error(404, "notFound", "Requested entity was not found.")
+        written, thread = self.drafts.pop(body["id"])
+        self.delete(f"of{body['id']}")
+        self.sent.append(written)
+        sent_id = f"sent{len(self.sent)}"
+        self.deliver(
+            sent_id,
+            labels=("SENT",),
+            days_old=0,
+            sender=str(written["From"]),
+            to=str(written["To"]),
+            subject=str(written["Subject"]),
+        )
+        self.messages[sent_id]["threadId"] = thread or sent_id
+        return httpx.Response(200, json=self._brief(sent_id))
 
     def keep_draft(self, written: EmailMessage, thread: str | None) -> str:
         """Put a draft into the mailbox, as Gmail does for a request or as its owner
@@ -376,9 +405,11 @@ class FakeGmail:
             if modify
             else "drafts.create"
             if path == "/drafts"
+            else "drafts.send"
+            if path == "/drafts/send"
             else "labels.create"
         )
-        assert modify or path in ("/labels", "/drafts"), path
+        assert modify or path in ("/labels", "/drafts", "/drafts/send"), path
         body = json.loads(request.content)
         self.calls.append((method, {}))
         failure = self.planned.pop((method, self.count(method)), None)
@@ -394,6 +425,8 @@ class FakeGmail:
         self.writes.append((method, body))
         if method == "drafts.create":
             return self._draft(body)
+        if method == "drafts.send":
+            return self._send_draft(body)
         if modify is None:
             assert set(body) == {"name", "labelListVisibility", "messageListVisibility"}, body
             if body["name"].casefold() in {name.casefold() for name in SYSTEM_LABELS}:

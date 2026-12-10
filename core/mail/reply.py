@@ -17,11 +17,14 @@ understand is simply not answered.
 import hashlib
 import re
 from datetime import datetime
+from email import message_from_bytes
+from email.errors import MessageError
+from email.header import decode_header, make_header
 from email.headerregistry import HeaderRegistry, MessageIDHeader
 from email.message import EmailMessage
 from email.policy import SMTP, EmailPolicy
 from email.utils import format_datetime
-from typing import Self
+from typing import Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -100,6 +103,26 @@ def draft_key(space: Space, mailbox_id: str, provider_id: str, body: str) -> str
     for part in (space.value, mailbox_id, provider_id, body):
         encoded = part.encode()
         # Each part with its length, so that no two sets of parts read the same.
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+    return digest.hexdigest()
+
+
+def seal(reply: ReplyDraft) -> str:
+    """One word for everything of a reply that a recipient gets: who it is from and to,
+    what it is called, which message it answers and what it says. The owner approves a
+    reply under this word, and only a reply with the same word is sent."""
+    digest = hashlib.sha256()
+    for part in (
+        reply.key,
+        reply.sender,
+        reply.to,
+        reply.subject,
+        reply.message_id,
+        reply.in_reply_to or "",
+        reply.body,
+    ):
+        encoded = part.encode()
         digest.update(len(encoded).to_bytes(8, "big"))
         digest.update(encoded)
     return digest.hexdigest()
@@ -202,3 +225,56 @@ def as_message(reply: ReplyDraft, *, date: datetime | None = None) -> bytes:
         if b"In-Reply-To: " + named not in lines or b"References: " + named not in lines:
             raise ValueError("a Message-ID that was not written as it is")
     return written
+
+
+# Headers a reply never carries, and that would add a recipient to it or have its answer
+# go somewhere else.
+_NEVER_WRITTEN = frozenset({"cc", "bcc", "reply-to", "sender"})
+
+
+def _one_line(value: str) -> str:
+    return " ".join(value.split())
+
+
+def says_the_same(written: bytes, reply: ReplyDraft) -> bool:
+    """Whether a message, as a mailbox holds it, is still this reply and nothing more:
+    plain text, from the mailbox's own address to the one address the reply goes to,
+    with the same subject and the same text, in answer to the same message, and with no
+    header that names anybody else.
+
+    This is asked before a draft is sent. A draft somebody changed in a mail program,
+    gave a second recipient or a file, is not what the owner was shown, and the answer
+    is no. So is the answer for anything this cannot read."""
+    try:
+        message = message_from_bytes(written)
+        if message.is_multipart() or message.get_content_type() != "text/plain":
+            return False
+        if any(
+            name.lower() in _NEVER_WRITTEN or name.lower().startswith("resent-") for name in message
+        ):
+            # A header of this name, even an empty one, is not something this wrote.
+            return False
+        to, sender, subject = (
+            [str(value) for value in message.get_all(name) or []]
+            for name in ("To", "From", "Subject")
+        )
+        if len(to) != 1 or len(sender) != 1 or len(subject) != 1:
+            return False
+        # The addresses are read by this module's own two patterns, as a sender line is:
+        # a line that could hold a second address is not understood, and is refused.
+        if (reply_address(to[0]) or "").casefold() != reply.to.casefold():
+            return False
+        if (reply_address(sender[0]) or "").casefold() != reply.sender.casefold():
+            return False
+        if _one_line(str(make_header(decode_header(subject[0])))) != _one_line(reply.subject):
+            return False
+        answered = [_one_line(str(value)) for value in message.get_all("In-Reply-To") or []]
+        if answered != ([reply.in_reply_to] if reply.in_reply_to is not None else []):
+            return False
+        # One part, read with its transfer encoding undone: that is bytes.
+        content = cast(bytes, message.get_payload(decode=True))
+        text = content.decode(message.get_content_charset() or "utf-8")
+    except (ValueError, LookupError, TypeError, MessageError):
+        return False
+    # A mail server ends a line with two characters and a text with a line end.
+    return text_of(text).rstrip("\n") == reply.body.rstrip("\n")

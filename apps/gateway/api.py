@@ -25,6 +25,17 @@ from apps.worker.mail_messages import (
     MailboxStatusRequest,
     SyncOutcome,
 )
+from apps.worker.mail_send_messages import (
+    DRAFT_ID,
+    DRAFT_ID_START,
+    DraftSent,
+    DraftShown,
+    DraftsListed,
+    ListDrafts,
+    SendDraft,
+    SendOutcome,
+    ShowDraft,
+)
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from apps.worker.messages import ApprovalDecision, RunRequest
 from core.domain.approval import ApprovalStatus
@@ -119,6 +130,11 @@ class MailboxAuthCompleteIn(_Body):
 class MailboxAuthCompleteOut(_Body):
     mailbox_id: str
     outcome: AuthOutcome
+
+
+class SendIn(_Body):
+    # The word the owner was shown the draft under (`GET /mail/drafts/{draft_id}`).
+    seal: str = Field(pattern=DRAFT_ID)
 
 
 class MailboxesOut(_Body):
@@ -402,3 +418,61 @@ async def check_mailbox(
         )
     # Every other ending is an answer to the question that was asked.
     return checked
+
+
+def _drafts_unanswered(space: Space, step: str) -> HTTPException:
+    log.exception("mail_drafts_unanswered", space=space.value, step=step)
+    return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer")
+
+
+@router.get("/mail/drafts")
+async def mail_drafts(gateway: Caller) -> DraftsListed:
+    """The drafts the mailboxes of the token's space were given, newest first. This is
+    the owner's own mail: who each draft goes to and what it is called. The gateway
+    holds none of it. It asks the space's worker."""
+    try:
+        listed = await gateway.runs.list_drafts(ListDrafts(space=gateway.space))
+    except Exception:
+        raise _drafts_unanswered(gateway.space, "list") from None
+    if not listed.configured:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, {"outcome": SendOutcome.NOT_CONFIGURED.value}
+        )
+    return listed
+
+
+@router.get("/mail/drafts/{draft_id}")
+async def mail_draft(
+    draft_id: Annotated[str, Path(pattern=DRAFT_ID_START)], gateway: Caller
+) -> DraftShown:
+    """One draft as its recipient would get it, and the seal a send of it is asked for
+    under. `draft_id` may be the beginning of a draft's ID, if only one begins so."""
+    try:
+        shown = await gateway.runs.show_draft(ShowDraft(space=gateway.space, draft_id=draft_id))
+    except Exception:
+        raise _drafts_unanswered(gateway.space, "show") from None
+    if shown.outcome is SendOutcome.NO_SUCH_DRAFT:
+        raise _not_found("draft")
+    if shown.outcome is SendOutcome.AMBIGUOUS:
+        raise HTTPException(status.HTTP_409_CONFLICT, {"outcome": shown.outcome.value})
+    return shown
+
+
+@router.post("/mail/drafts/{draft_id}/send")
+async def send_mail_draft(
+    draft_id: Annotated[str, Path(pattern=DRAFT_ID)], body: SendIn, gateway: Caller
+) -> DraftSent:
+    """Send one draft, because the owner says so. The request carries the seal he was
+    shown the draft under, and the worker sends nothing that does not have that seal.
+    No agent can make this request: it needs the space's token, which no agent holds."""
+    request = SendDraft(space=gateway.space, draft_id=draft_id, seal=body.seal, requested_by=OWNER)
+    try:
+        sent = await gateway.runs.send_draft(request)
+    except Exception:
+        # The worker may have sent it all the same. Asking again tells: a draft is
+        # never sent twice.
+        raise _drafts_unanswered(gateway.space, "send") from None
+    if sent.outcome is SendOutcome.NO_SUCH_DRAFT:
+        raise _not_found("draft")
+    # Every other ending is an answer to the question that was asked.
+    return sent

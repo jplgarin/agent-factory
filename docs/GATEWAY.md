@@ -56,6 +56,9 @@ know what an agent may touch.
 | `POST /oauth/google/start`, `POST /oauth/google/complete` | Authorise a Google mailbox of the space ([MAILBOXES.md](MAILBOXES.md#authorising-a-google-mailbox)). |
 | `GET /mailboxes` | How each mailbox of the space is doing ([MAIL_SYNC.md](MAIL_SYNC.md#what-the-owner-sees)). |
 | `POST /mailboxes/{mailbox_id}/check` | Have the space's worker log in to an iCloud mailbox's server once ([MAILBOXES.md](MAILBOXES.md#giving-an-icloud-mailbox-its-password)). |
+| `GET /mail/drafts` | The drafts the space's mailboxes were given ([MAIL_SENDING.md](MAIL_SENDING.md)). |
+| `GET /mail/drafts/{draft_id}` | One draft as its recipient would get it, and the seal a send is asked for under. |
+| `POST /mail/drafts/{draft_id}/send` | Send that draft: `{"seal": "..."}`. |
 | `GET /healthz`, `GET /readyz` | Open, for the container's health check. |
 
 A body with a field the route does not know is refused with `422`.
@@ -172,11 +175,14 @@ af --space personal pauses
 af --space personal mailbox auth personal_gmail
 af --space personal mailbox check personal_icloud
 af --space personal mailboxes
+af --space personal mail drafts
+af --space personal mail send <draft id>
 ```
 
-Every command is one request, except `mailbox auth`: it opens Google's consent page in your
+Every command is one request, except two. `mailbox auth` opens Google's consent page in your
 browser and waits on your machine for the answer, so it needs a browser on the machine it
-runs on. `mailbox check` waits up to 90 seconds, because the worker logs in to a mail server,
+runs on. `mail send` asks for one draft, shows it, and asks for the send only after you
+typed `send` ([MAIL_SENDING.md](MAIL_SENDING.md)). `mailbox check` waits up to 90 seconds, because the worker logs in to a mail server,
 and exits with 1 unless the server took the password and a folder of sent mail was found.
 
 `AF_SPACE` sets the default space. `--json` prints the gateway's answer as it is. An agent
@@ -200,6 +206,30 @@ that refuses the password is an answer, with status `200` and the outcome
 `credential_refused`. Only a mailbox the space does not have is `404`, and a worker that does
 not answer within 70 seconds is `503`. Temporal makes one attempt, because every attempt is
 a login.
+
+## Drafts and sending
+
+The three routes under `/mail/drafts` are the owner's way to send a draft an agent wrote
+([MAIL_SENDING.md](MAIL_SENDING.md)). The gateway holds no mail. It asks the space's
+worker through a short workflow each time.
+
+- `GET /mail/drafts` lists the drafts of the space's mailboxes. `503` if the worker does
+  not answer, or cannot read its mailboxes file.
+- `GET /mail/drafts/{draft_id}` shows one. `draft_id` is a draft's ID or at least its
+  first 8 characters. `404` if no draft begins so, `409` if several do. A draft that can
+  no longer be shown is an answer, with status `200` and an outcome that says why.
+- `POST /mail/drafts/{draft_id}/send` takes the whole ID, and a body with the seal the
+  draft was shown under and nothing else. A body that names a recipient or a text is
+  refused with `422`. Who asked is the gateway's to say: the owner, as whoever holds the
+  space's token. Every way a send can end is an answer with status `200`, such as
+  `not_sent` or `already_sent`. Only a draft there is none of is `404`.
+- A worker that does not answer a send within 70 seconds is `503`. It may have sent the
+  draft all the same. Asking again tells which: a draft is never sent twice. Temporal
+  makes one attempt.
+
+These answers carry mail: the recipient, the subject and the text of a draft. They go to
+the holder of the space's token, over the private network, and the gateway does not log
+them.
 
 ## Limits
 
