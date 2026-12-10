@@ -549,6 +549,35 @@ def test_a_mailbox_without_a_folder_of_sent_mail_lists_the_folders_and_fails() -
     assert "within five minutes" not in " ".join(out)
 
 
+def test_a_check_says_where_drafts_go_and_what_to_do_when_nowhere() -> None:
+    for how, line in (
+        ("marked", "drafts: the folder marked by the server"),
+        ("named", "drafts: the folder named in mailboxes.yaml"),
+    ):
+        answer = _checked(drafts=how)
+        code, out, _ = run(Gateway({CHECK: (200, answer)}), "mailbox", "check", "personal_icloud")
+        assert code == 0
+        assert out[3] == line
+    missing = _checked(drafts="missing", folders=["INBOX", "Sent Messages", 'Odd "name"'])
+    code, out, _ = run(Gateway({CHECK: (200, missing)}), "mailbox", "check", "personal_icloud")
+    # Mail is read and filed all the same, so the check does not fail for it.
+    assert code == 0
+    assert out[1:3] == [
+        "sent mail: the folder marked by the server",
+        "Its sync starts with the next run, within five minutes.",
+    ]
+    assert out[3:8] == [
+        "drafts: NO FOLDER FOUND. A reply cannot be put into this mailbox as a draft.",
+        "Add `drafts_folder: <name>` for this mailbox in mailboxes.yaml, with one of:",
+        '  "INBOX", "Sent Messages", "Odd \\"name\\""',
+        "If none of these is for drafts, save a draft in the mailbox's own mail program",
+        "first, and check again.",
+    ]
+    # An answer from before the gateway said anything about drafts: nothing about them.
+    code, out, _ = run(Gateway({CHECK: (200, _checked())}), "mailbox", "check", "personal_icloud")
+    assert not [line for line in out if line.startswith("drafts")]
+
+
 def test_a_check_of_a_mailbox_nobody_configured_is_the_gateways_refusal() -> None:
     answer = {"detail": {"outcome": "unknown_mailbox", "mailbox_id": "personal_icloud"}}
     code, out, err = run(Gateway({CHECK: (404, answer)}), "mailbox", "check", "personal_icloud")

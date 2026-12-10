@@ -457,7 +457,7 @@ async def test_the_draft_check_writes_one_draft_into_an_icloud_mailbox(
         imap.folders["Drafts"].marks = ()
     lines, went_well = await draft(tools, mail_auth.space, box, mail_auth.tools.draft_found)
     assert (lines, went_well) == (
-        [*MADE[:2], f"could not look for it in the mailbox: {mail_tools.NOT_POSSIBLE}"],
+        [*MADE[:2], f"could not look for it in the mailbox: {mail_tools.NO_DRAFTS_FOLDER}"],
         False,
     )
 

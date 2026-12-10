@@ -111,8 +111,11 @@ class MailboxChecked(_Message):
     # How the folder of sent mail was found: marked by the server, named in the
     # configuration, or not at all.
     sent: Literal["marked", "named", "missing"] | None = None
-    # The folders there are, given only when the one for sent mail is missing.
+    # The folders there are, given only when the one for sent mail or the one for drafts
+    # is missing.
     folders: tuple[str, ...] = Field(default=(), max_length=50)
+    # How the folder for drafts was found, in the same three words.
+    drafts: Literal["marked", "named", "missing"] | None = None
     # Whether the server keeps a record of changes that the sync follows. Otherwise the
     # mailbox is kept up to date by looking at its last 30 days again each time.
     follows_changes: bool | None = None

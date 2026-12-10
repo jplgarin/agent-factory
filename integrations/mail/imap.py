@@ -122,6 +122,8 @@ class ImapAccount:
     password: str = field(repr=False)
     # The folder that holds sent mail, for a server that does not mark one as such.
     sent_folder: str | None = None
+    # The folder a draft is put into, for a server that does not mark one as such.
+    drafts_folder: str | None = None
 
 
 @dataclass(frozen=True)
@@ -133,11 +135,13 @@ class ServerFacts:
     # How the folder of sent mail was found: marked by the server, named in the
     # configuration, or not at all.
     sent: Literal["marked", "named", "missing"]
-    # The folders there are, given only when the one for sent mail is missing, so that
-    # the owner can name it.
+    # The folders there are, given only when the one for sent mail or the one for drafts
+    # is missing, so that the owner can name it.
     folders: tuple[str, ...] = ()
     # The server keeps a record of changes for both folders, which the sync can follow.
     follows: bool = False
+    # How the folder for drafts was found, in the same three words.
+    drafts: Literal["marked", "named", "missing"] = "missing"
 
 
 @dataclass(frozen=True)
@@ -384,27 +388,43 @@ class ImapSession:
             for flags, _, name in folders
             if any(isinstance(flag, bytes) and flag.lower() == SENT_MARK for flag in flags)
         ]
-        self._drafts = next(
-            (
-                str(name)
-                for flags, _, name in folders
-                if any(isinstance(flag, bytes) and flag.lower() == DRAFTS_MARK for flag in flags)
-            ),
-            None,
-        )
+        marked_for_drafts = [
+            str(name)
+            for flags, _, name in folders
+            if any(isinstance(flag, bytes) and flag.lower() == DRAFTS_MARK for flag in flags)
+        ]
         capabilities = tuple(
             name
             for name in (c.decode("ascii", errors="replace") for c in client.capabilities())
             if _CAPABILITY.fullmatch(name)
         )[:MAX_CAPABILITIES]
+        # What the owner wrote down counts for more than the server's mark, for either
+        # folder. A name the server does not have is no folder: none is made.
         wanted = self._account.sent_folder
-        if wanted is not None and wanted in names:
-            # What the owner wrote down counts for more than the server's mark.
-            return ServerFacts(capabilities, "named"), wanted
-        if marked:
-            return ServerFacts(capabilities, "marked"), marked[0]
-        shown = tuple(cut(name, MAX_FOLDER_CHARS) for name in names[:MAX_FOLDERS_SHOWN])
-        return ServerFacts(capabilities, "missing", shown), None
+        sent, how = (
+            (wanted, "named")
+            if wanted is not None and wanted in names
+            else (marked[0], "marked")
+            if marked
+            else (None, "missing")
+        )
+        wanted = self._account.drafts_folder
+        self._drafts, drafts = (
+            (wanted, "named")
+            if wanted is not None and wanted in names
+            else (marked_for_drafts[0], "marked")
+            if marked_for_drafts
+            else (None, "missing")
+        )
+        if self._drafts is not None and self._drafts in (sent, INBOX):
+            # A reply nobody sent, among the mail that is copied as sent or received.
+            self._drafts, drafts = None, "missing"
+        shown = (
+            tuple(cut(name, MAX_FOLDER_CHARS) for name in names[:MAX_FOLDERS_SHOWN])
+            if "missing" in (how, drafts)
+            else ()
+        )
+        return ServerFacts(capabilities, how, shown, drafts=drafts), sent
 
     def _read_statuses(self, client: Any) -> dict[str, FolderStatus] | None:
         """Where both folders stand, or None if the server keeps no record of changes

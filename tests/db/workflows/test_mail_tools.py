@@ -1572,11 +1572,19 @@ async def test_an_icloud_server_that_marks_no_folder_for_drafts_gets_no_draft(
     with capture_logs() as logs:
         for ask in (mail_auth.tools.create_draft, mail_auth.tools.draft_found):
             answer = await ask(answering(icloud_live, message_id))
-            assert refusal(answer) == mail_tools.NOT_POSSIBLE
-    assert [line["reason"] for line in logs] == [mail_tools.NOT_POSSIBLE] * 2
+            assert refusal(answer) == mail_tools.NO_DRAFTS_FOLDER
+    assert [line["reason"] for line in logs] == [mail_tools.NO_DRAFTS_FOLDER] * 2
     assert in_drafts(mail_auth) == []
     assert "APPEND" not in mail_auth.imap.verbs()
     assert "CREATE" not in mail_auth.imap.verbs()
+    # The owner names the folder in the configuration, and the reply goes there.
+    at = next(i for i, m in enumerate(mail_auth.mailboxes) if m.id == icloud_live)
+    named = mail_auth.mailboxes[at].model_copy(update={"drafts_folder": "Drafts"})
+    mail_auth.mailboxes[at] = named
+    answer = told(await mail_auth.tools.create_draft(answering(icloud_live, message_id)))
+    assert answer["applied"] is True
+    assert len(in_drafts(mail_auth)) == 1
+    assert await drafted(bench, icloud_live) == [(message_id, False, "drafts.13.1")]
 
 
 @pytest.mark.parametrize(

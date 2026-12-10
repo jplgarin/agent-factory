@@ -55,11 +55,13 @@ def test_a_mailbox_read_over_imap_may_name_its_login_and_its_sent_folder(tmp_pat
         "  - {id: plain, provider: icloud, address: Alex.Example@example.org}\n"
         "  - id: named\n    provider: icloud\n    address: other@example.org\n"
         "    login: other@example.org\n    sent_folder: Sent Messages\n"
+        "    drafts_folder: Drafts\n"
     )
     plain, named = load_mailboxes(write(tmp_path, text), Space.PERSONAL)
     # Apple: the name is usually the part of the address before the @.
     assert (plain.login_name, plain.sent_folder) == ("alex.example", None)
     assert (named.login_name, named.sent_folder) == ("other@example.org", "Sent Messages")
+    assert (plain.drafts_folder, named.drafts_folder) == (None, "Drafts")
     # Like the address, they stay out of what a mailbox prints.
     assert "other@example.org" not in repr(named)
     assert "Sent Messages" not in repr(named)
@@ -134,6 +136,16 @@ SECRET_ADDRESS = "very.private@example.net"
         " login: 'very private'}]",
         f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS}, login: ''}}]",
         f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS}, sent_folder: Inbox}}]",
+        # The same for the folder of drafts, which is not the one of sent mail either.
+        f"mailboxes: [{{id: a, provider: gmail, address: {SECRET_ADDRESS},"
+        " drafts_folder: Drafts}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
+        " drafts_folder: inbox}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
+        " drafts_folder: 'Private '}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS}, drafts_folder: ''}}]",
+        f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
+        " sent_folder: Mail, drafts_folder: Mail}]",
         f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"
         " sent_folder: ' Private'}]",
         f"mailboxes: [{{id: a, provider: icloud, address: {SECRET_ADDRESS},"

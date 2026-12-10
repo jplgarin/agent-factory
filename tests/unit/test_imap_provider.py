@@ -46,6 +46,7 @@ from integrations.mail.imap import (
 from tests.fixtures.imap_fake import (
     ADDRESS,
     AFTER_LOGIN,
+    DRAFTS,
     LOGIN,
     NOW,
     PASSWORD,
@@ -69,9 +70,14 @@ def fake() -> Iterator[FakeImap]:
 
 
 def account(
-    fake: FakeImap, *, password: str = PASSWORD, sent_folder: str | None = None
+    fake: FakeImap,
+    *,
+    password: str = PASSWORD,
+    sent_folder: str | None = None,
+    drafts_folder: str | None = None,
 ) -> ImapAccount:
-    return ImapAccount(ImapServer("127.0.0.1", fake.port), LOGIN, password, sent_folder)
+    server = ImapServer("127.0.0.1", fake.port)
+    return ImapAccount(server, LOGIN, password, sent_folder, drafts_folder)
 
 
 @asynccontextmanager
@@ -80,11 +86,13 @@ async def reading(
     *,
     password: str = PASSWORD,
     sent_folder: str | None = None,
+    drafts_folder: str | None = None,
     page_size: int = 100,
     read_s: float = 5.0,
 ) -> AsyncIterator[ImapProvider]:
     session = ImapSession(
-        account(fake, password=password, sent_folder=sent_folder), plain_connect(read_s)
+        account(fake, password=password, sent_folder=sent_folder, drafts_folder=drafts_folder),
+        plain_connect(read_s),
     )
     provider = ImapProvider(session, page_size=page_size)
     try:
@@ -515,6 +523,51 @@ async def test_without_a_sent_folder_nothing_is_synced_and_the_folders_are_shown
         async with reading(fake, sent_folder="Sent Messages") as provider:
             assert (await provider.facts()).sent == "named"
             assert await provider.current_cursor() == f"inbox.7;{sent_key('Sent Messages')}.7"
+
+
+async def test_the_drafts_folder_is_the_one_the_owner_names_or_else_the_one_the_server_marks(
+    fake: FakeImap,
+) -> None:
+    async def found(drafts_folder: str | None = None) -> tuple[str, tuple[str, ...]]:
+        async with reading(fake, drafts_folder=drafts_folder) as provider:
+            facts = await provider.facts()
+        return facts.drafts, facts.folders
+
+    assert await found() == ("marked", ())
+    # What the owner wrote down counts for more than the server's mark.
+    assert await found("Archive") == ("named", ())
+    # A name the server does not have is no folder. The marked one is used.
+    assert await found("No such folder") == ("marked", ())
+    # Never the inbox and never the folder of sent mail, whoever says so.
+    for unusable in ("INBOX", SENT):
+        drafts, folders = await found(unusable)
+        assert drafts == "missing"
+        assert set(folders) == {"INBOX", SENT, "Archive", DRAFTS}
+    with fake.lock:
+        fake.folders[SENT].marks = ("\\Sent", "\\Drafts")
+        fake.folders[DRAFTS].marks = ()
+    assert (await found())[0] == "missing"
+
+
+async def test_without_a_drafts_folder_the_folders_are_shown_and_the_sync_goes_on() -> None:
+    folders = {
+        "INBOX": FakeFolder("INBOX"),
+        SENT: FakeFolder(SENT, marks=("\\Sent",), uidvalidity=9),
+        # A folder that is only called like one.
+        "Drafts": FakeFolder("Drafts", uidvalidity=13),
+    }
+    with FakeImap(folders=folders) as fake:
+        fake.deliver()
+        async with reading(fake) as provider:
+            facts = await provider.facts()
+            assert (facts.sent, facts.drafts) == ("marked", "missing")
+            # Shown so that the owner can name the one that is for drafts.
+            assert facts.folders == ("INBOX", SENT, "Drafts")
+            # Mail is read all the same. Only a draft has nowhere to go.
+            assert (await provider.list_recent(since=SINCE, page=None)).ids == ("inbox.7.1",)
+        async with reading(fake, drafts_folder="Drafts") as provider:
+            facts = await provider.facts()
+            assert (facts.drafts, facts.folders) == ("named", ())
 
 
 async def test_a_page_of_another_sent_folder_is_not_continued(fake: FakeImap) -> None:

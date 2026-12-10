@@ -298,8 +298,10 @@ system, and archiving a message is what files it under its label.
 
 ### A draft in an iCloud mailbox outside shadow mode
 
-`mail.create_draft` hands the server one new message: `APPEND` into the folder the server
-marks as the one for drafts (`\Drafts`, RFC 6154), with the flags `\Draft` and `\Seen`.
+`mail.create_draft` hands the server one new message: `APPEND` into the folder for
+drafts, with the flags `\Draft` and `\Seen`. That folder is the one the owner named as
+`drafts_folder` in the configuration, or else the one the server marks as such (`\Drafts`,
+RFC 6154).
 The reply is the same one a Gmail mailbox would get, with one header more: the date it was
 written, because an IMAP server keeps a message exactly as it was handed over and adds
 nothing.
@@ -312,9 +314,15 @@ nothing.
 - **Nothing is sent, and no message that is there is touched.** One message is added to
   one folder. No folder is opened for writing, and nothing is stored, copied, moved or
   removed.
-- **Only the folder the server marks for drafts is appended to.** It is not guessed from a
-  name. A server that marks none gets no draft, and the tool answers that the server has
-  no safe way to do this. No folder is made for drafts.
+- **Only the folder for drafts is appended to**, and it is never guessed from a name. If
+  the server marks none and the owner named none, there is no draft, and the tool says
+  that the mailbox has no folder known to be the one for drafts. No folder is made, also
+  not one the owner named and the server does not have.
+- **Never the inbox, and never the folder of sent mail**, whoever says so. A reply nobody
+  sent would be copied as mail that was received or sent.
+- **`af mailbox check` says where drafts go**: the folder marked by the server, the one
+  named in the configuration, or none, with the folders the server has
+  ([MAILBOXES.md](MAILBOXES.md)).
 - **A draft is found again by the `Message-ID` it was given**, which an IMAP server keeps.
   That is the difference to Gmail, which gives a draft one of its own. What is written
   down first and when the mailbox is asked is the same for both
@@ -464,7 +472,8 @@ message, an address or a provider's own words.
 | `the mailbox's copy holds no message with this ID ...` | Not in the copy, or gone from it |
 | `the message no longer exists in the mailbox` | Deleted since the last sync |
 | `the message has no label yet; this mailbox has folders and no labels, and a message is archived into the folder of its label, so give it one with mail.apply_labels first` | An iCloud message that was given no label is to be archived |
-| `the mailbox's server has no safe way to do this` | A server that can neither move a message nor remove one by its number. Apple's can do the second. Or, for a draft, a server that marks no folder as the one for drafts. |
+| `the mailbox's server has no safe way to do this` | A server that can neither move a message nor remove one by its number. Apple's can do the second. |
+| `the mailbox has no folder that is known to be the one for drafts; its owner has to name one in the configuration` | A draft for an iCloud mailbox whose server marks no folder for drafts, and whose owner named none |
 | `the message was sent from this mailbox; a reply is written to a message the mailbox was sent` | A draft was asked for in answer to sent mail |
 | `the message has no address a reply can go to` | Its sender line does not hold exactly one plain address, written as a name and the address in angle brackets or as the address alone |
 | `the tool failed and gave no result` | Something nobody foresaw. The log has the kind of error and where. |
@@ -781,11 +790,17 @@ found again in the mailbox: yes
   keeps a list of shown folders. The code does not depend on either.
 - **No draft has been written into a real iCloud mailbox.** What the tools send is
   written from RFC 3501, RFC 4315 and RFC 6154 and tested against this project's own IMAP
-  server. Not seen at Apple: whether it marks a folder for drafts, whether it takes the
-  `APPEND` and says where it put the message, whether a search by `Message-ID` finds the
-  draft, and whether Apple's mail apps show it as a draft that can be opened, changed and
-  sent. [The check with `--draft`](#trying-the-tool-that-writes-a-draft) says the first
-  three. The last is for the owner to look at.
+  server. The first try, on 2026-12-10, ended before a draft was written: the tool logged
+  in, found no folder marked for drafts in the owner's iCloud mailbox and refused, as it
+  is meant to. Why none was found is not known yet. The mailbox may have no such folder,
+  or Apple may not mark it. `af mailbox check` now lists the mailbox's folders when it
+  finds none for drafts, which shows which of the two it is, and the owner can name the
+  folder.
+  Not seen at Apple: whether it takes the `APPEND` and says where it put the message,
+  whether a search by `Message-ID` finds the draft, and whether Apple's mail apps show it
+  as a draft that can be opened, changed and sent.
+  [The check with `--draft`](#trying-the-tool-that-writes-a-draft) says the first two. The
+  last is for the owner to look at.
 - **What Gmail answers when a label of that name is already there.** Its reference does not
   say. The adapter does not depend on it: after any refusal it looks whether the label is
   there, and takes it.

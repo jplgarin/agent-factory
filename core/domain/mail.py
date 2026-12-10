@@ -35,6 +35,8 @@ class Mailbox(BaseModel):
     login: str | None = Field(default=None, min_length=1, max_length=254, repr=False)
     # The folder that holds sent mail, where the server does not mark one as such.
     sent_folder: str | None = Field(default=None, min_length=1, max_length=200, repr=False)
+    # The folder a reply is put into as a draft, where the server does not mark one.
+    drafts_folder: str | None = Field(default=None, min_length=1, max_length=200, repr=False)
     # Shadow mode (SPEC 5.2): what a tool would change in the mailbox is recorded, and
     # nothing is changed. It is on unless the owner switches it off in the configuration.
     shadow: bool = True
@@ -54,21 +56,26 @@ class Mailbox(BaseModel):
             raise ValueError("not a login name")
         return value
 
-    @field_validator("sent_folder")
+    @field_validator("sent_folder", "drafts_folder")
     @classmethod
     def _a_folder_name(cls, value: str | None) -> str | None:
         if value is not None and (value != value.strip() or not value.isprintable()):
             raise ValueError("not a folder name")
         if value is not None and value.upper() == "INBOX":
-            # The inbox is copied as the inbox. Named here too, every message of it
-            # would be kept twice, once as received and once as sent.
-            raise ValueError("the folder of sent mail cannot be the inbox")
+            # The inbox is copied as the inbox. Named as the folder of sent mail too,
+            # every message of it would be kept twice. Named as the one for drafts, a
+            # reply nobody sent would lie among the mail that was received.
+            raise ValueError("neither folder can be the inbox")
         return value
 
     @model_validator(mode="after")
     def _imap_settings_only_for_imap(self) -> Self:
-        if self.provider is not MailProviderKind.ICLOUD and (self.login or self.sent_folder):
-            raise ValueError("login and sent_folder are for a mailbox read over IMAP")
+        named = self.login or self.sent_folder or self.drafts_folder
+        if self.provider is not MailProviderKind.ICLOUD and named:
+            raise ValueError("login and the folders are for a mailbox read over IMAP")
+        if self.drafts_folder is not None and self.drafts_folder == self.sent_folder:
+            # A draft among sent mail would be copied as mail that was sent.
+            raise ValueError("drafts and sent mail cannot be the same folder")
         return self
 
     @property

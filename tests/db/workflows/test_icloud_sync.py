@@ -476,6 +476,7 @@ async def test_a_check_tries_the_password_again_and_then_the_sync_goes_on(
         capabilities=tuple(name.upper() for name in AFTER_LOGIN),
         sent="marked",
         follows_changes=True,
+        drafts="marked",
     )
     assert await icloud.refused_at() is None
     assert (await icloud.status(right)).needs_authorisation is False

@@ -11,6 +11,7 @@ mailboxes:
   - id: personal_icloud
     provider: icloud
     address: alex.example@example.org
-    # Both optional, for an iCloud mailbox only (docs/MAILBOXES.md):
+    # All optional, for an iCloud mailbox only (docs/MAILBOXES.md):
     # login: alex.example@example.org
     # sent_folder: Sent Messages
+    # drafts_folder: Drafts

@@ -11,8 +11,9 @@ Three things can:
 - A message is marked as read: the flag `\\Seen` is added to it.
 - A message is filed: it is moved out of the inbox into the folder that is named like its
   label, `AF/finance` for the label of that name. The folder is made if it is missing.
-- A reply is put into the folder the server marks as the one for drafts. It is a new
-  message there, marked as a draft. Nothing is sent, and no other folder is appended to.
+- A reply is put into the folder for drafts: the one the owner named in the
+  configuration, or else the one the server marks as such. It is a new message there,
+  marked as a draft. Nothing is sent, and no other folder is appended to.
 
 An IMAP server has folders and no labels, so a label changes nothing here. This system
 keeps it, and filing the message is what makes it show in the mailbox.
@@ -35,7 +36,11 @@ from typing import Any
 
 from imapclient.exceptions import IMAPClientAbortError, IMAPClientError
 
-from core.mail.provider import MailNotPossibleError, MailUnavailableError
+from core.mail.provider import (
+    MailNoDraftsFolderError,
+    MailNotPossibleError,
+    MailUnavailableError,
+)
 from core.mail.reply import ReplyDraft, as_message
 from integrations.mail.imap import (
     INBOX,
@@ -186,8 +191,8 @@ class ChangingSession(ImapSession):
         self._opened()
         if self._drafts is None:
             # Not guessed from a name: a reply put into the wrong folder is one its
-            # owner never finds.
-            raise MailNotPossibleError("no folder marked for drafts")
+            # owner never finds. The owner can name the folder in the configuration.
+            raise MailNoDraftsFolderError("no folder known to be the one for drafts")
         return self._drafts
 
     def _find(self, reply: ReplyDraft) -> str | None:
