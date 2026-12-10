@@ -214,6 +214,9 @@ async def test_an_authorisation_is_answered_by_the_worker_of_the_tokens_space(
         assert (await nobody.post("/oauth/google/start", json={})).status_code == 401
 
 
+SCHEDULES = ("mail-sync", "mail-triage")
+
+
 @pytest.mark.parametrize(
     ("space", "google", "icloud"),
     [
@@ -234,7 +237,9 @@ async def test_each_worker_schedules_the_sync_of_its_own_mailboxes(
             pytest.skip("a mailbox is configured; this test checks the stack without one")
     client = await Client.connect(TEMPORAL, namespace=space.temporal_namespace)
     own = [*google, *icloud]
-    wanted = sorted(f"mail-sync-{mailbox_id}" for mailbox_id in own)
+    # One schedule for the sync of each mailbox and one for its triage, which does
+    # nothing until the owner switches sorting on for the mailbox.
+    wanted = sorted(f"{name}-{mailbox_id}" for mailbox_id in own for name in SCHEDULES)
     async with _owner(space) as owner, asyncio.timeout(120):
         owner.timeout = httpx.Timeout(60)
         while True:
@@ -265,6 +270,8 @@ async def test_each_worker_schedules_the_sync_of_its_own_mailboxes(
             None,
             0,
         )
+        # As the example configuration has it: in shadow mode, and not sorted by an agent.
+        assert (found["shadow"], found["sending"], found["triage"]) == (True, False, False)
 
 
 def test_the_af_command_talks_to_the_gateway() -> None:
