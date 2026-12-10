@@ -71,10 +71,12 @@ folder: `prompts/orchestrator.md` is read from `spaces/personal/prompts/orchestr
 personal orchestrator. A run cannot begin without its prompt. The audit log records the SHA-256
 of the prompt each run used.
 
-Every agent in `agents/` needs its prompt in every space it lists. Today that is two files
-per space: `prompts/orchestrator.md` and `prompts/email.md`. The email agent sorts mail
-that other people wrote. Its prompt says how to judge a message. What the agent may do is
-not in the prompt: it holds no tools (docs/MAIL_TRIAGE.md).
+Every agent in `agents/` needs its prompt in every space it lists. Today that is three
+files per space: `prompts/orchestrator.md`, `prompts/email.md` and
+`prompts/email_writer.md`. The email agent sorts mail that other people wrote, and the
+email writer drafts replies to it. Their prompts say how to judge a message and how the
+owner writes. What they may do is not in a prompt: they hold no tools
+(docs/MAIL_TRIAGE.md).
 
 ## Mail rules
 
@@ -86,6 +88,7 @@ own, a space has `mail_rules.yaml` next to its `mailboxes.yaml`:
 archive: [newsletters, promotions]   # leave the inbox, if the priority is low enough
 archive_up_to_priority: 2
 mark_read: [notifications]
+draft_from_priority: 3               # draft a reply where one is expected; null: never
 ```
 
 Only categories of the space can be named, and never `important`.

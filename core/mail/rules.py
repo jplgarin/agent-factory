@@ -30,6 +30,9 @@ class MailRules(BaseModel):
     archive_up_to_priority: int = Field(default=2, ge=MIN_PRIORITY, le=MAX_PRIORITY)
     # Categories whose messages are marked as read.
     mark_read: tuple[Category, ...] = ()
+    # A reply is drafted to a message whose sender expects one, from this priority up.
+    # None: no reply is drafted in this space.
+    draft_from_priority: int | None = Field(default=3, ge=MIN_PRIORITY, le=MAX_PRIORITY)
 
     @model_validator(mode="after")
     def _keeps_important_mail_in_sight(self) -> Self:

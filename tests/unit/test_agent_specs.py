@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from agents.outputs import Report, Triage
+from agents.outputs import Reply, Report, Triage
 from apps.shared.agent_specs import (
     AGENTS_DIR,
     AgentSpecError,
@@ -16,6 +16,7 @@ from apps.shared.agent_specs import (
 )
 from apps.shared.space_config import ConfigFileError, load_system_prompt
 from core.domain.space import Space
+from core.mail.drafting import DRAFT_BUDGET, DraftedReply
 from core.mail.triage import RUN_BUDGET, Verdict
 from core.orchestration.registry import AgentRegistry
 from integrations.llm.anthropic.pricing import PRICES
@@ -44,12 +45,13 @@ def test_each_space_has_its_orchestrator() -> None:
     assert AGENTS_DIR == ROOT / "agents"
     assert [spec.id for spec in specs] == [
         "email",
+        "email_writer",
         "orchestrator_personal",
         "orchestrator_synaption",
     ]
     for space in Space:
         registry = AgentRegistry(space, specs)
-        _, orchestrator = registry.instances()
+        *_, orchestrator = registry.instances()
         assert orchestrator.id == f"orchestrator_{space.value}.{space.value}"
         assert orchestrator.tools == ()
         assert orchestrator.max_delegation_depth == 2
@@ -82,6 +84,21 @@ def test_the_email_agent_can_only_answer() -> None:
     assert email.budgets == RUN_BUDGET
     for spec in specs.values():
         assert "email" not in spec.can_delegate_to
+
+
+def test_the_email_writer_can_only_answer_with_a_text() -> None:
+    """It reads mail other people wrote too. It has no tool and nobody to hand work to.
+    Its answer is a text and nothing else: no recipient, no subject, no action."""
+    specs = {spec.id: spec for spec in load_agent_specs()}
+    writer = specs["email_writer"]
+    assert (writer.tools, writer.can_delegate_to, writer.max_delegation_depth) == ((), (), 0)
+    assert writer.spaces == (Space.PERSONAL, Space.SYNAPTION)
+    assert load_output_models((writer,))[writer.output_schema] is Reply
+    assert issubclass(Reply, DraftedReply)
+    assert list(Reply.model_fields) == ["body"]
+    assert writer.budgets == DRAFT_BUDGET
+    for spec in specs.values():
+        assert "email_writer" not in spec.can_delegate_to
 
 
 def test_the_orchestrators_answer_is_a_report() -> None:

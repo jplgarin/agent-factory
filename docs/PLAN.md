@@ -213,7 +213,8 @@ agent sorts each new message of a mailbox whose owner switched that on, and the 
 is stored ([MAIL_TRIAGE.md](MAIL_TRIAGE.md)). **M5b-2** (done) acts on a verdict by the space's
 rules: a label, archiving what is of low priority, marking a notification as read. Code
 does it through the mail tools' own code, never the model.
-**M5b-3** drafts a reply to important mail that wants one. **M5b-4** is the daily digest
+**M5b-3** (done) drafts a reply to mail that wants one: a second agent without tools
+writes the text, code makes the draft, one per message (G12), and nothing sends it. **M5b-4** is the daily digest
 and the command that shows what was recorded in shadow mode. **M5b-5** is the injection
 tests as a set and the evaluation on 40 synthetic messages per space.
 

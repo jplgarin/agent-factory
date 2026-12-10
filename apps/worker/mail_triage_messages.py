@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from core.domain.mail import MAILBOX_ID_PATTERN
 from core.domain.space import Space
+from core.mail.reply import MAX_DRAFT_CHARS
 from core.mail.triage import TriageState, Verdict
 from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
@@ -22,9 +23,13 @@ TRIAGE_PENDING = "af.triage_pending"
 TRIAGE_STORE = "af.triage_store"
 TRIAGE_LIST = "af.triage_list"
 TRIAGE_ACT = "af.triage_act"
+DRAFT_PENDING = "af.triage_draft_pending"
+DRAFT_STORE = "af.triage_draft_store"
 
 # The agent that sorts, by the name of its folder in `agents/`.
 TRIAGE_AGENT = "email"
+# The agent that drafts a reply.
+WRITER_AGENT = "email_writer"
 # Who the tasks of the triage are asked by, in the task and in the audit log.
 TRIAGE_ACTOR = "mail_triage"
 # How many messages of one mailbox one start of the schedule gives the agent.
@@ -87,6 +92,21 @@ class TriageStored(_Message):
     state: TriageState | None = None
 
 
+class StoreDraft(_Message):
+    space: Space
+    mailbox_id: str = Field(pattern=MAILBOX_ID_PATTERN)
+    provider_id: str = Field(min_length=1, max_length=200)
+    task_id: UUID
+    # How the writer's run ended. None if the run itself could not be carried out.
+    result: RunResult | None = None
+
+
+class DraftStored(_Message):
+    # True if a reply is now on record for the message. None if the message was not
+    # waiting for this attempt any more.
+    drafted: bool | None = None
+
+
 class MailboxActed(_Message):
     """How applying the space's rules to the mailbox's sorted messages went."""
 
@@ -103,6 +123,9 @@ class MailboxTriaged(_Message):
     # Sorted messages the space's rules were applied to, and ones where that failed.
     acted: int = Field(default=0, ge=0)
     act_failed: int = Field(default=0, ge=0)
+    # Replies drafted to messages whose sender expects one, and attempts that failed.
+    drafted: int = Field(default=0, ge=0)
+    draft_failed: int = Field(default=0, ge=0)
 
 
 class ListTriage(_Message):
@@ -128,6 +151,14 @@ class TriageLine(_Message):
     actions: tuple[str, ...] = Field(default=(), max_length=3)
     applied: bool | None = None
     act_note: str | None = Field(default=None, max_length=60)
+    # The reply drafted to the message: `asked`, `drafted` or `failed`, or None if none
+    # was asked for. Its text is the email writer's proposal, for the owner to read.
+    draft_state: str | None = Field(default=None, max_length=20)
+    draft_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    draft_reason: str | None = Field(default=None, max_length=60)
+    draft_text: str | None = Field(default=None, max_length=MAX_DRAFT_CHARS)
+    # Whether a mailbox holds the draft. False where it was only recorded in shadow mode.
+    draft_in_mailbox: bool | None = None
 
 
 class TriageListed(_Message):

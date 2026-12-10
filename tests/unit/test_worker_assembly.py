@@ -76,10 +76,15 @@ def test_a_workers_catalog_holds_its_own_spaces_agents(space: Space) -> None:
     assert catalog.space is space
     assert [agent.id for agent in catalog.agents.instances()] == [
         f"email.{space.value}",
+        f"email_writer.{space.value}",
         f"orchestrator_{space.value}.{space.value}",
     ]
     assert catalog.tools.names() == ()
-    assert sorted(catalog.outputs) == ["agents.outputs:Report", "agents.outputs:Triage"]
+    assert sorted(catalog.outputs) == [
+        "agents.outputs:Reply",
+        "agents.outputs:Report",
+        "agents.outputs:Triage",
+    ]
     other = next(s for s in Space if s is not space)
     assert catalog.agents.get(f"orchestrator_{other.value}.{other.value}") is None
 
@@ -195,6 +200,8 @@ async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailbo
             assert [activity.__name__ for activity in triage.all()] == [
                 "pending",
                 "store",
+                "draft_pending",
+                "draft_store",
                 "act",
                 "listed",
             ]

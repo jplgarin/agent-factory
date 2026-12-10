@@ -49,6 +49,7 @@ from core.domain.task import TaskOrigin
 from core.llm.models import LLMRequest, LLMResponse
 from core.llm.pricing import PriceTable
 from core.llm.provider import LLMError
+from core.mail.rules import DEFAULT_RULES, MailRules
 from core.memory.embedding import FakeEmbeddingProvider
 from core.orchestration.brief import TaskBrief
 from core.orchestration.registry import AgentRegistry
@@ -160,7 +161,11 @@ def build_catalog(space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Catalog
         agents=AgentRegistry(space, specs, permissions),
         tools=ToolRegistry(space, (*tools, PURGE)),
         # The synthetic agents' form, and the shipped email agent's own.
-        outputs={"triage": Triage, "agents.outputs:Triage": agents.outputs.Triage},
+        outputs={
+            "triage": Triage,
+            "agents.outputs:Triage": agents.outputs.Triage,
+            "agents.outputs:Reply": agents.outputs.Reply,
+        },
         prices=MODEL_PRICES,
         settings=RuntimeSettings(),
     )
@@ -412,6 +417,9 @@ class MailAuth:
     sending: MailSendActivities
     # What hands new mail to the email agent and keeps what it said.
     triage: MailTriageActivities
+    # What the space does with its sorted mail, as its configuration has it now. A
+    # test changes the one entry to change the rules.
+    rules: list[MailRules]
 
     def reach(self, **changes: Any) -> MailReach:
         """How the worker reaches its mailboxes, with something about it changed."""
@@ -518,6 +526,7 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeS
         http=gmail_http,
         imap=reached,
     )
+    rules = [DEFAULT_RULES[space]]
     return MailAuth(
         space,
         engine,
@@ -536,7 +545,14 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeS
         MailTools(space=space, engine=engine, reach=reach),
         MailSendActivities(space=space, engine=engine, reach=reach),
         # The fake mailboxes date their mail from their own fixed day.
-        MailTriageActivities(space=space, engine=engine, reach=reach, now=lambda: gmail_fake.NOW),
+        MailTriageActivities(
+            space=space,
+            engine=engine,
+            reach=reach,
+            rules=lambda: rules[0],
+            now=lambda: gmail_fake.NOW,
+        ),
+        rules,
     )
 
 

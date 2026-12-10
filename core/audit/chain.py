@@ -39,6 +39,8 @@ class AuditEventType(StrEnum):
     MAIL_SEND = "mail_send"
     # Code applied a space's rules to a message the email agent sorted.
     MAIL_RULES = "mail_rules"
+    # Code put a reply the email writer drafted among a mailbox's drafts.
+    MAIL_DRAFT = "mail_draft"
 
 
 def canonical_json(value: dict[str, JsonValue]) -> str:

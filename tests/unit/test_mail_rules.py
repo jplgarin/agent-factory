@@ -122,6 +122,14 @@ def test_a_space_can_state_its_own_rules(tmp_path: Path) -> None:
     # A file that names nothing switches everything but the label off.
     empty = tmp_path / "empty"
     assert load_mail_rules(write(empty, "{}\n"), Space.PERSONAL) == MailRules()
+    # Replies are drafted from priority 3 up unless the file says from where, or never.
+    assert load_mail_rules(tmp_path, Space.PERSONAL).draft_from_priority == 3
+    never = load_mail_rules(
+        write(tmp_path / "never", "draft_from_priority: null\n"), Space.PERSONAL
+    )
+    assert never.draft_from_priority is None
+    urgent = load_mail_rules(write(tmp_path / "urgent", "draft_from_priority: 5\n"), Space.PERSONAL)
+    assert urgent.draft_from_priority == 5
 
 
 @pytest.mark.parametrize(

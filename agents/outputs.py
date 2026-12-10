@@ -4,6 +4,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from core.mail.drafting import DraftedReply
 from core.mail.triage import Verdict
 
 Line = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
@@ -24,3 +25,8 @@ class Report(BaseModel):
 class Triage(Verdict):
     """What the email agent answers about the one message it was given (SPEC 5.2). Code
     reads it and decides what it is taken for (`core.mail.triage.settle`)."""
+
+
+class Reply(DraftedReply):
+    """What the email writer answers about the one message it was given (SPEC 5.2): the
+    text of a reply. Code decides who it goes to, and only the owner sends it."""

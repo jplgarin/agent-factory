@@ -4,11 +4,12 @@ The email agent reads each new message of a mailbox and says what it is: a categ
 priority, whether its sender expects a reply, a short summary, and how sure it is
 (SPEC 5.2). This page says how that is done and what it cannot do.
 
-These are the first two parts of M5b ([PLAN.md](PLAN.md)): the agent **sorts**, and code
-then **applies the space's rules** to what was sorted: a label, and for mail nobody waits
-for an answer to, marking as read or taking out of the inbox. In shadow mode, which every
-mailbox is in until its owner says otherwise, those changes are recorded and none is made.
-Drafting replies and the daily digest are the parts to come.
+These are the first three parts of M5b ([PLAN.md](PLAN.md)): the agent **sorts**; a second
+agent **drafts a reply** to mail whose sender expects one; and code **applies the space's
+rules** to what was sorted: a label, and for mail nobody waits for an answer to, marking
+as read or taking out of the inbox. In shadow mode, which every mailbox is in until its
+owner says otherwise, the changes and the drafts are recorded and nothing is changed.
+Nothing is ever sent by any of this. The daily digest is the part to come.
 
 ## What the owner does
 
@@ -27,10 +28,11 @@ The file is read each time, so the line counts within a few minutes and needs no
 mode nothing in it is changed: the verdicts are stored, and what the rules would do is
 recorded for the owner to read.
 
-The agent needs its prompt in the space's folder of the private configuration:
-`prompts/email.md`. The example is in `config.example/spaces/<space>/prompts/email.md`.
-Without it every message is listed as `NOT SORTED (config_error)` and is tried again once
-the file is there. The worker also needs the model's API key, as for any agent.
+Each agent needs its prompt in the space's folder of the private configuration:
+`prompts/email.md` for the one that sorts and `prompts/email_writer.md` for the one that
+drafts. The examples are in `config.example/spaces/<space>/prompts/`. Without the first,
+every message is listed as `NOT SORTED (config_error)`; without the second, as
+`no reply was drafted (config_error)`. Both are tried again once the file is there. The worker also needs the model's API key, as for any agent.
 
 What the agent said is shown by:
 
@@ -138,6 +140,56 @@ If a change fails, the whole of it is tried again by the next start, five times 
 Each change is one that can be made twice with the same result. A message the owner
 deleted or moved before the rules reached it is noted as gone.
 
+## Replies
+
+A reply is drafted to a sorted message whose sender expects one and whose priority is 3
+or more. A space changes that number, or switches drafting off, in `mail_rules.yaml`:
+
+```yaml
+draft_from_priority: 4      # or null: no replies are drafted
+```
+
+The reply is written by a second agent, the email writer, with a stronger model. It is
+kept apart from the one that sorts, and like it holds no tool. Code reads the message
+again, hands it over in a fence, and gets back a text: the form of the answer has one
+field, `body`, and nothing that names a recipient, a subject or an action.
+
+Code then makes the draft, through the same code as the `mail.create_draft` tool
+([MAIL_TOOLS.md](MAIL_TOOLS.md)). Who the reply goes to and what it is called are taken
+from the message that is answered, never from the model. In shadow mode the draft is
+recorded with its text and put nowhere. Outside it, the draft is put among the mailbox's
+drafts. **It is not sent.** Sending is the owner's own command, which shows him the whole
+draft first ([MAIL_SENDING.md](MAIL_SENDING.md)).
+
+The writer is told to decide nothing for the owner: where a reply needs his decision it
+leaves the choice in square brackets for him to fill in. That is an instruction to a
+model, not a guarantee. The guarantee is that he reads it before it goes anywhere.
+
+`af mail triage` shows the drafted text under the message, each line after a `|`:
+
+```
+    shadow mode: a reply was drafted and recorded, not put into the mailbox
+      | Hi Sam,
+      |
+      | [Yes, Friday works / No, another day]
+      |
+      | Alex
+```
+
+A message gets **one** drafted reply (PLAN G12). Once it has one, the writer is not asked
+again. If an attempt was cut off after its draft was made, the attempt that follows finds
+that draft on record and takes it as the reply, so a second one with other words is not
+made.
+
+At most 5 replies are drafted a start and 40 a day for one mailbox, and a reply costs at
+most 0.25 USD by the writer's budget. A failed attempt is repeated after half an hour,
+three times in all if the failure was the answer's, and as often as it takes if it was
+not (no key, the model away, the mailbox not answering). A message that was deleted in
+the meantime, or has no address a reply could go to, is left alone for good.
+
+Replies are drafted before the rules are applied, so the copy still holds every message.
+A message whose sender expects a reply is never taken out of the inbox by a rule anyway.
+
 ## What a message can and cannot do
 
 Mail is written by other people, and some of it is written to be read by a model. The
@@ -146,11 +198,13 @@ and nothing here relies on them.
 
 What is relied on is that **the agent has nothing to act with**:
 
-- It holds no tool. Its spec lists none, and the test of the shipped specs fails if one is
-  added. The only thing it can call is the runtime's own way to stop and give up.
-- It delegates to nobody, and no other agent can hand it work.
-- It does not choose the message. Code hands it one, and code stores the answer for that
-  one. The answer has no field that names a message, a mailbox or an action.
+- Neither agent holds a tool. Their specs list none, and the test of the shipped specs
+  fails if one is added. The only thing they can call is the runtime's own way to stop
+  and give up.
+- They delegate to nobody, and no other agent can hand them work.
+- They do not choose the message. Code hands each one message, and code stores the answer
+  for that one. Neither answer has a field that names a message, a mailbox, a recipient
+  or an action.
 - It decides nothing about memory either: its run is tainted, so what the run leaves in
   memory is stored as untrusted and is not shown to a run that is not tainted itself.
 
@@ -160,6 +214,12 @@ changes the rules make for that verdict: a spam message that talks its way to
 to `newsletters, priority 1` leaves the inbox with one. That is the same harm as a model
 that is simply wrong. It is why the rules keep to changes that can be undone, and why
 sending stays the owner's own command ([MAIL_SENDING.md](MAIL_SENDING.md)).
+
+For the writer, the most a message can do is put words into a draft addressed to its own
+sender. Those words could be anything the writer was talked into, including something
+out of the owner's profile, which the writer is shown like every agent of the space. The
+draft goes nowhere unless the owner reads it and types `send`. **Read a drafted reply
+before sending it, as you would read one somebody else wrote for you.**
 
 This decides the question [MAIL_TOOLS.md](MAIL_TOOLS.md#what-a-message-could-talk-an-agent-into)
 left open: a triage's verdict is applied by code to the one message the agent was given,
@@ -180,8 +240,9 @@ A message that was not sorted within 48 hours of arriving is left alone.
 ## What is stored and where it goes
 
 `mail_triage` has one row for a message: the state, how often it was tried, the task of
-the latest run, the verdict, the reason, and what the rules did with it
-([DATABASE.md](DATABASE.md)). The summary is the
+the latest run, the verdict, the reason, what the rules did with it, and the reply that
+was drafted to it ([DATABASE.md](DATABASE.md)). The draft and its text are in
+`mail_drafts` and `message_content`, as for any draft. The summary is the
 model's words about text someone else wrote. It is shown to the owner. It is never put
 into a prompt as an instruction.
 
@@ -194,6 +255,9 @@ nothing of a message and not the summary.
 
 ## Not verified
 
+- **How well the writer writes.** No real model has been asked, and the example prompt
+  has not been tried. Whether its replies are worth having is for the owner to judge on
+  his own mail, in shadow mode.
 - **How well the model sorts.** No real model has been asked. The tests script the model's
   answers. Measuring it is the last part of M5b: 40 synthetic messages per space, with
   counts and intervals.
@@ -216,4 +280,6 @@ nothing of a message and not the summary.
 | The rules: what they plan for a verdict, a space's own file and its mistakes | `tests/unit/test_mail_rules.py` |
 | The record: claiming, answering, trying again, acting once, what the database refuses | `tests/db/test_mail_triage.py` |
 | The whole way with fakes: the switch, the fence, a message that talks the model into acting, failures, limits, iCloud over one connection, the schedules; the rules in shadow mode and outside it, for Gmail and iCloud | `tests/db/workflows/test_mail_triage.py` |
+| The writer's brief and the form of its answer | `tests/unit/test_mail_writer.py` |
+| Replies with fakes: where one is drafted, in shadow mode and outside it, a message that tells the writer whom to write to, one reply per message, failures, limits | `tests/db/workflows/test_mail_drafting.py` |
 | The gateway's route and the command | `tests/db/test_gateway_api.py`, `tests/unit/test_gateway_runs.py`, `tests/unit/test_cli_mail_triage.py` |
