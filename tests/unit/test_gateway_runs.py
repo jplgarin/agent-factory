@@ -9,7 +9,10 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from apps.cli.__main__ import SEND_TIMEOUT_S
 from apps.gateway.runs import (
+    MAIL_DRAFTS_TIMEOUT,
+    MAIL_SEND_TIMEOUT,
     MAILBOX_AUTH_BEGIN_TIMEOUT,
     MAILBOX_AUTH_COMPLETE_TIMEOUT,
     MAILBOX_CHECK_TIMEOUT,
@@ -25,6 +28,20 @@ from apps.worker.mail_messages import (
     MailboxStatusRequest,
     SyncOutcome,
 )
+from apps.worker.mail_send_messages import (
+    DRAFTS_WORKFLOW,
+    SEND_WORKFLOW,
+    SHOW_WORKFLOW,
+    DraftSent,
+    DraftShown,
+    DraftsListed,
+    ListDrafts,
+    SendDraft,
+    SendOutcome,
+    ShowDraft,
+)
+from apps.worker.mail_send_workflows import READ_TIMEOUT, SEND_TIMEOUT
+from apps.worker.mail_sending import PROVIDER_BUDGET_S
 from apps.worker.mail_sync import CHECK_BUDGET_S
 from apps.worker.mail_workflows import CHECK_TIMEOUT
 from apps.worker.mailbox_messages import (
@@ -266,3 +283,81 @@ async def test_the_mailboxes_of_the_other_space_are_never_asked_about() -> None:
     client.start_error = RPCError("away", RPCStatusCode.UNAVAILABLE, b"")
     with pytest.raises(RPCError):
         await runs(client).mailbox_status(MailboxStatusRequest(space=Space.PERSONAL))
+
+
+DRAFT, SEAL = "3fa9c2d1e0b4" + "a" * 52, "5ea1" + "0" * 60
+
+
+async def test_the_spaces_worker_is_asked_for_its_drafts_and_for_one_of_them() -> None:
+    client = FakeClient()
+    client.answer = DraftsListed()
+    listing = ListDrafts(space=Space.PERSONAL)
+    assert await runs(client).list_drafts(listing) == client.answer
+    client.answer = DraftShown(outcome=SendOutcome.NO_SUCH_DRAFT)
+    showing = ShowDraft(space=Space.PERSONAL, draft_id=DRAFT[:12])
+    assert await runs(client).show_draft(showing) == client.answer
+    listed, shown = client.started
+    assert (listed["workflow"], listed["arg"], listed["result_type"]) == (
+        DRAFTS_WORKFLOW,
+        listing,
+        DraftsListed,
+    )
+    assert (shown["workflow"], shown["arg"], shown["result_type"]) == (
+        SHOW_WORKFLOW,
+        showing,
+        DraftShown,
+    )
+    for asked, name in ((listed, "mail-drafts-"), (shown, "mail-draft-shown-")):
+        assert asked["task_queue"] == Space.PERSONAL.task_queue
+        assert asked["id"].startswith(name)
+        assert asked["execution_timeout"] == MAIL_DRAFTS_TIMEOUT
+    assert READ_TIMEOUT < MAIL_DRAFTS_TIMEOUT
+    with pytest.raises(ValueError, match="in that space"):
+        await runs(client, Space.SYNAPTION).list_drafts(listing)
+    with pytest.raises(ValueError, match="in its own space"):
+        await runs(client, Space.SYNAPTION).show_draft(showing)
+    assert len(client.started) == 2
+    client.start_error = RPCError("away", RPCStatusCode.UNAVAILABLE, b"")
+    with pytest.raises(RPCError):
+        await runs(client).list_drafts(listing)
+    with pytest.raises(RPCError):
+        await runs(client).show_draft(showing)
+
+
+async def test_the_spaces_worker_is_asked_to_send_a_draft_and_given_time_to_do_it() -> None:
+    client = FakeClient()
+    client.answer = DraftSent(outcome=SendOutcome.SENT, mailbox_id="personal_gmail")
+    request = SendDraft(space=Space.PERSONAL, draft_id=DRAFT, seal=SEAL, requested_by="owner")
+    assert await runs(client).send_draft(request) == client.answer
+    (asked,) = client.started
+    assert (asked["workflow"], asked["arg"], asked["result_type"]) == (
+        SEND_WORKFLOW,
+        request,
+        DraftSent,
+    )
+    assert asked["task_queue"] == Space.PERSONAL.task_queue
+    assert asked["id"].startswith("mail-draft-send-")
+    assert asked["execution_timeout"] == MAIL_SEND_TIMEOUT
+    # Each waits a little longer than the one it asks: the worker for the mailbox, twice,
+    # the gateway for the worker, and the command for the gateway.
+    assert SEND_TIMEOUT.total_seconds() > 2 * PROVIDER_BUDGET_S
+    assert SEND_TIMEOUT < MAIL_SEND_TIMEOUT
+    assert MAIL_SEND_TIMEOUT.total_seconds() < SEND_TIMEOUT_S
+    with pytest.raises(ValueError, match="in its own space"):
+        await runs(client, Space.SYNAPTION).send_draft(request)
+    assert len(client.started) == 1
+    client.start_error = RPCError("away", RPCStatusCode.UNAVAILABLE, b"")
+    with pytest.raises(RPCError):
+        await runs(client).send_draft(request)
+
+
+async def test_asking_twice_for_a_send_is_two_requests_to_the_worker() -> None:
+    """The gateway does not decide whether a draft was sent already. The worker does, from
+    what it wrote down before it asked the mailbox."""
+    client = FakeClient()
+    client.answer = DraftSent(outcome=SendOutcome.ALREADY_SENT)
+    request = SendDraft(space=Space.PERSONAL, draft_id=DRAFT, seal=SEAL, requested_by="owner")
+    await runs(client).send_draft(request)
+    await runs(client).send_draft(request)
+    first, second = client.started
+    assert first["id"] != second["id"]

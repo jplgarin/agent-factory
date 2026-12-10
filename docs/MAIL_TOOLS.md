@@ -6,6 +6,9 @@ out of the inbox. One writes a reply into the mailbox's drafts. None deletes and
 The four that change something leave a mailbox alone while it is in
 [shadow mode](#shadow-mode), and every mailbox is in it until its owner switches it off.
 
+Sending is not a tool. How the owner has a draft sent is in
+[MAIL_SENDING.md](MAIL_SENDING.md).
+
 What a mailbox is and how it is connected is in [MAILBOXES.md](MAILBOXES.md). How its copy is
 kept up to date is in [MAIL_SYNC.md](MAIL_SYNC.md).
 
@@ -146,7 +149,9 @@ code, from the message that is answered (`core/mail/reply.py`):
 | Copies, files | None. The tool has no argument for a recipient, a copy, a subject or a file, and a call that names one is not a valid call. |
 
 - **Nothing is sent.** The reply is put into the mailbox's drafts and stays there until the
-  owner sends it or deletes it. No tool sends, and none is registered that could.
+  owner sends it or deletes it. No tool sends, and none is registered that could. The
+  owner can send it from his mail program, or with a command that shows it to him first
+  ([MAIL_SENDING.md](MAIL_SENDING.md)).
 - **Only a message the mailbox was sent is answered**: one that is in the copy and is not
   mail the owner sent. A draft, spam or an ID that is none is not in the copy.
 - **A reply goes to exactly one address.** A message whose sender line holds no address, or
@@ -192,9 +197,11 @@ nothing. That is kept as a property of each mailbox.
 | `mail.archive` | `users.messages.modify`, taking `INBOX` away | The message leaves the inbox. It stays in All Mail with its labels. |
 | `mail.apply_labels` | `users.labels.list`, `users.labels.create` for each label that is missing, then `users.messages.modify` adding them | The message carries the labels |
 
-- **The adapter has no method that deletes, bins or sends.** The Google permission this
-  system holds, `gmail.modify`, would allow binning and sending ([PLAN.md](PLAN.md), G9). So
-  this is kept by the code and its tests, and not by Google.
+- **The adapter has no method that deletes or bins, and no tool reaches the one that
+  sends.** The Google permission this system holds, `gmail.modify`, allows binning and
+  sending ([PLAN.md](PLAN.md), G9). So this is kept by the code and its tests, and not by
+  Google. The one method that sends is used by the owner's own command and by nothing
+  else ([MAIL_SENDING.md](MAIL_SENDING.md)).
 - **Gmail's own labels are never given by name.** A label is looked up among the ones
   somebody made, so no name can stand for `TRASH` or `SPAM`. This is a second lock behind
   the shape of a label.
@@ -247,9 +254,10 @@ A draft is the reply if it is plain text and nothing else, names the same messag
   neither. `mail.search` does not find it.
 - **A message that has left the mailbox since the last sync** has no thread to join. The
   tool answers that the message no longer exists.
-- **The adapter still has no method that sends.** `users.drafts.send` and
-  `users.messages.send` are not called anywhere, and the fake Gmail of the tests answers
-  neither.
+- **Drafting sends nothing.** `users.drafts.send` is asked from one place, the owner's
+  own send ([MAIL_SENDING.md](MAIL_SENDING.md)), and `users.messages.send` from nowhere.
+  The fake Gmail of the tests keeps every message that leaves the mailbox, and the tests
+  of drafting say that none did.
 
 ### What a tool does to an iCloud mailbox outside shadow mode
 
@@ -404,9 +412,8 @@ harm:
 - Every draft is recorded, with its text.
 - Shadow mode, until the owner has seen what the agent would write.
 
-This is why a tool that sends has to show the owner the whole text and the recipient when
-it asks for approval, and send exactly what was approved. That tool is not built yet
-([PLAN.md](PLAN.md)).
+This is why sending is not a tool. The owner is shown the recipient and the whole text,
+and what is sent is exactly what he was shown ([MAIL_SENDING.md](MAIL_SENDING.md)).
 
 ## From a message to text
 

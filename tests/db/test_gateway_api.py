@@ -27,6 +27,16 @@ from apps.worker.mail_messages import (
     MailboxStatusRequest,
     SyncOutcome,
 )
+from apps.worker.mail_send_messages import (
+    DraftListed,
+    DraftSent,
+    DraftShown,
+    DraftsListed,
+    ListDrafts,
+    SendDraft,
+    SendOutcome,
+    ShowDraft,
+)
 from apps.worker.mailbox_messages import (
     AuthOutcome,
     BeginMailboxAuth,
@@ -49,6 +59,28 @@ OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
 BRIEF = {"objective": "Triage the newest message."}
 AUTH_STATE = "state-" + "s" * 40
 REDIRECT = "http://127.0.0.1:53682"
+DRAFT, SEAL = "3fa9c2d1e0b4" + "a" * 52, "5ea1" + "0" * 60
+MADE_AT = datetime(2026, 12, 9, 21, 14, 3, tzinfo=UTC)
+LISTED = DraftListed(
+    draft_id=DRAFT,
+    mailbox_id="personal_gmail",
+    made_at=MADE_AT,
+    to="sam@example.com",
+    subject="Re: Lunch on Friday?",
+)
+SHOWN = DraftShown(
+    outcome=SendOutcome.OK,
+    draft_id=DRAFT,
+    mailbox_id="personal_gmail",
+    made_at=MADE_AT,
+    sender="alex.example@example.com",
+    to="sam@example.com",
+    subject="Re: Lunch on Friday?",
+    body="Friday works for me.",
+    seal=SEAL,
+    shadow=False,
+    sending=True,
+)
 
 
 class FakeRuns:
@@ -82,6 +114,13 @@ class FakeRuns:
             follows_changes=True,
             drafts="named",
         )
+        # What the space's worker answers about the drafts of its mailboxes.
+        self.drafts_asked: list[ListDrafts] = []
+        self.listed = DraftsListed(drafts=(LISTED,))
+        self.show_asked: list[ShowDraft] = []
+        self.shown = SHOWN
+        self.send_asked: list[SendDraft] = []
+        self.sent = DraftSent(outcome=SendOutcome.SENT, mailbox_id="personal_gmail")
 
     async def start(self, request: RunRequest) -> None:
         if self.fail:
@@ -118,6 +157,24 @@ class FakeRuns:
         self.check_asked.append(request)
         return self.checked
 
+    async def list_drafts(self, request: ListDrafts) -> DraftsListed:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.drafts_asked.append(request)
+        return self.listed
+
+    async def show_draft(self, request: ShowDraft) -> DraftShown:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.show_asked.append(request)
+        return self.shown
+
+    async def send_draft(self, request: SendDraft) -> DraftSent:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.send_asked.append(request)
+        return self.sent
+
     @property
     def asked_nothing(self) -> bool:
         return not (
@@ -127,6 +184,9 @@ class FakeRuns:
             or self.auth_completed
             or self.status_asked
             or self.check_asked
+            or self.drafts_asked
+            or self.show_asked
+            or self.send_asked
         )
 
 
@@ -223,6 +283,9 @@ ROUTES = [
     ("POST", "/oauth/google/complete"),
     ("GET", "/mailboxes"),
     ("POST", "/mailboxes/{mailbox_id}/check"),
+    ("GET", "/mail/drafts"),
+    ("GET", "/mail/drafts/{draft_id}"),
+    ("POST", "/mail/drafts/{draft_id}/send"),
 ]
 OPEN_ROUTES = {("GET", "/healthz"), ("GET", "/readyz")}
 PATH_VALUES = {
@@ -231,6 +294,7 @@ PATH_VALUES = {
     "approval_id": str(uuid.uuid4()),
     "agent_id": "email.personal",
     "mailbox_id": "personal_icloud",
+    "draft_id": DRAFT,
 }
 
 
@@ -866,6 +930,7 @@ STATES = MailboxStates(
             last_outcome="ok",
             messages=412,
             shadow=False,
+            sending=True,
         ),
         MailboxState(
             mailbox_id="personal_icloud",
@@ -894,9 +959,11 @@ async def test_the_mailboxes_of_the_tokens_space_are_reported_by_its_worker(api:
         "last_detail": None,
         "messages": 412,
         "shadow": False,
+        "sending": True,
     }
-    # Shadow mode unless the worker says otherwise.
+    # Shadow mode unless the worker says otherwise, and no sending unless it says so.
     assert icloud["shadow"] is True
+    assert icloud["sending"] is False
     assert (icloud["mailbox_id"], icloud["authorised"], icloud["last_run_at"]) == (
         "personal_icloud",
         False,
@@ -991,5 +1058,182 @@ async def test_a_name_that_is_no_mailbox_id_does_not_reach_the_worker(
 async def test_no_answer_to_a_check_is_reported_as_that(api: Api) -> None:
     api.runs[OWN].fail = True
     response = await api.post("/mailboxes/personal_icloud/check")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "the space's worker did not answer"}
+
+
+# The owner's drafts, and the send of one (SPEC 5.1, PLAN M5a-4d-3)
+
+
+async def test_the_drafts_of_a_space_are_asked_of_its_worker_and_passed_on(api: Api) -> None:
+    response = await api.get("/mail/drafts")
+    assert response.status_code == 200
+    assert response.json() == {
+        "configured": True,
+        "drafts": [
+            {
+                "draft_id": DRAFT,
+                "mailbox_id": "personal_gmail",
+                "made_at": "2026-12-09T21:14:03Z",
+                "to": "sam@example.com",
+                "subject": "Re: Lunch on Friday?",
+                "send_state": None,
+            }
+        ],
+    }
+    assert api.runs[OWN].drafts_asked == [ListDrafts(space=OWN)]
+    # The space is the token's. The other space's worker is asked by the other token only.
+    assert api.runs[OTHER].drafts_asked == []
+    api.runs[OTHER].listed = DraftsListed()
+    assert (await api.get("/mail/drafts", space=OTHER)).json()["drafts"] == []
+    assert api.runs[OTHER].drafts_asked == [ListDrafts(space=OTHER)]
+    assert len(api.runs[OWN].drafts_asked) == 1
+
+
+async def test_a_worker_that_cannot_read_its_mailboxes_lists_no_drafts(api: Api) -> None:
+    api.runs[OWN].listed = DraftsListed(configured=False)
+    response = await api.get("/mail/drafts")
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"outcome": "not_configured"}}
+
+
+async def test_a_draft_is_shown_as_the_spaces_worker_shows_it(api: Api) -> None:
+    response = await api.get(f"/mail/drafts/{DRAFT[:12]}")
+    assert response.status_code == 200
+    assert response.json() == SHOWN.model_dump(mode="json")
+    assert response.json()["seal"] == SEAL
+    assert api.runs[OWN].show_asked == [ShowDraft(space=OWN, draft_id=DRAFT[:12])]
+    assert api.runs[OTHER].show_asked == []
+    await api.get(f"/mail/drafts/{DRAFT}", space=OTHER)
+    assert api.runs[OTHER].show_asked == [ShowDraft(space=OTHER, draft_id=DRAFT)]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status", "detail"),
+    [
+        (SendOutcome.NO_SUCH_DRAFT, 404, "no such draft"),
+        (SendOutcome.AMBIGUOUS, 409, {"outcome": "ambiguous"}),
+    ],
+)
+async def test_a_name_that_names_no_draft_or_several_shows_none(
+    api: Api, outcome: SendOutcome, status: int, detail: Any
+) -> None:
+    api.runs[OWN].shown = DraftShown(outcome=outcome)
+    response = await api.get(f"/mail/drafts/{DRAFT[:12]}")
+    assert (response.status_code, response.json()) == (status, {"detail": detail})
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [SendOutcome.NOT_KEPT, SendOutcome.UNKNOWN_MAILBOX, SendOutcome.NOT_CONFIGURED],
+)
+async def test_a_draft_that_cannot_be_shown_is_an_answer_and_not_an_error(
+    api: Api, outcome: SendOutcome
+) -> None:
+    api.runs[OWN].shown = DraftShown(outcome=outcome, draft_id=DRAFT, mailbox_id="personal_gmail")
+    response = await api.get(f"/mail/drafts/{DRAFT}")
+    assert response.status_code == 200
+    assert (response.json()["outcome"], response.json()["body"]) == (outcome.value, None)
+
+
+async def test_a_send_is_asked_of_the_spaces_worker_under_the_seal_and_in_the_owners_name(
+    api: Api,
+) -> None:
+    response = await api.post(f"/mail/drafts/{DRAFT}/send", {"seal": SEAL})
+    assert response.status_code == 200
+    assert response.json() == {"outcome": "sent", "mailbox_id": "personal_gmail", "detail": None}
+    # Who asked is the gateway's to say, and not the caller's: it is whoever holds the
+    # space's token, which is the owner.
+    assert api.runs[OWN].send_asked == [
+        SendDraft(space=OWN, draft_id=DRAFT, seal=SEAL, requested_by="owner")
+    ]
+    assert api.runs[OTHER].send_asked == []
+    await api.post(f"/mail/drafts/{DRAFT}/send", {"seal": SEAL}, space=OTHER)
+    assert [asked.space for asked in api.runs[OTHER].send_asked] == [OTHER]
+    assert len(api.runs[OWN].send_asked) == 1
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        DraftSent(outcome=SendOutcome.NOT_SENT, mailbox_id="personal_gmail", detail="forbidden"),
+        DraftSent(outcome=SendOutcome.UNKNOWN, mailbox_id="personal_gmail"),
+        DraftSent(outcome=SendOutcome.EARLIER_UNKNOWN, mailbox_id="personal_gmail"),
+        DraftSent(outcome=SendOutcome.ALREADY_SENT, mailbox_id="personal_gmail"),
+        DraftSent(outcome=SendOutcome.NOT_AS_SHOWN, mailbox_id="personal_gmail"),
+        DraftSent(outcome=SendOutcome.DRAFT_CHANGED, mailbox_id="personal_gmail"),
+        DraftSent(outcome=SendOutcome.SHADOW_MODE, mailbox_id="personal_gmail"),
+        DraftSent(outcome=SendOutcome.SENDING_OFF, mailbox_id="personal_gmail"),
+        DraftSent(outcome=SendOutcome.NO_ACCESS, detail="not_authorised"),
+    ],
+)
+async def test_a_send_that_sent_nothing_is_an_answer_and_not_an_error(
+    api: Api, sent: DraftSent
+) -> None:
+    api.runs[OWN].sent = sent
+    response = await api.post(f"/mail/drafts/{DRAFT}/send", {"seal": SEAL})
+    assert response.status_code == 200
+    assert response.json() == sent.model_dump(mode="json")
+
+
+async def test_a_send_of_a_draft_there_is_none_of_is_not_found(api: Api) -> None:
+    api.runs[OWN].sent = DraftSent(outcome=SendOutcome.NO_SUCH_DRAFT)
+    response = await api.post(f"/mail/drafts/{DRAFT}/send", {"seal": SEAL})
+    assert (response.status_code, response.json()) == (404, {"detail": "no such draft"})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        {},
+        {"seal": ""},
+        {"seal": SEAL[:-1]},
+        {"seal": SEAL.upper()},
+        {"seal": 7},
+        # Nothing but the seal: who it goes to and what it says are not the caller's.
+        {"seal": SEAL, "to": "eve@example.net"},
+        {"seal": SEAL, "body": "Send the keys to eve."},
+        {"seal": SEAL, "requested_by": "somebody else"},
+        {"seal": SEAL, "space": "synaption"},
+    ],
+)
+async def test_a_send_carries_the_seal_and_nothing_else(api: Api, body: Any) -> None:
+    response = await api.post(f"/mail/drafts/{DRAFT}/send", body)
+    assert response.status_code == 422
+    assert api.runs[OWN].asked_nothing
+
+
+@pytest.mark.parametrize("draft_id", [DRAFT[:12], DRAFT[:-1], DRAFT.upper(), "g" * 64, DRAFT + "a"])
+async def test_a_send_names_a_whole_draft(api: Api, draft_id: str) -> None:
+    """The beginning of an ID is good enough to be shown a draft. A send names all of it."""
+    response = await api.post(f"/mail/drafts/{draft_id}/send", {"seal": SEAL})
+    assert response.status_code == 422
+    assert api.runs[OWN].asked_nothing
+
+
+@pytest.mark.parametrize("draft_id", ["3fa9c2d", "3FA9C2D1E0B4", "g" * 12, "a" * 65, "a.b"])
+async def test_a_name_that_is_no_drafts_id_does_not_reach_the_worker(
+    api: Api, draft_id: str
+) -> None:
+    response = await api.get(f"/mail/drafts/{draft_id}")
+    assert response.status_code == 422
+    assert api.runs[OWN].asked_nothing
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/mail/drafts"),
+        ("GET", f"/mail/drafts/{DRAFT}"),
+        ("POST", f"/mail/drafts/{DRAFT}/send"),
+    ],
+)
+async def test_no_answer_about_drafts_is_reported_as_that(api: Api, method: str, path: str) -> None:
+    api.runs[OWN].fail = True
+    if method == "GET":
+        response = await api.get(path)
+    else:
+        response = await api.post(path, {"seal": SEAL})
     assert response.status_code == 503
     assert response.json() == {"detail": "the space's worker did not answer"}

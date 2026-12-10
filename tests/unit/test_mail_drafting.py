@@ -1,8 +1,8 @@
 """Writing a reply into the drafts of a Gmail mailbox (SPEC 5.1) and finding it there
 again, against a fake of the API with the shapes of Google's reference:
-`users.drafts.create`, `users.drafts.list` and `users.drafts.get`. Nothing here sends: the
-adapter has no method that does, and the fake answers no request that would. Every message
-is synthetic."""
+`users.drafts.create`, `users.drafts.list` and `users.drafts.get`. Nothing here sends:
+drafting never asks Gmail to, and the fake keeps every message that leaves the mailbox, so
+a test can say that none did. Every message is synthetic."""
 
 import base64
 from email.message import EmailMessage
@@ -466,15 +466,16 @@ async def test_of_two_drafts_with_one_message_id_the_first_is_the_one() -> None:
 
 
 async def test_what_reaches_the_drafts_is_one_kind_of_request_and_nothing_is_sent() -> None:
-    """Everything the adapter can do to the drafts, done once. Gmail is asked to make a
-    draft, to list the drafts and to hand one over, and for nothing else: the fake answers
-    no other request that changes something, so a request to send would fail here."""
+    """Everything drafting does to the drafts, done once. Gmail is asked to make a
+    draft, to list the drafts and to hand one over, and for nothing else. Nothing left the
+    mailbox."""
     gmail = delivered()
     reply = await answering(gmail)
     assert await drafter(gmail).create_draft(reply) == "r1"
     assert await drafter(gmail).find_draft(reply) == "r1"
     assert [method for method, _ in gmail.calls] == [CREATE, LIST, GET]
     assert {method for method, _ in gmail.writes} == {CREATE}
+    assert gmail.sent == []
     # The draft is a message of the mailbox with the label DRAFT and no other: not in
     # the inbox, and not sent.
     assert gmail.messages["ofr1"]["labelIds"] == ["DRAFT"]

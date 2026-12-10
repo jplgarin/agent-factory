@@ -22,6 +22,7 @@ from db.models import (
     MailActionRow,
     MailDraftRow,
     MailMessageRow,
+    MailSendRow,
     MailSyncStateRow,
     MessageContentRow,
 )
@@ -492,6 +493,150 @@ async def note_draft_made(
             MailDraftRow.provider_draft_id.is_(None),
         )
         .values(provider_draft_id=provider_draft_id, last_at=func.now())
+    )
+
+
+SENDS_TABLE = "mail_sends"
+# How far a send got. A send that stays `asked` is one nobody knows the end of.
+ASKED = "asked"
+SENT = "sent"
+NOT_SENT = "not_sent"
+
+
+@dataclass(frozen=True)
+class DraftMade:
+    """A draft the mailbox was given, as the record has it."""
+
+    mailbox_id: str
+    key: str
+    # The provider's ID of the message it answers.
+    reply_to: str
+    body_hash: bytes
+    provider_draft_id: str
+    made_at: datetime
+    # How far a send of it got, or None if the owner never asked for one.
+    send_state: str | None
+
+
+def _drafts_made(space: Space) -> Any:
+    return (
+        select(
+            MailDraftRow.mailbox_id,
+            MailDraftRow.draft_key,
+            MailDraftRow.reply_to,
+            MailDraftRow.body_hash,
+            MailDraftRow.provider_draft_id,
+            MailDraftRow.first_at,
+            MailSendRow.state,
+        )
+        .outerjoin(
+            MailSendRow,
+            and_(
+                MailSendRow.space == MailDraftRow.space,
+                MailSendRow.mailbox_id == MailDraftRow.mailbox_id,
+                MailSendRow.draft_key == MailDraftRow.draft_key,
+            ),
+        )
+        .where(
+            MailDraftRow.space == space,
+            # A draft that was only recorded is not in a mailbox, and neither is one
+            # the mailbox never said it took.
+            MailDraftRow.shadow.is_(False),
+            MailDraftRow.provider_draft_id.is_not(None),
+        )
+        .order_by(MailDraftRow.first_at.desc(), MailDraftRow.draft_key)
+    )
+
+
+def _made(row: Any) -> DraftMade:
+    return DraftMade(
+        mailbox_id=row.mailbox_id,
+        key=row.draft_key,
+        reply_to=row.reply_to,
+        body_hash=bytes(row.body_hash),
+        provider_draft_id=row.provider_draft_id,
+        made_at=row.first_at,
+        send_state=row.state,
+    )
+
+
+async def drafts_made(conn: AsyncConnection, space: Space, *, limit: int) -> list[DraftMade]:
+    """The drafts the space's mailboxes were given, newest first."""
+    return [_made(row) for row in await conn.execute(_drafts_made(space).limit(limit))]
+
+
+async def drafts_called(
+    conn: AsyncConnection, space: Space, start: str, *, limit: int
+) -> list[DraftMade]:
+    """The drafts whose key begins with `start`, which is in hexadecimal. A whole key
+    names one draft."""
+    rows = await conn.execute(
+        _drafts_made(space).where(MailDraftRow.draft_key.startswith(start)).limit(limit)
+    )
+    return [_made(row) for row in rows]
+
+
+async def draft_text(conn: AsyncConnection, space: Space, body_hash: bytes) -> str | None:
+    """The text of a draft, or None once retention has deleted it."""
+    content = await conn.scalar(
+        select(MessageContentRow.content).where(
+            MessageContentRow.space == space, MessageContentRow.content_hash == body_hash
+        )
+    )
+    return None if content is None else bytes(content).decode()
+
+
+async def claim_send(
+    conn: AsyncConnection, space: Space, mailbox_id: str, key: str, *, seal: str, asked_by: str
+) -> bool:
+    """Write down that the draft is about to be sent, under the word for what the owner
+    approved. True for the one caller that may go on and ask the mailbox: for a draft
+    that was never asked for, or one whose last send ended with nothing sent. False if a
+    send of it is on record as done, or as begun with no end known."""
+    begun = await conn.execute(
+        insert(MailSendRow)
+        .values(space=space, mailbox_id=mailbox_id, draft_key=key, seal=seal, asked_by=asked_by)
+        .on_conflict_do_nothing()
+    )
+    if _changed(begun):
+        return True
+    again = await conn.execute(
+        update(MailSendRow)
+        .where(
+            MailSendRow.space == space,
+            MailSendRow.mailbox_id == mailbox_id,
+            MailSendRow.draft_key == key,
+            MailSendRow.state == NOT_SENT,
+        )
+        .values(state=ASKED, seal=seal, asked_by=asked_by, asked_at=func.now(), done_at=None)
+    )
+    return bool(_changed(again))
+
+
+async def note_send(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    key: str,
+    *,
+    sent: bool,
+    provider_message_id: str | None = None,
+) -> None:
+    """Write down how a send that was begun ended: the provider took the message, or it
+    is certain that nothing went out."""
+    await conn.execute(
+        update(MailSendRow)
+        .where(
+            MailSendRow.space == space,
+            MailSendRow.mailbox_id == mailbox_id,
+            MailSendRow.draft_key == key,
+            MailSendRow.state == ASKED,
+        )
+        .values(
+            state=SENT if sent else NOT_SENT,
+            done_at=func.now(),
+            provider_message_id=provider_message_id if sent else None,
+        )
     )
 
 

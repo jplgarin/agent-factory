@@ -21,7 +21,9 @@ an agent reads mail with exist too: search, read one message, list the labels
 read, label it, take it out of the inbox. And one that writes a reply into a mailbox's
 drafts: the model gives the text, and code decides who it goes to. Every mailbox is in
 shadow mode, where these record what they would do and change nothing, until its owner
-switches that off. No tool deletes or sends. The only agents so far are the two
+switches that off. No tool deletes or sends. Sending is the owner's alone: a command shows
+him a draft, who it goes to and all of what it says, and sends it when he says so
+([docs/MAIL_SENDING.md](docs/MAIL_SENDING.md)). The only agents so far are the two
 orchestrators, which
 have nobody to delegate to until the email agent arrives in M5b. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted

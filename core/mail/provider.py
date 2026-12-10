@@ -3,7 +3,8 @@ Microsoft Graph adapter can be added without touching anything that uses it.
 
 `MailProvider` is the part a sync needs. `MailReader` is what reading one message takes,
 and `MailWriter` what the tools that change a mailbox may do to one. Nothing here deletes
-a message or sends one.
+a message. `MailSender` is the one part that sends, and no tool is given it: it is used
+for the owner alone, who asks for each send himself.
 """
 
 from collections.abc import Sequence
@@ -55,6 +56,16 @@ class MailNotPossibleError(MailError):
 class MailNoDraftsFolderError(MailNotPossibleError):
     """The mailbox has no folder that is known to be the one for drafts. Its owner can
     name one in the configuration."""
+
+
+class MailNotSentError(MailError):
+    """A send that did not happen, for certain: the provider said no before it took the
+    message, or was never asked. Trying again sends nothing twice. Any other error out of
+    a send leaves open whether the message went out."""
+
+
+class MailDraftGoneError(MailNotSentError):
+    """The mailbox no longer holds the draft that was to be sent."""
 
 
 class MailProvider(Protocol):
@@ -141,4 +152,23 @@ class MailDrafter(Protocol):
     async def create_draft(self, reply: ReplyDraft) -> str | None:
         """Put the reply into the mailbox's drafts. Returns the provider's ID of the
         draft, or None if the message it answers no longer exists."""
+        ...
+
+
+class MailSender(Protocol):
+    """Sends a draft the mailbox holds. Only the owner's own request gets here, with the
+    reply he was shown and approved."""
+
+    async def holds_draft(self, reply: ReplyDraft, draft_id: str) -> bool:
+        """Whether the mailbox still holds this draft exactly as it was written: to the
+        same one address and nobody else, with the same subject and the same text. A
+        draft that was changed in a mail program is not this draft any more."""
+        ...
+
+    async def send_draft(self, reply: ReplyDraft, draft_id: str) -> str | None:
+        """Send the draft. Returns the provider's ID of the message that was sent, where
+        it gives one.
+
+        Raises `MailNotSentError` when it is certain that nothing was sent. Any other
+        error leaves that open, and the caller must not try again by itself."""
         ...

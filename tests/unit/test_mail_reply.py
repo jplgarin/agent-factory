@@ -25,6 +25,8 @@ from core.mail.reply import (
     draft_key,
     reply_address,
     reply_subject,
+    says_the_same,
+    seal,
 )
 
 OWNER = "alex.example@example.com"
@@ -457,3 +459,167 @@ def test_the_mailbox_a_draft_is_for_is_named_in_its_message_id_by_its_domain_onl
     assert reply is not None
     assert reply.message_id == f"<af.{reply.key[:32]}@mail.example.org>"
     assert "alex.example" not in reply.message_id
+
+
+# The seal: one word for everything of a reply that its recipient gets
+
+
+def test_the_same_reply_has_the_same_seal() -> None:
+    assert seal(reply_to(received())) == seal(reply_to(received()))
+    assert re.fullmatch(r"[0-9a-f]{64}", seal(reply_to(received())))
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"to": EVE},
+        {"sender": "other@example.com"},
+        {"subject": "Re: Lunch on Saturday?"},
+        {"body": "Saturday works for me."},
+        {"in_reply_to": "<another@mail.example>"},
+        {"in_reply_to": None},
+        {"message_id": "<af.another@example.com>"},
+        {"key": "0" * 64},
+    ],
+)
+def test_a_reply_that_differs_in_anything_a_recipient_gets_has_another_seal(
+    changed: dict[str, Any],
+) -> None:
+    reply = reply_to(received())
+    other = ReplyDraft.model_validate(reply.model_dump() | changed)
+    assert seal(other) != seal(reply)
+
+
+def test_a_seal_tells_apart_fields_that_only_together_read_the_same() -> None:
+    # Each part goes in with its length: text moved from one field into the next is seen.
+    reply = reply_to(received())
+    moved = ReplyDraft.model_validate(
+        reply.model_dump() | {"subject": reply.subject + "x", "body": reply.body[1:] or "y"}
+    )
+    assert seal(moved) != seal(reply)
+
+
+# Whether a message a mailbox holds is still the reply as it was written
+
+
+def kept(reply: ReplyDraft, **headers: str | None) -> bytes:
+    """The reply as a mailbox holds it, with headers changed, added or taken out the way
+    somebody does in a mail program."""
+    message = read(reply)
+    for name, value in headers.items():
+        header = name.replace("_", "-")
+        del message[header]
+        if value is not None:
+            message[header] = value
+    return message.as_bytes()
+
+
+def test_a_draft_that_was_not_touched_is_the_reply() -> None:
+    reply = reply_to(received())
+    assert says_the_same(as_message(reply), reply)
+    assert says_the_same(as_message(reply, date=datetime(2026, 12, 8, tzinfo=UTC)), reply)
+
+
+def test_what_a_mailbox_does_to_a_draft_by_itself_leaves_it_the_reply() -> None:
+    reply = reply_to(received(), "Friday works.\nSee you then.")
+    # Gmail gives a draft a Message-ID of its own, and may put the owner's name to the
+    # address. A mail server ends a line with two characters.
+    held = kept(
+        reply,
+        Message_ID="<CAsynthetic1@mail.example>",
+        From=f"Alex Example <{OWNER.upper()}>",
+        To="Sam Sender <sam@example.com>",
+    )
+    assert says_the_same(held, reply)
+    assert says_the_same(held.replace(b"\r\n", b"\n"), reply)
+
+
+def test_a_reply_in_another_alphabet_is_still_the_reply() -> None:
+    original = received(subject="Caf\u00e9 am Freitag? \u65e5\u672c")
+    reply = reply_to(original, "Gr\u00fc\u00dfe, \u3042\u308a\u304c\u3068\u3046")
+    assert says_the_same(as_message(reply), reply)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"To": EVE},
+        {"To": f"sam@example.com, {EVE}"},
+        {"To": f"sam@example.com; {EVE}"},
+        {"To": None},
+        {"Cc": EVE},
+        {"Bcc": EVE},
+        {"Cc": ""},
+        {"CC": EVE},
+        {"bcc": EVE},
+        {"Reply_To": EVE},
+        {"Sender": EVE},
+        {"Resent_To": EVE},
+        {"Resent_Bcc": EVE},
+        {"From": EVE},
+        {"From": None},
+        {"Subject": "Re: Something else"},
+        {"Subject": None},
+        {"In_Reply_To": "<another@mail.example>"},
+        {"In_Reply_To": None},
+    ],
+)
+def test_a_draft_whose_headers_were_changed_is_not_the_reply(
+    headers: dict[str, str | None],
+) -> None:
+    reply = reply_to(received())
+    assert not says_the_same(kept(reply, **headers), reply)
+
+
+def test_a_second_recipient_line_is_not_overlooked() -> None:
+    reply = reply_to(received())
+    twice = as_message(reply).replace(
+        b"To: sam@example.com", b"To: sam@example.com\r\nTo: " + EVE.encode()
+    )
+    assert b"To: " + EVE.encode() in twice
+    assert not says_the_same(twice, reply)
+
+
+def test_a_draft_that_answers_a_message_is_not_a_reply_that_answers_none() -> None:
+    alone = reply_to(received(message_id=None))
+    assert alone.in_reply_to is None
+    assert says_the_same(as_message(alone), alone)
+    assert not says_the_same(kept(alone, In_Reply_To="<another@mail.example>"), alone)
+
+
+def test_a_draft_with_another_text_is_not_the_reply() -> None:
+    reply = reply_to(received())
+    other = reply_to(received(), "Friday works for me. And send me the keys.")
+    assert not says_the_same(
+        as_message(other).replace(other.message_id.encode(), reply.message_id.encode()), reply
+    )
+
+
+def test_a_draft_that_was_given_a_file_or_another_form_is_not_the_reply() -> None:
+    reply = reply_to(received())
+    with_file = read(reply)
+    with_file.add_attachment(b"%PDF-1.7", maintype="application", subtype="pdf", filename="a.pdf")
+    assert not says_the_same(with_file.as_bytes(), reply)
+    as_page = read(reply)
+    as_page.set_content(f"<p>{reply.body}</p>", subtype="html")
+    assert not says_the_same(as_page.as_bytes(), reply)
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        b"",
+        b"not a message at all",
+        b"To: sam@example.com\r\n\r\n\xff\xfe",
+        b"Content-Type: text/plain; charset=no-such-charset\r\n\r\nFriday works for me.",
+    ],
+)
+def test_what_cannot_be_read_is_not_the_reply(written: bytes) -> None:
+    assert not says_the_same(written, reply_to(received()))
+
+
+def test_a_text_in_a_charset_nobody_knows_is_not_the_reply() -> None:
+    reply = reply_to(received())
+    odd = as_message(reply).replace(b'charset="utf-8"', b'charset="no-such-charset"')
+    assert b"no-such-charset" in odd
+    assert not says_the_same(odd, reply)

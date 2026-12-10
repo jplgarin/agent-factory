@@ -39,11 +39,13 @@ from core.mail.models import (
 from core.mail.provider import (
     CursorExpiredError,
     MailAuthError,
+    MailDraftGoneError,
+    MailNotSentError,
     MailRateLimitedError,
     MailUnavailableError,
     PageExpiredError,
 )
-from core.mail.reply import ReplyDraft, as_message
+from core.mail.reply import ReplyDraft, as_message, says_the_same
 from integrations.mail.content import MAX_DEPTH, MAX_PARTS, Leaf, compose, is_attached
 from integrations.mail.text import cut, split_addresses
 
@@ -474,6 +476,56 @@ class GmailProvider:
         if isinstance(made, str) and _ID.fullmatch(made):
             return made
         raise MailUnavailableError("a draft that could not be made")
+
+    async def holds_draft(self, reply: ReplyDraft, draft_id: str) -> bool:
+        """Whether the mailbox still holds this draft as it was written. The whole
+        message is read, as Gmail keeps it, because that is what a send hands out: a
+        recipient or a file somebody added since would go with it."""
+        if _ID.fullmatch(draft_id) is None:
+            return False
+        response = await self._get(f"/drafts/{draft_id}", {"format": "raw"})
+        if response.status_code == httpx.codes.NOT_FOUND:
+            # Sent or thrown away since.
+            return False
+        message = self._body(response).get("message")
+        raw = message.get("raw") if isinstance(message, dict) else None
+        if response.status_code != httpx.codes.OK or not isinstance(raw, str):
+            raise MailUnavailableError("a draft that could not be read")
+        try:
+            written = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+        except ValueError:
+            return False
+        return says_the_same(written, reply)
+
+    async def send_draft(self, reply: ReplyDraft, draft_id: str) -> str | None:
+        """Have Gmail send the draft, as it is in the mailbox. Gmail takes it out of the
+        drafts and files it as sent mail, in the conversation it answers. Returns Gmail's
+        ID of the sent message.
+
+        A refusal is certain: Gmail answers one before it does anything. No answer, or
+        an error of Gmail's own, leaves open whether the message went out."""
+        if _ID.fullmatch(draft_id) is None:
+            raise MailDraftGoneError("not a draft's ID")
+        body = {"id": draft_id}
+        path = "/drafts/send"
+        response = await self._send("POST", path, await self._token(False), None, body)
+        if response.status_code == httpx.codes.UNAUTHORIZED:
+            # Refused before it did anything, so asking again repeats nothing.
+            response = await self._send("POST", path, await self._token(True), None, body)
+        status = response.status_code
+        if status == httpx.codes.NOT_FOUND:
+            raise MailDraftGoneError("no such draft")
+        if httpx.codes.BAD_REQUEST <= status < httpx.codes.INTERNAL_SERVER_ERROR:
+            raise MailNotSentError(_reason(response))
+        if status != httpx.codes.OK:
+            raise MailUnavailableError(_reason(response))
+        try:
+            sent = response.json()
+        except ValueError:
+            sent = None
+        # Gmail said yes. What it calls the message is good to have, and no more.
+        named = sent.get("id") if isinstance(sent, dict) else None
+        return named if isinstance(named, str) and _ID.fullmatch(named) else None
 
     async def _make_label(self, name: str) -> str:
         """Make a label and return its ID. If Gmail refuses because the label is there by

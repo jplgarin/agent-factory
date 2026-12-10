@@ -316,6 +316,34 @@ def test_the_af_command_talks_to_the_gateway() -> None:
     # The stack has no iCloud password: the worker says so, and the command fails.
     assert checked.returncode == 1, checked.stderr
     assert checked.stdout.splitlines()[0] == "personal_icloud: the worker has no password to try"
+    # The drafts of the space's mailboxes: the gateway asks the worker, which reads its
+    # record. There are none, and a draft nobody wrote is not found and not sent.
+    drafts = subprocess.run(  # noqa: S603
+        [str(af), "--space", "personal", "mail", "drafts"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (drafts.returncode, drafts.stdout.strip()) == (
+        0,
+        "no drafts in the mailboxes of this space",
+    )
+    unsent = subprocess.run(  # noqa: S603
+        [str(af), "--space", "personal", "mail", "send", "0" * 12],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        input="send\n",
+        timeout=60,
+    )
+    assert (unsent.returncode, unsent.stdout, unsent.stderr.strip()) == (
+        1,
+        "",
+        '404: "no such draft"',
+    )
     # Without the token of the space asked for, it does not even try.
     refused = subprocess.run(  # noqa: S603
         [str(af), "--space", "synaption", "pauses"],

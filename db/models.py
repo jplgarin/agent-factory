@@ -446,6 +446,39 @@ class MailDraftRow(Base):
     last_at: Mapped[datetime] = mapped_column(TIMESTAMP)
 
 
+class MailSendRow(Base):
+    """A draft the owner asked to have sent, and how far the send got (SPEC 5.1). The
+    steps a row may take are kept by a trigger: `sent` is final, and a send that stays
+    `asked` is one nobody knows the end of."""
+
+    __tablename__ = "mail_sends"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint("draft_key ~ '^[0-9a-f]{64}$'", name="draft_key_shape"),
+        CheckConstraint("seal ~ '^[0-9a-f]{64}$'", name="seal_shape"),
+        CheckConstraint("char_length(asked_by) BETWEEN 1 AND 100", name="asked_by_length"),
+        CheckConstraint("state IN ('asked', 'sent', 'not_sent')", name="state_known"),
+        CheckConstraint("(state = 'asked') = (done_at IS NULL)", name="done_when_over"),
+        CheckConstraint(
+            "provider_message_id IS NULL"
+            " OR (state = 'sent' AND char_length(provider_message_id) BETWEEN 1 AND 200)",
+            name="message_only_if_sent",
+        ),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    draft_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    # The word for what the owner was shown when he approved (core.mail.reply.seal).
+    seal: Mapped[str] = mapped_column(Text)
+    asked_by: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'asked'"))
+    asked_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    done_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    # The provider's ID of the message that was sent, where it gave one.
+    provider_message_id: Mapped[str | None] = mapped_column(Text)
+
+
 class MessageContentRow(Base):
     """Email bodies, kept apart from the audit log so retention can delete them (PLAN G2)."""
 

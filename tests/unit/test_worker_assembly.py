@@ -23,6 +23,7 @@ from apps.worker.assembly import (
     build_keys,
     build_llm,
     build_mail_parts,
+    build_mail_sending,
     build_mail_sync,
     build_mailbox_auth,
     build_tool_servers,
@@ -176,6 +177,12 @@ async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailbo
             reach = sync._reach  # pyright: ignore[reportPrivateUsage]
             assert reach._access is parts.access  # pyright: ignore[reportPrivateUsage]
             assert reach._imap is parts.imap  # pyright: ignore[reportPrivateUsage]
+            # And for what sends a draft at the owner's word, which no tool server holds.
+            sending = build_mail_sending(settings, engine, parts)
+            reach = sending._reach  # pyright: ignore[reportPrivateUsage]
+            assert reach._access is parts.access  # pyright: ignore[reportPrivateUsage]
+            assert reach._imap is parts.imap  # pyright: ignore[reportPrivateUsage]
+            assert [activity.__name__ for activity in sending.all()] == ["drafts", "show", "send"]
             # A worker that was given nothing still has its parts, and reaches no mailbox.
             bare = build_mail_parts(_settings(), engine, http)
             assert (bare.access, bare.imap) == (None, None)

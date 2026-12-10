@@ -99,6 +99,39 @@ def test_shadow_mode_is_switched_only_by_a_plain_true_or_false(tmp_path: Path, v
         load_mailboxes(write(tmp_path, text), Space.PERSONAL)
 
 
+def test_nothing_is_sent_from_a_mailbox_unless_its_file_says_so(tmp_path: Path) -> None:
+    text = (
+        "mailboxes:\n"
+        "  - {id: quiet, provider: gmail, address: quiet@example.com}\n"
+        "  - {id: stated, provider: gmail, address: stated@example.com, sending: false}\n"
+        "  - {id: sends, provider: gmail, address: sends@example.com, sending: true}\n"
+        "  - {id: apple, provider: icloud, address: apple@example.org, sending: true}\n"
+    )
+    mailboxes = load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+    assert [(m.id, m.sending) for m in mailboxes] == [
+        ("quiet", False),
+        ("stated", False),
+        ("sends", True),
+        ("apple", True),
+    ]
+    # Switching it on takes a mailbox out of nothing else: shadow mode is its own switch.
+    assert all(mailbox.shadow for mailbox in mailboxes)
+    # In the example no mailbox sends, and neither does one that anything else builds.
+    for space in Space:
+        assert not any(mailbox.sending for mailbox in load_mailboxes(EXAMPLE, space))
+    built = Mailbox(
+        id="a", space=Space.PERSONAL, provider=MailProviderKind.GMAIL, address="a@example.com"
+    )
+    assert built.sending is False
+
+
+@pytest.mark.parametrize("value", ["1", "'true'", "'yes'", "null", "0", "'on'", "[]", "maybe"])
+def test_sending_is_switched_only_by_a_plain_true_or_false(tmp_path: Path, value: str) -> None:
+    text = f"mailboxes: [{{id: a, provider: gmail, address: a@example.com, sending: {value}}}]"
+    with pytest.raises(ConfigFileError, match="sending"):
+        load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+
+
 def test_a_mailbox_of_either_kind_can_leave_shadow_mode(tmp_path: Path) -> None:
     text = (
         "mailboxes:\n"
