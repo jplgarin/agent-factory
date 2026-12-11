@@ -104,7 +104,7 @@ Without a model key in `.env` the task ends at its first model call with `llm_no
 | `make test` | Unit, database and workflow tests with coverage (needs Docker; downloads Temporal's test servers once) |
 | `make test-integration` | Tests against the running stack |
 | `make migrate` | Create or update database roles, apply migrations |
-| `make eval` | Placeholder until M5b |
+| `make eval` | Check the synthetic evaluation sets and measure what is code. `make eval-live` asks the real model |
 | `make llm-smoke` | One live model call through the runtime (needs `AF_ANTHROPIC_API_KEY`) |
 | `make stats` | Memory and CPU per container |
 

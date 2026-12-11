@@ -48,9 +48,13 @@ ANSWERS = frozenset(
 OPENS = frozenset({*_STAGE, JobEvent.REJECTION})
 
 
+# Short forms a job title is written with, and what they stand for.
+_SHORT = {"sr": "senior", "jr": "junior"}
+
+
 def _key(text: str, noise: set[str]) -> str:
     words = re.sub(r"[^a-z0-9]+", " ", plain(text)).split()
-    return " ".join(word for word in words if word not in noise)
+    return " ".join(_SHORT.get(word, word) for word in words if word not in noise)
 
 
 def company_key(name: str) -> str:

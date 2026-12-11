@@ -141,6 +141,8 @@ words about mail a stranger wrote, or text out of that mail.
   click. Only an `http` or `https` address is shown; anything else a message offered as
   a link is left out.
 - Control characters and the marks that hide text or turn its direction are taken out.
+- A link is still what a message claimed. Where it points is for him to look at before
+  he opens it.
 - His own notes are put back as text too. A formula he types there comes back as the
   characters he typed.
 
@@ -219,7 +221,7 @@ log like any run. The worker's log gets a state and nothing of a message.
 ## Not verified
 
 - **How well the reader reads.** No real model has been asked. The tests script the
-  model's answers. An evaluation on synthetic messages is a later part of M6.
+  model's answers. The evaluation below is ready to ask one, and nobody has run it live.
 - **How much of the owner's real job mail the first step lets through, and how much
   other mail with it.** The lists were written from knowledge of these systems, not
   measured on a mailbox.
@@ -232,6 +234,31 @@ log like any run. The worker's log gets a state and nothing of a message.
 - **Writing into a folder on Windows through Docker Desktop**, and what Docker Desktop
   does when Excel has the file open there. The tests play both with a local folder.
 
+## Measured on a synthetic mailbox
+
+`evals/jobs/personal.yaml` holds 66 made-up messages of a job search, in the order they
+arrive, with what is right for each ([README](../evals/jobs/README.md)).
+`make eval` measures what is code, with no model:
+
+| What | Result |
+|---|---|
+| Job mail the first step lets through | 42 of 45 |
+| Other mail the first step keeps out | 9 of 21 |
+| Applications put together right, if every message is read right | 13 of 14 |
+
+The three job messages it misses are short notes from a person that use none of the
+words the first step looks for ("Could we speak on Thursday about the backend role?").
+The other mail it lets through is mail that uses those words about something else (a
+visa application, a van to hire), which the set is full of on purpose; the reader is
+there to say no to it. The application it gets wrong is the second of two at one
+company, whose rejection names no role: it is given a row of its own, marked to check.
+
+The set is small and written by the same hand as the code. These figures say what the
+code does with these messages, not with real mail.
+
+`make eval-live` gives the same messages to the real reader and counts what it said, and
+how the linking does with that. It needs the owner's key and has not been run.
+
 ## Tests
 
 | What | Where |
@@ -240,6 +267,8 @@ log like any run. The worker's log gets a state and nothing of a message.
 | The shipped reader has no tools and is the personal space's | `tests/unit/test_agent_specs.py` |
 | The record and what the database refuses | `tests/db/test_jobs.py` |
 | The whole way with fakes: the switch, one application from several messages and both mailboxes, a message that talks the reader into acting, failures, limits, looking back | `tests/db/workflows/test_job_tracker.py` |
+| The synthetic set, how a run is counted, the report | `tests/unit/test_job_eval.py` |
+| Messages written to steer the reader: a reader that is taken in runs no tool, hands nothing on, and cannot choose the application its answer lands in | `tests/unit/test_job_injection.py` |
 | The gateway's routes and the commands | `tests/db/test_gateway_api.py`, `tests/unit/test_gateway_runs.py`, `tests/unit/test_cli_jobs.py` |
 | The report: the rows and figures, text that stays text, links, the owner's columns, a file that is open or is no report | `tests/unit/test_job_report.py` |
 | The report through the real activities: written when something is new, left alone otherwise, and never stopping the tracker | `tests/db/workflows/test_job_report.py` |
