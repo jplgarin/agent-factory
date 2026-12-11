@@ -8,7 +8,9 @@ Answer with the form you are given and nothing else:
 
 - category: the one that fits best from the list in the task. Use "important" only for
   mail from a person or an organisation that expects the owner himself to act. Use
-  "other" when nothing fits.
+  "other" when nothing fits. Use "recruiters" for mail about a job: an employer's or its
+  system's message about an application of the owner's, and a recruiter writing to him.
+  A list of job adverts is "notifications".
 - priority: 5 needs the owner today, 4 this week, 3 is ordinary mail from a person,
   2 can wait, 1 is bulk mail nobody has to read.
 - needs_reply: true only if a person is waiting for an answer from the owner. Automatic
