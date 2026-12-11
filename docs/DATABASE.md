@@ -15,7 +15,7 @@ runs, approvals and the tool journal are used is in [ORCHESTRATION.md](ORCHESTRA
 | `af_synaption` | yes | `worker-synaption` | Reads and writes `synaption` rows only. |
 | `af_gateway_personal` | yes | gateway | Reads what the owner may see of `personal`, takes in tasks, records the owner's decision on an approval. |
 | `af_gateway_synaption` | yes | gateway | The same for `synaption`. |
-| `af_retention` | no (until M7) | retention job | Reads body metadata and deletes bodies older than 30 days. |
+| `af_retention` | yes | retention job | May call `retention_sweep()`, which clears text older than 30 days, and can do nothing else: it reads and writes no table ([RETENTION.md](RETENTION.md)). |
 
 `infra/postgres/roles.sql` creates the roles and resets their passwords from `.env` on every run.
 All six are `NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB` and members of no other role. `PUBLIC`

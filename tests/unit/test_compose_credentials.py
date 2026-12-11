@@ -17,6 +17,7 @@ DB_PASSWORDS = {
     "AF_SYNAPTION_DB_PASSWORD",
     "AF_GATEWAY_PERSONAL_DB_PASSWORD",
     "AF_GATEWAY_SYNAPTION_DB_PASSWORD",
+    "AF_RETENTION_DB_PASSWORD",
 }
 # Which role passwords each app container may receive.
 ALLOWED_DB_PASSWORDS = {
@@ -26,6 +27,9 @@ ALLOWED_DB_PASSWORDS = {
     "gateway": {"AF_GATEWAY_PERSONAL_DB_PASSWORD", "AF_GATEWAY_SYNAPTION_DB_PASSWORD"},
     "worker-personal": {"AF_PERSONAL_DB_PASSWORD"},
     "worker-synaption": {"AF_SYNAPTION_DB_PASSWORD"},
+    # The retention job holds the one password that is worth nothing but a sweep, and no
+    # other container holds it (docs/RETENTION.md).
+    "retention": {"AF_RETENTION_DB_PASSWORD"},
 }
 # Which Anthropic key each app container may receive: a worker its own space's, and the
 # gateway and the migration job none (docs/ORCHESTRATION.md).
@@ -116,6 +120,7 @@ def test_database_urls_log_in_as_the_matching_role() -> None:
     expected = {
         "db-migrate": {"af_owner"},
         "gateway": {"af_gateway_personal", "af_gateway_synaption"},
+        "retention": {"af_retention"},
         "worker-personal": {"af_personal"},
         "worker-synaption": {"af_synaption"},
     }
@@ -163,3 +168,14 @@ def test_each_worker_gets_only_its_own_key_for_secrets_and_its_own_google_client
             # Each is filled from its own space's variable and from nothing else.
             assert _VAR.findall(environment[inside]) == [f"{outside}{space}"], inside
             assert f"{outside}{space}" in allowed
+
+
+def test_the_retention_job_is_given_the_database_and_nothing_else() -> None:
+    """No model key, no mailbox secret, no token of the owner's, no folder and no port:
+    it calls one database function once a day (docs/RETENTION.md)."""
+    service = _services()["retention"]
+    assert set(service["environment"]) == {"AF_ENV", "AF_LOG_LEVEL", "AF_RETENTION_DATABASE_URL"}
+    assert service.get("volumes") is None
+    assert service.get("ports") is None
+    assert service["command"] == ["python", "-m", "apps.retention"]
+    assert (service["read_only"], service["cap_drop"]) == (True, ["ALL"])

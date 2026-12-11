@@ -29,6 +29,7 @@ FUNCTIONS = {
     "tool_effects_finished_is_final",
     "runs_progress_is_ordered",
     "mail_send_step",
+    "retention_sweep",
 }
 
 
@@ -119,7 +120,7 @@ async def test_app_roles_are_unprivileged_and_unrelated(superuser: asyncpg.Conne
         assert not any(row[k] for k in ("rolsuper", "rolbypassrls", "rolcreaterole")), row
         assert not row["rolcreatedb"], row
         assert not row["rolreplication"], row
-    assert {r["rolname"] for r in rows if r["rolcanlogin"]} == set(APP_ROLES) - {"af_retention"}
+    assert {r["rolname"] for r in rows if r["rolcanlogin"]} == set(APP_ROLES)
     memberships = await superuser.fetch(
         "SELECT r.rolname, m.rolname FROM pg_auth_members am"
         " JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles m ON m.oid = am.member"

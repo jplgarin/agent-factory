@@ -1,7 +1,8 @@
 -- Agent Factory database roles (ADR 0002) and extensions. Idempotent: creates missing roles and
 -- resets every attribute and password on each run. Run as the bootstrap superuser against
 -- agent_factory, with the passwords in the psql variables owner_password, personal_password,
--- synaption_password, gateway_personal_password and gateway_synaption_password.
+-- synaption_password, gateway_personal_password, gateway_synaption_password and
+-- retention_password.
 \set ON_ERROR_STOP on
 
 SELECT format('CREATE ROLE %I', name)
@@ -33,9 +34,15 @@ FROM unnest(ARRAY['af_personal', 'af_synaption', 'af_gateway_personal',
              ('statement_timeout', '30s'),
              ('idle_in_transaction_session_timeout', '60s')) AS defaults (setting, value)
 \gexec
--- Deletes expired message bodies. No login until the retention job exists (M7).
-ALTER ROLE af_retention WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
-  NOBYPASSRLS NOINHERIT PASSWORD NULL;
+-- The retention job's role. It can call one function, retention_sweep(), which clears
+-- what is older than 30 days, and it can read and write no table (docs/RETENTION.md).
+ALTER ROLE af_retention WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+  NOBYPASSRLS NOINHERIT CONNECTION LIMIT 2 PASSWORD :'retention_password';
+SELECT format('ALTER ROLE af_retention SET %s = %L', setting, value)
+FROM (VALUES ('lock_timeout', '5s'),
+             ('statement_timeout', '5min'),
+             ('idle_in_transaction_session_timeout', '60s')) AS defaults (setting, value)
+\gexec
 
 -- No role may act as another: drop any membership between Agent Factory roles.
 SELECT format('REVOKE %I FROM %I', r.rolname, m.rolname)
