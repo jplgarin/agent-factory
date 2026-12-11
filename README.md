@@ -31,7 +31,9 @@ was sorted: a label, and for mail nobody waits for an answer to, marking as read
 taking out of the inbox. A second agent, also without tools, drafts a reply to mail whose
 sender expects one: code addresses it and puts it among the drafts, and only the owner
 sends. `af digest` shows the owner a day of his mail, with what needs him first, and
-`af mail shadow` what was recorded in shadow mode and not done. The two orchestrators have nobody to delegate
+`af mail shadow` what was recorded in shadow mode and not done. How well the model sorts
+is measured on forty synthetic messages per space (`make eval-live`), and that has not
+been run with a real model yet. The two orchestrators have nobody to delegate
 to yet. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
