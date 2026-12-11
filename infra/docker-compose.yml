@@ -140,6 +140,7 @@ services:
       AF_SYNAPTION_DB_PASSWORD: ${AF_SYNAPTION_DB_PASSWORD:?run make env}
       AF_GATEWAY_PERSONAL_DB_PASSWORD: ${AF_GATEWAY_PERSONAL_DB_PASSWORD:?run make env}
       AF_GATEWAY_SYNAPTION_DB_PASSWORD: ${AF_GATEWAY_SYNAPTION_DB_PASSWORD:?run make env}
+      AF_RETENTION_DB_PASSWORD: ${AF_RETENTION_DB_PASSWORD:?run make env}
     volumes:
       - ./infra/postgres:/af:ro
     entrypoint: ["/bin/sh", "/af/roles.sh"]
@@ -153,6 +154,19 @@ services:
         condition: service_completed_successfully
     environment:
       AF_MIGRATION_DATABASE_URL: postgresql://af_owner:${AF_OWNER_DB_PASSWORD}@postgres:5432/agent_factory
+
+  # Clears text that came from mail once it is 30 days old (docs/RETENTION.md). Its role
+  # can call one database function and nothing else, and it talks to nothing but Postgres.
+  retention:
+    <<: *app
+    command: ["python", "-m", "apps.retention"]
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      AF_ENV: ${AF_ENV:-local}
+      AF_LOG_LEVEL: ${AF_LOG_LEVEL:-INFO}
+      AF_RETENTION_DATABASE_URL: postgresql://af_retention:${AF_RETENTION_DB_PASSWORD:?run make env}@postgres:5432/agent_factory
 
   gateway:
     <<: *app

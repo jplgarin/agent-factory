@@ -527,6 +527,54 @@ async def test_the_report_of_the_job_applications_is_asked_of_the_personal_worke
         assert (await owner.post("/jobs/export")).status_code == 404
 
 
+def test_the_retention_job_has_swept_and_its_role_can_do_nothing_else() -> None:
+    """docs/RETENTION.md. The job sweeps when it starts, as its own role, in the built
+    stack: the role logs in, may call the function, and the function runs."""
+    logs = subprocess.run(
+        ["docker", "compose", "logs", "--no-log-prefix", "retention"],  # noqa: S607
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    swept = [json.loads(line) for line in logs.splitlines() if '"retention_swept"' in line]
+    assert swept, logs[-2000:]
+    assert set(swept[0]["cleared"]) == {
+        "message_content",
+        "tasks.input",
+        "runs.result",
+        "tool_effects.output",
+        "approvals.payload",
+        "memory_episodes",
+    }
+    assert '"retention_failed"' not in logs
+    # From inside its own container, with its own password, it can read no table.
+    tried = subprocess.run(
+        [  # noqa: S607
+            "docker",
+            "compose",
+            "exec",
+            "-T",
+            "retention",
+            "python",
+            "-c",
+            "import asyncio, os, asyncpg\n"
+            "async def main():\n"
+            "    conn = await asyncpg.connect(os.environ['AF_RETENTION_DATABASE_URL'])\n"
+            "    try:\n"
+            "        await conn.fetch('SELECT input FROM tasks')\n"
+            "    except asyncpg.InsufficientPrivilegeError:\n"
+            "        print('denied')\n"
+            "asyncio.run(main())\n",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert tried.stdout.strip() == "denied", tried.stderr
+
+
 def test_no_app_container_receives_the_superuser_password() -> None:
     """ADR 0002: checked against the rendered config, so .env and override files count too."""
     rendered = subprocess.run(
@@ -539,6 +587,12 @@ def test_no_app_container_receives_the_superuser_password() -> None:
     services = json.loads(rendered)["services"]
     secret = _env_value("POSTGRES_PASSWORD")
     apps = [name for name, s in services.items() if s.get("image") == "agent-factory:dev"]
-    assert len(apps) == 4
+    assert sorted(apps) == [
+        "db-migrate",
+        "gateway",
+        "retention",
+        "worker-personal",
+        "worker-synaption",
+    ]
     leaks = [name for name in apps if secret in json.dumps(services[name])]
     assert leaks == []
