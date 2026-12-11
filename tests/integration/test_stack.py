@@ -587,6 +587,12 @@ def test_no_app_container_receives_the_superuser_password() -> None:
     services = json.loads(rendered)["services"]
     secret = _env_value("POSTGRES_PASSWORD")
     apps = [name for name, s in services.items() if s.get("image") == "agent-factory:dev"]
-    assert len(apps) == 4
+    assert sorted(apps) == [
+        "db-migrate",
+        "gateway",
+        "retention",
+        "worker-personal",
+        "worker-synaption",
+    ]
     leaks = [name for name in apps if secret in json.dumps(services[name])]
     assert leaks == []
