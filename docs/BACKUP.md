@@ -16,6 +16,10 @@ that the owner keeps somewhere else opens them.
 (`AF_KEK_*`). A restored database without those keys cannot read a mailbox again, and
 each mailbox would have to be authorised anew.
 
+Each backup also adds a line for each space to `audit-anchors.log` in the same folder:
+where that space's audit log ends at that moment ([AUDIT.md](AUDIT.md)). That file is
+not sealed. It holds numbers and hashes and nothing of any message.
+
 Not in it:
 
 - **Temporal's own databases.** The schedules are created again when a worker starts. A

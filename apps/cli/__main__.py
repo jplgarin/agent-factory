@@ -111,6 +111,10 @@ def _parser() -> argparse.ArgumentParser:
     ):
         commands.add_parser(name, help=text).add_argument("agent", nargs="?")
     commands.add_parser("pauses", help="what is paused now")
+    audit = commands.add_parser("audit", help="check the audit log")
+    audit.add_subparsers(dest="action", required=True).add_parser(
+        "verify", help="recompute the whole log and say whether it is intact"
+    )
 
     mailbox = commands.add_parser("mailbox", help="authorise a mailbox, or check its password")
     actions = mailbox.add_subparsers(dest="action", required=True)
@@ -182,6 +186,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "POST", f"/approvals/{args.approval_id}", {"approved": approved}
     if args.command == "runs":
         return "GET", f"/runs/{args.run_id}/timeline", None
+    if args.command == "audit":
+        return "GET", "/audit/verify", None
     if args.command in ("pause", "resume"):
         if args.agent:
             return "POST", f"/agents/{_agent_id(args.agent, space)}/{args.command}", None
@@ -644,12 +650,28 @@ def _outcome_line(answer: dict[str, Any]) -> str:
     return sentence.format(mailbox=answer.get("mailbox_id") or "the mailbox", detail=detail)
 
 
+def _audit_lines(answer: dict[str, Any]) -> list[str]:
+    ends = f"it ends at entry {answer['head_seq']}, hash {answer['head_hash']}"
+    if answer["valid"]:
+        return [
+            f"The audit log is intact: {answer['entries']} entries, each follows the last.",
+            ends,
+        ]
+    return [
+        f"THE AUDIT LOG IS NOT INTACT at entry {answer['first_invalid_seq']}:"
+        f" {_one_line(answer['reason'])}",
+        f"{answer['entries']} entries before it are in order. The database says {ends}",
+    ]
+
+
 def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
     if args.command == "mail" and args.action == "send":
         return [_outcome_line(answer)]
     if args.command == "jobs" and args.action == "export":
         return [_JOB_REPORT.get(answer["outcome"]) or f"Not written: {answer['outcome']}."]
+    if args.command == "audit":
+        return _audit_lines(answer)
     if args.command == "jobs":
         return _jobs_lines(answer)
     if args.command == "digest":
@@ -869,6 +891,9 @@ def main(
     if args.command == "mail" and args.action == "send":
         # The gateway answered, and the answer may be that nothing was sent.
         return 0 if isinstance(answer, dict) and answer.get("outcome") == "sent" else 1
+    if args.command == "audit":
+        # The gateway answered, and the answer may be that the log is not intact.
+        return 0 if isinstance(answer, dict) and answer.get("valid") is True else 1
     if args.command == "jobs" and args.action == "export":
         # The gateway answered, and the answer may be that no file was written.
         written = isinstance(answer, dict) and answer.get("outcome") in ("written", "unchanged")

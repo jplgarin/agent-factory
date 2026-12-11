@@ -47,6 +47,7 @@ from apps.worker.mail_send_messages import (
 from apps.worker.mail_triage_messages import MAX_LISTED, ListTriage, TriageListed
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from apps.worker.messages import ApprovalDecision, RunRequest
+from core.audit.chain import verify_chain
 from core.domain.approval import ApprovalStatus
 from core.domain.budget import Budget
 from core.domain.mail import MAILBOX_ID_PATTERN
@@ -55,6 +56,7 @@ from core.domain.task import Task, TaskOrigin, TaskStatus
 from core.orchestration.brief import TaskBrief
 from core.orchestration.registry import AgentRegistry
 from db.approvals import ApprovalConflictError, ApprovalNotFoundError
+from db.audit import load_chain
 from db.gateway import (
     OWNER,
     ApprovalView,
@@ -245,6 +247,41 @@ async def timeline(run_id: UUID, gateway: Caller) -> Timeline:
     if found is None:
         raise _not_found("run")
     return found
+
+
+class AuditCheck(BaseModel):
+    """Whether a space's audit log is the chain it should be, and where it ends."""
+
+    model_config = ConfigDict(frozen=True)
+
+    valid: bool
+    entries: int
+    first_invalid_seq: int | None = None
+    reason: str | None = None
+    # The end of the log as the database states it: what an anchor outside is compared
+    # with (docs/AUDIT.md).
+    head_seq: int
+    head_hash: str
+
+
+@router.get("/audit/verify")
+async def verify_audit(gateway: Caller) -> AuditCheck:
+    """Recompute the whole audit log of the token's space, entry by entry, and say
+    whether every entry follows from the one before and the log ends where the database
+    says it ends. It reads the log and changes nothing."""
+    async with gateway.engine.connect() as conn:
+        # One snapshot, so that an entry added meanwhile cannot make the two disagree.
+        await conn.execution_options(isolation_level="REPEATABLE READ")
+        events, head = await load_chain(conn, gateway.space)
+    checked = verify_chain(gateway.space, events, head)
+    return AuditCheck(
+        valid=checked.valid,
+        entries=checked.events_checked,
+        first_invalid_seq=checked.first_invalid_seq,
+        reason=checked.reason,
+        head_seq=head.seq,
+        head_hash=head.hash.hex(),
+    )
 
 
 @router.get("/approvals")

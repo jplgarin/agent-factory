@@ -139,3 +139,36 @@ def test_a_worker_that_does_not_answer_about_the_report_is_an_error() -> None:
     code, out, err = run(gateway, "jobs", "export")
     assert (code, out) == (1, [])
     assert "did not answer" in err[0]
+
+
+def test_the_owner_is_told_whether_the_audit_log_is_intact() -> None:
+    intact = {
+        "valid": True,
+        "entries": 412,
+        "first_invalid_seq": None,
+        "reason": None,
+        "head_seq": 412,
+        "head_hash": "ab" * 32,
+    }
+    gateway = Gateway({"GET /audit/verify": (200, intact)})
+    code, out, _ = run(gateway, "audit", "verify")
+    assert (code, out) == (
+        0,
+        [
+            "The audit log is intact: 412 entries, each follows the last.",
+            f"it ends at entry 412, hash {'ab' * 32}",
+        ],
+    )
+    broken = intact | {
+        "valid": False,
+        "entries": 17,
+        "first_invalid_seq": 18,
+        "reason": "hash does not match the event's contents",
+    }
+    code, out, _ = run(Gateway({"GET /audit/verify": (200, broken)}), "audit", "verify")
+    # Not intact is an error for whatever runs the command, and it says where.
+    assert code == 1
+    assert out[0] == (
+        "THE AUDIT LOG IS NOT INTACT at entry 18: hash does not match the event's contents"
+    )
+    assert out[1].startswith("17 entries before it are in order.")
