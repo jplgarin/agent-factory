@@ -87,7 +87,8 @@ own, a space has `mail_rules.yaml` next to its `mailboxes.yaml`:
 ```yaml
 archive: [newsletters, promotions]   # leave the inbox, if the priority is low enough
 archive_up_to_priority: 2
-mark_read: [notifications]
+mark_read: [notifications]          # marked as read, if the priority is low enough
+mark_read_up_to_priority: 3
 draft_from_priority: 3               # draft a reply where one is expected; null: never
 ```
 

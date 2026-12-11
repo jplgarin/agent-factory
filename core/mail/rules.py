@@ -28,8 +28,10 @@ class MailRules(BaseModel):
     # Categories whose messages leave the inbox, if their priority is low enough.
     archive: tuple[Category, ...] = ()
     archive_up_to_priority: int = Field(default=2, ge=MIN_PRIORITY, le=MAX_PRIORITY)
-    # Categories whose messages are marked as read.
+    # Categories whose messages are marked as read, if their priority is low enough.
+    # A notice the model called urgent stays unread, whatever its category.
     mark_read: tuple[Category, ...] = ()
+    mark_read_up_to_priority: int = Field(default=3, ge=MIN_PRIORITY, le=MAX_PRIORITY)
     # A reply is drafted to a message whose sender expects one, from this priority up.
     # None: no reply is drafted in this space.
     draft_from_priority: int | None = Field(default=3, ge=MIN_PRIORITY, le=MAX_PRIORITY)
@@ -68,7 +70,7 @@ def planned(rules: MailRules, verdict: Verdict) -> tuple[MailAction, ...]:
     if verdict.needs_reply:
         # Somebody is waiting. The message stays where the owner sees it, unread.
         return tuple(actions)
-    if verdict.category in rules.mark_read:
+    if verdict.category in rules.mark_read and verdict.priority <= rules.mark_read_up_to_priority:
         actions.append(MailAction.MARK_READ)
     if verdict.category in rules.archive and verdict.priority <= rules.archive_up_to_priority:
         actions.append(MailAction.ARCHIVE)

@@ -109,6 +109,20 @@ def test_nothing_in_a_message_reaches_the_terminal_as_a_command_or_a_new_line() 
     assert out[3] == "    Fine.     important  priority 5\\u0007"
 
 
+def test_a_subject_is_shown_with_its_accents_and_without_what_does_not_show() -> None:
+    hidden = chr(0x200B) + chr(0x202E)
+    accented = line(
+        subject=f'Oferta "flash": 30 % en K\N{LATIN SMALL LETTER E WITH ACUTE}rastase{hidden}'
+    )
+    out = run(listing(accented), "mail", "triage")[1]
+    # The accent as it is, the quotes told apart from the ones around the subject, and
+    # the two characters a terminal would hide or turn the line with, written out.
+    e_acute = "\N{LATIN SMALL LETTER E WITH ACUTE}"
+    shown = f'Oferta \\"flash\\": 30 % en K{e_acute}rastase\\\\u200b\\\\u202e'
+    assert out[1] == f'    "{shown}"'
+    assert all(c.isprintable() for c in out[1])
+
+
 def test_nothing_sorted_yet_says_how_sorting_is_switched_on() -> None:
     code, out, _ = run(listing(), "mail", "triage")
     assert code == 0

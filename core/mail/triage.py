@@ -47,6 +47,10 @@ CATEGORIES: Mapping[Space, tuple[Category, ...]] = {
         Category.FINANCE,
         Category.BOOKINGS_TRAVEL,
         Category.PERSONAL,
+        # Mail about a job: an employer's answer to an application, a recruiter writing.
+        # The model reached for this category on the owner's real mail before the
+        # personal space had it (2026-12-11).
+        Category.RECRUITERS,
         Category.NEWSLETTERS,
         Category.PROMOTIONS,
         Category.NOTIFICATIONS,
