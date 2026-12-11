@@ -1,9 +1,10 @@
 """The workflows of the triage (SPEC 5.2, ADR 0001).
 
-`MailTriage` is started by a schedule, one per mailbox the owner switched sorting on for.
-It claims the messages that wait, runs the email agent once for each as a child workflow,
-and stores what the agent said. The agent's run is an ordinary run: its budget, its audit
-events and the owner's pause switch are those of any other run.
+`MailTriage` is started by a schedule, one per mailbox. Where the owner switched sorting
+on, it claims the messages that wait, runs the email agent once for each as a child
+workflow, stores what the agent said, and then has code apply the space's rules to what
+was sorted. The agent's run is an ordinary run: its budget, its audit events and the
+owner's pause switch are those of any other run.
 """
 
 from datetime import timedelta
@@ -13,6 +14,7 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ChildWorkflowError
 
 from apps.worker.mail_triage_messages import (
+    TRIAGE_ACT,
     TRIAGE_ACTOR,
     TRIAGE_AGENT,
     TRIAGE_LIST,
@@ -21,6 +23,7 @@ from apps.worker.mail_triage_messages import (
     TRIAGE_STORE,
     TRIAGE_WORKFLOW,
     ListTriage,
+    MailboxActed,
     MailboxTriaged,
     StoreTriage,
     TriageBatch,
@@ -36,6 +39,8 @@ from core.runtime.state import RunResult
 
 # Reading up to a batch of messages from the provider, each with its own time limit.
 PENDING_TIMEOUT = timedelta(minutes=3)
+# Up to three changes to each message of a batch, each with its own time limit.
+ACT_TIMEOUT = timedelta(minutes=5)
 STORE_TIMEOUT = timedelta(seconds=30)
 LIST_TIMEOUT = timedelta(seconds=15)
 # A write to our own database, repeated until it succeeds.
@@ -92,11 +97,24 @@ class MailTriageWorkflow:
             )
             if stored.state in counts:
                 counts[stored.state] += 1
+        # The model's part is over. What follows from a verdict is the space's rules,
+        # applied by code, to these messages and to any an earlier start left over. For
+        # a mailbox that is not sorted this answers at once, and does nothing.
+        acted = await workflow.execute_activity(
+            TRIAGE_ACT,
+            request,
+            result_type=MailboxActed,
+            start_to_close_timeout=ACT_TIMEOUT,
+            # Once. What it could not do is done by the next start.
+            retry_policy=RetryPolicy(maximum_attempts=1),
+        )
         return MailboxTriaged(
             outcome=batch.outcome,
             sorted=counts[TriageState.SORTED],
             review=counts[TriageState.REVIEW],
             failed=counts[TriageState.FAILED],
+            acted=acted.acted,
+            act_failed=acted.failed,
         )
 
 

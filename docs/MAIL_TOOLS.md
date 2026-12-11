@@ -361,7 +361,8 @@ and when it was first and last asked for. Nothing out of a message is in it.
 - **For an iCloud mailbox the record is also where a label lives.** It is kept under the
   message's ID. If the server numbers a folder anew, every message of it gets a new ID,
   and a label given before has to be given again.
-- **Nothing shows the owner these rows yet.** That arrives with the email agent in M5b. The
+- **The owner sees these rows for the mail the email agent sorted**, under each message in
+  `af mail triage` ([MAIL_TRIAGE.md](MAIL_TRIAGE.md)). A full listing is part of the digest, in M5b-4. The
   record is what the decision to switch shadow mode off will rest on.
 
 A draft, made or only recorded, is one row of `mail_drafts`: the mailbox, the `draft_id`,

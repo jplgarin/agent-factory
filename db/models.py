@@ -513,6 +513,20 @@ class MailTriageRow(Base):
             " AND (state NOT IN ('review', 'failed') OR reason IS NOT NULL)",
             name="reason_when",
         ),
+        CheckConstraint("acted_at IS NULL OR state = 'sorted'", name="acted_only_if_sorted"),
+        CheckConstraint("(acted_at IS NULL) = (applied IS NULL)", name="applied_when_acted"),
+        CheckConstraint(
+            "actions <@ ARRAY['apply_labels', 'mark_read', 'archive']"
+            " AND cardinality(actions) <= 3",
+            name="actions_known",
+        ),
+        CheckConstraint(
+            "acted_at IS NOT NULL OR cardinality(actions) = 0", name="actions_when_acted"
+        ),
+        CheckConstraint("act_tries BETWEEN 0 AND 100", name="act_tries"),
+        CheckConstraint(
+            "act_note IS NULL OR act_note ~ '^[a-z][a-z0-9_]{0,59}$'", name="act_note_shape"
+        ),
         Index(None, "space", "decided_at"),
     )
 
@@ -533,6 +547,15 @@ class MailTriageRow(Base):
     reason: Mapped[str | None] = mapped_column(Text)
     asked_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     decided_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    # When the space's rules were applied to the message, and which changes that was.
+    acted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    actions: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    # True if the changes were made in the mailbox, False if they were only recorded
+    # because it was in shadow mode.
+    applied: Mapped[bool | None] = mapped_column(Boolean)
+    # How often applying the rules failed, and a fixed word where there is one to say.
+    act_tries: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    act_note: Mapped[str | None] = mapped_column(Text)
 
 
 class MessageContentRow(Base):

@@ -327,6 +327,23 @@ _TRIAGE_REASONS = {
 }
 
 
+_RULE_WORDS = {"mark_read": "marked as read", "archive": "taken out of the inbox"}
+
+
+def _rules_line(line: dict[str, Any], category: str) -> str:
+    """What the space's rules did with a sorted message, or in shadow mode would have."""
+    words = [
+        f"labelled AF/{category}" if action == "apply_labels" else _RULE_WORDS.get(action, "?")
+        for action in line.get("actions", [])
+    ]
+    did = ", ".join(words) or "nothing"
+    if line.get("act_note") == "gone":
+        did += " (then the message was gone from the mailbox)"
+    if line["applied"]:
+        return f"done: {did}"
+    return f"shadow mode, nothing changed. Would be: {did}"
+
+
 def _triage_lines(line: dict[str, Any]) -> list[str]:
     """One message and what the agent said about it. Sender, subject and summary are
     text from the mail, shown with nothing in them a terminal would act on."""
@@ -342,7 +359,10 @@ def _triage_lines(line: dict[str, Any]) -> list[str]:
     if state == "review":
         said = f"FOR YOU TO LOOK AT ({_TRIAGE_REASONS.get(reason or '', reason)}): {said}"
     summary = _visible(verdict["summary"]).replace("\n", " ")
-    return [head, f"    {json.dumps(subject)}", f"    {said}", f"    {summary}"]
+    lines = [head, f"    {json.dumps(subject)}", f"    {said}", f"    {summary}"]
+    if line.get("applied") is not None:
+        lines.append(f"    {_rules_line(line, verdict['category'])}")
+    return lines
 
 
 def _shown_lines(shown: dict[str, Any]) -> list[str]:

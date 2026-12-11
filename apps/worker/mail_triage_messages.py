@@ -21,6 +21,7 @@ TRIAGE_LIST_WORKFLOW = "MailTriageListed"
 TRIAGE_PENDING = "af.triage_pending"
 TRIAGE_STORE = "af.triage_store"
 TRIAGE_LIST = "af.triage_list"
+TRIAGE_ACT = "af.triage_act"
 
 # The agent that sorts, by the name of its folder in `agents/`.
 TRIAGE_AGENT = "email"
@@ -86,11 +87,22 @@ class TriageStored(_Message):
     state: TriageState | None = None
 
 
+class MailboxActed(_Message):
+    """How applying the space's rules to the mailbox's sorted messages went."""
+
+    outcome: TriageOutcome
+    acted: int = Field(default=0, ge=0)
+    failed: int = Field(default=0, ge=0)
+
+
 class MailboxTriaged(_Message):
     outcome: TriageOutcome
     sorted: int = Field(default=0, ge=0)
     review: int = Field(default=0, ge=0)
     failed: int = Field(default=0, ge=0)
+    # Sorted messages the space's rules were applied to, and ones where that failed.
+    acted: int = Field(default=0, ge=0)
+    act_failed: int = Field(default=0, ge=0)
 
 
 class ListTriage(_Message):
@@ -111,6 +123,11 @@ class TriageLine(_Message):
     sender: str | None = Field(default=None, max_length=SHOWN_SENDER_CHARS)
     subject: str | None = Field(default=None, max_length=SHOWN_SUBJECT_CHARS)
     received_at: AwareDatetime | None = None
+    # What the space's rules had done with the message. `applied` is None while nothing
+    # was done yet, False where the changes were only recorded in shadow mode.
+    actions: tuple[str, ...] = Field(default=(), max_length=3)
+    applied: bool | None = None
+    act_note: str | None = Field(default=None, max_length=60)
 
 
 class TriageListed(_Message):

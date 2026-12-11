@@ -14,7 +14,17 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from core.domain.space import Space
 from core.mail.triage import Category, TriageState, Verdict
 from db.engine import create_engine
-from db.triage import TRIAGE_TABLE, asked_since, claim, decide, records, waiting
+from db.triage import (
+    TRIAGE_TABLE,
+    asked_since,
+    claim,
+    decide,
+    note_act_failed,
+    note_acted,
+    records,
+    to_act_on,
+    waiting,
+)
 from tests.db import seeds
 from tests.db.catalog import sqlstate
 from tests.db.conftest import Database
@@ -365,3 +375,139 @@ async def test_the_shapes_of_the_keys_are_kept(worker: asyncpg.Connection) -> No
     assert await _refused(worker, insert, "box", "", uuid.uuid4()) == CHECK
     assert await _refused(worker, insert, "box", "x" * 201, uuid.uuid4()) == CHECK
     assert TRIAGE_TABLE == "mail_triage"
+
+
+# What was done with a sorted message (M5b-2)
+
+
+async def _one(worker: asyncpg.Connection, sql: str, *args: object) -> Any:
+    """The one row `sql` finds."""
+    row = await worker.fetchrow(sql, *args)
+    assert row is not None
+    return row
+
+
+async def _sorted(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str, name: str, **how: Any
+) -> None:
+    await _message(worker, box, name)
+    task = await _claim(engine, box, name)
+    verdict = VERDICT.model_copy(update=how)
+    assert await _decide(engine, box, name, task, state=TriageState.SORTED, verdict=verdict)
+
+
+async def _to_act_on(engine: AsyncEngine, box: str, limit: int = 10) -> list[tuple[str, Verdict]]:
+    async with engine.connect() as conn:
+        return await to_act_on(conn, OWN, box, max_tries=3, limit=limit)
+
+
+async def test_only_a_sorted_message_waits_for_its_rules_and_only_once(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _sorted(worker, engine, box, "first", priority=4)
+    await _sorted(worker, engine, box, "second")
+    await _message(worker, box, "asked")
+    await _claim(engine, box, "asked")
+    await _message(worker, box, "unsure")
+    task = await _claim(engine, box, "unsure")
+    await _decide(
+        engine, box, "unsure", task, state=TriageState.REVIEW, verdict=VERDICT, reason="x"
+    )
+    await _sorted(worker, engine, f"{box}_x", "elsewhere")
+    waiting_for_rules = await _to_act_on(engine, box)
+    # In the order they were sorted, each with its own verdict.
+    assert [name for name, _ in waiting_for_rules] == ["first", "second"]
+    assert waiting_for_rules[0][1] == VERDICT.model_copy(update={"priority": 4})
+    assert len(await _to_act_on(engine, box, limit=1)) == 1
+
+    async with engine.begin() as conn:
+        done = {"actions": ["apply_labels", "archive"], "applied": False}
+        assert await note_acted(conn, OWN, box, "first", **done)
+        # Not twice, and not for a message that is not sorted.
+        assert not await note_acted(conn, OWN, box, "first", actions=[], applied=True)
+        assert not await note_acted(conn, OWN, box, "unsure", actions=[], applied=True)
+        assert not await note_acted(conn, OWN, box, "asked", actions=[], applied=True)
+    assert [name for name, _ in await _to_act_on(engine, box)] == ["second"]
+    row = await _one(
+        worker,
+        "SELECT acted_at, actions, applied, act_note FROM mail_triage"
+        " WHERE mailbox_id = $1 AND provider_id = 'first'",
+        box,
+    )
+    assert (row["actions"], row["applied"], row["act_note"]) == (
+        ["apply_labels", "archive"],
+        False,
+        None,
+    )
+    assert row["acted_at"] is not None
+    async with engine.connect() as conn:
+        listed = {r.provider_id: r for r in await records(conn, OWN, limit=100)}
+    assert (listed["first"].actions, listed["first"].applied) == (
+        ("apply_labels", "archive"),
+        False,
+    )
+    assert (listed["second"].actions, listed["second"].applied) == ((), None)
+
+
+async def test_a_change_that_failed_is_counted_and_given_up_in_the_end(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _sorted(worker, engine, box, "m1")
+    for tries in (1, 2, 3):
+        assert [name for name, _ in await _to_act_on(engine, box)] == ["m1"]
+        async with engine.begin() as conn:
+            await note_act_failed(conn, OWN, box, "m1", note="change_failed")
+        row = await _one(
+            worker,
+            "SELECT acted_at, act_tries, act_note FROM mail_triage WHERE mailbox_id = $1",
+            box,
+        )
+        assert (row["acted_at"], row["act_tries"], row["act_note"]) == (
+            None,
+            tries,
+            "change_failed",
+        )
+    assert await _to_act_on(engine, box) == []
+    # A failure after the rules were applied is not counted against them.
+    await _sorted(worker, engine, box, "m2")
+    async with engine.begin() as conn:
+        assert await note_acted(conn, OWN, box, "m2", actions=[], applied=False, note="gone")
+        await note_act_failed(conn, OWN, box, "m2", note="change_failed")
+    row = await _one(
+        worker,
+        "SELECT act_tries, act_note FROM mail_triage WHERE mailbox_id = $1 AND provider_id = 'm2'",
+        box,
+    )
+    assert (row["act_tries"], row["act_note"]) == (0, "gone")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # Acting says whether it was done in the mailbox, and the other way round.
+        "acted_at = now()",
+        "applied = true",
+        # Only the three changes that can be undone, each once.
+        "acted_at = now(), applied = true, actions = '{delete}'",
+        "acted_at = now(), applied = true, actions = '{archive,archive,archive,archive}'",
+        # No changes on record for a message that was not acted on.
+        "actions = '{archive}'",
+        "act_tries = -1",
+        "act_tries = 101",
+        "act_note = 'Not a label'",
+    ],
+)
+async def test_the_database_keeps_the_record_of_acting_in_shape(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str, change: str
+) -> None:
+    await _sorted(worker, engine, box, "m1")
+    sql = f"UPDATE mail_triage SET {change} WHERE mailbox_id = $1"
+    assert await _refused(worker, sql, box) == CHECK
+
+
+async def test_a_message_that_is_not_sorted_cannot_be_marked_as_acted_on(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    await _claim(engine, box, "m1")
+    sql = "UPDATE mail_triage SET acted_at = now(), applied = false WHERE mailbox_id = $1"
+    assert await _refused(worker, sql, box) == CHECK

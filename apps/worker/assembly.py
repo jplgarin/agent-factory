@@ -15,6 +15,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, load_output_models
+from apps.shared.mail_rules import load_mail_rules
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
@@ -254,8 +255,9 @@ def build_mail_sending(
 def build_mail_triage(
     settings: WorkerSettings, engine: AsyncEngine, parts: MailParts
 ) -> MailTriageActivities:
-    """What hands this space's new mail to the email agent and keeps what it said. It
-    reads a message with the same access as the sync, and changes no mailbox."""
+    """What hands this space's new mail to the email agent, keeps what it said, and
+    applies the space's rules to what was sorted, through the same code as the mail
+    tools: in shadow mode that records the changes and makes none."""
     reach = MailReach(
         space=settings.space,
         engine=engine,
@@ -264,7 +266,12 @@ def build_mail_triage(
         http=parts.http,
         imap=parts.imap,
     )
-    return MailTriageActivities(space=settings.space, engine=engine, reach=reach)
+    return MailTriageActivities(
+        space=settings.space,
+        engine=engine,
+        reach=reach,
+        rules=lambda: load_mail_rules(settings.config_dir, settings.space),
+    )
 
 
 def build_tool_servers(

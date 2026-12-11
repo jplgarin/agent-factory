@@ -47,6 +47,7 @@ from core.domain.space import Space
 from core.domain.tool import ToolRisk
 from core.llm.models import LLMRequest, Message
 from core.llm.provider import LLMError
+from core.mail.rules import DEFAULT_RULES
 from core.memory.embedding import FakeEmbeddingProvider
 from core.runtime.state import CallTool
 from integrations.crypto.envelope import SecretError, new_key_entry
@@ -194,8 +195,12 @@ async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailbo
             assert [activity.__name__ for activity in triage.all()] == [
                 "pending",
                 "store",
+                "act",
                 "listed",
             ]
+            # The rules it applies are the space's own, read from its configuration.
+            rules = triage._rules()  # pyright: ignore[reportPrivateUsage]
+            assert rules is DEFAULT_RULES[settings.space]
             # An iCloud mailbox sends through Apple's own server, on a connection that is
             # encrypted before anything is said on it.
             assert parts.imap.smtp_server is ICLOUD_SMTP
