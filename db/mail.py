@@ -304,6 +304,11 @@ async def find_messages(
     return [_meta(row) for row in rows]
 
 
+# For the modules that read the copy next to this one (the job tracker).
+MESSAGE_COLUMNS = _COLUMNS
+as_meta = _meta
+
+
 async def get_message(
     conn: AsyncConnection, space: Space, mailbox_id: str, provider_id: str
 ) -> MessageMeta | None:

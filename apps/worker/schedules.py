@@ -24,6 +24,7 @@ from temporalio.client import (
 )
 
 from apps.shared.space_config import ConfigFileError
+from apps.worker.jobs_messages import JOBS_WORKFLOW, TRACKED_SPACES, TrackMailbox
 from apps.worker.mail_messages import SYNC_WORKFLOW, SyncMailbox
 from apps.worker.mail_sync import SYNCED_PROVIDERS, Mailboxes
 from apps.worker.mail_triage_messages import TRIAGE_WORKFLOW, TriageMailbox
@@ -78,6 +79,47 @@ def triage_schedule(space: Space, mailbox_id: str) -> Schedule:
             catchup_window=CATCHUP_WINDOW,
         ),
     )
+
+
+JOBS_SCHEDULE_PREFIX = "job-tracker-"
+# After the sync and the triage of the same five minutes.
+JOBS_OFFSET = timedelta(minutes=3)
+
+
+def jobs_schedule_id(mailbox_id: str) -> str:
+    return f"{JOBS_SCHEDULE_PREFIX}{mailbox_id}"
+
+
+def jobs_schedule(space: Space, mailbox_id: str) -> Schedule:
+    """The job tracker of one mailbox. Like the triage's, it is there whether or not the
+    owner switched the tracker on: the workflow reads that each time it starts."""
+    return Schedule(
+        action=ScheduleActionStartWorkflow(
+            JOBS_WORKFLOW,
+            TrackMailbox(space=space, mailbox_id=mailbox_id),
+            id=jobs_schedule_id(mailbox_id),
+            task_queue=space.task_queue,
+            execution_timeout=TRIAGE_WORKFLOW_TIMEOUT,
+        ),
+        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=SYNC_EVERY, offset=JOBS_OFFSET)]),
+        policy=SchedulePolicy(
+            # One at a time for a mailbox: no message is given to the reader twice.
+            overlap=ScheduleOverlapPolicy.SKIP,
+            catchup_window=CATCHUP_WINDOW,
+        ),
+    )
+
+
+async def reconcile_jobs_schedules(
+    client: Client, space: Space, mailbox_ids: Collection[str]
+) -> ScheduleChanges:
+    """Make the space's job tracker schedules be exactly one per mailbox in
+    `mailbox_ids`, or none at all in a space that has no tracker."""
+    tracked = sorted(mailbox_ids) if space in TRACKED_SPACES else []
+    wanted = {
+        jobs_schedule_id(mailbox_id): jobs_schedule(space, mailbox_id) for mailbox_id in tracked
+    }
+    return await _reconcile(client, JOBS_SCHEDULE_PREFIX, wanted, first_at_once=False)
 
 
 def sync_schedule_id(mailbox_id: str) -> str:
@@ -183,6 +225,13 @@ async def set_up_sync_schedules(
         created=changes.created,
         updated=changes.updated,
         removed=changes.removed,
+    )
+    jobs = await reconcile_jobs_schedules(client, space, synced)
+    log.info(
+        "job_tracker_schedules_ready",
+        created=jobs.created,
+        updated=jobs.updated,
+        removed=jobs.removed,
     )
     triage = await reconcile_triage_schedules(client, space, synced)
     log.info(

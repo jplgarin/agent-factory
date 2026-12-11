@@ -1,6 +1,6 @@
 """SQLAlchemy models. Row-level security, grants and triggers live in the migrations (ADR 0002)."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
@@ -11,6 +11,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
     FetchedValue,
@@ -589,6 +590,120 @@ class MailTriageRow(Base):
     draft_key: Mapped[str | None] = mapped_column(Text)
     draft_reason: Mapped[str | None] = mapped_column(Text)
     draft_asked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class JobScanRow(Base):
+    """How far the job tracker has looked through one mailbox's copy (SPEC 5.4)."""
+
+    __tablename__ = "job_scan"
+    __table_args__ = (CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),)
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    # The last message looked at: when the copy first saw it, and its ID.
+    seen_until: Mapped[datetime] = mapped_column(TIMESTAMP)
+    last_id: Mapped[str] = mapped_column(Text)
+
+
+class JobApplicationRow(Base):
+    """One job application. How it stands is worked out from its messages in `job_mail`
+    and is not stored. Company and role are a model's words about mail."""
+
+    __tablename__ = "job_applications"
+    __table_args__ = (
+        CheckConstraint(
+            "char_length(company) <= 120 AND char_length(role) <= 120"
+            " AND char_length(company_key) <= 120 AND char_length(role_key) <= 120",
+            name="lengths",
+        ),
+        Index(None, "space", "company_key"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    company: Mapped[str] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text)
+    # The names as they are compared when a message is linked.
+    company_key: Mapped[str] = mapped_column(Text)
+    role_key: Mapped[str] = mapped_column(Text)
+    needs_review: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+
+
+class JobMailRow(Base):
+    """A message that may be about a job application: how far reading it got, what the
+    job reader said, and the application it belongs to."""
+
+    __tablename__ = "job_mail"
+    __table_args__ = (
+        CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
+        CheckConstraint("char_length(provider_id) BETWEEN 1 AND 200", name="provider_id_length"),
+        CheckConstraint("state IN ('waiting', 'asked', 'read', 'failed')", name="state_known"),
+        CheckConstraint("attempts BETWEEN 0 AND 100", name="attempts"),
+        CheckConstraint("reason IS NULL OR reason ~ '^[a-z][a-z0-9_]{0,59}$'", name="reason_shape"),
+        CheckConstraint(
+            "(state = 'read') = (is_job IS NOT NULL) AND (is_job IS NULL) = (event IS NULL)"
+            " AND (is_job IS NULL) = (confidence IS NULL)",
+            name="reading_when_read",
+        ),
+        CheckConstraint(
+            "event IS NULL OR event IN ('application_sent', 'application_confirmation',"
+            " 'rejection', 'interview_invite', 'assessment', 'offer', 'recruiter_outreach',"
+            " 'other')",
+            name="event_known",
+        ),
+        CheckConstraint(
+            "confidence IS NULL OR confidence BETWEEN 0 AND 1", name="confidence_range"
+        ),
+        CheckConstraint(
+            "coalesce(char_length(company), 0) <= 120 AND coalesce(char_length(role), 0) <= 120"
+            " AND coalesce(char_length(location), 0) <= 120"
+            " AND coalesce(char_length(source), 0) <= 120"
+            " AND coalesce(char_length(contact), 0) <= 120"
+            " AND coalesce(char_length(link), 0) <= 500"
+            " AND coalesce(char_length(reference), 0) <= 120"
+            " AND coalesce(char_length(next_step), 0) <= 200"
+            " AND coalesce(char_length(cv_file), 0) <= 200",
+            name="lengths",
+        ),
+        CheckConstraint("application_id IS NULL OR state = 'read'", name="linked_when_read"),
+        ForeignKeyConstraint(
+            ["space", "application_id"], ["job_applications.space", "job_applications.id"]
+        ),
+        Index(None, "space", "state"),
+        Index(None, "space", "application_id"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    mailbox_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    thread_id: Mapped[str | None] = mapped_column(Text)
+    sent_by_owner: Mapped[bool] = mapped_column(Boolean)
+    # When the message was sent or received.
+    occurred_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'waiting'"))
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    task_id: Mapped[UUID | None]
+    found_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    asked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    decided_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    reason: Mapped[str | None] = mapped_column(Text)
+    # The name of the CV the owner attached, for a message he sent.
+    cv_file: Mapped[str | None] = mapped_column(Text)
+    is_job: Mapped[bool | None] = mapped_column(Boolean)
+    event: Mapped[str | None] = mapped_column(Text)
+    company: Mapped[str | None] = mapped_column(Text)
+    role: Mapped[str | None] = mapped_column(Text)
+    location: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str | None] = mapped_column(Text)
+    contact: Mapped[str | None] = mapped_column(Text)
+    link: Mapped[str | None] = mapped_column(Text)
+    reference: Mapped[str | None] = mapped_column(Text)
+    next_step: Mapped[str | None] = mapped_column(Text)
+    deadline: Mapped[date | None] = mapped_column(Date)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    application_id: Mapped[UUID | None]
+    needs_review: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 class MessageContentRow(Base):

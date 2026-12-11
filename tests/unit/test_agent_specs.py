@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from agents.outputs import Reply, Report, Triage
+from agents.outputs import JobReading, Reply, Report, Triage
 from apps.shared.agent_specs import (
     AGENTS_DIR,
     AgentSpecError,
@@ -16,6 +16,7 @@ from apps.shared.agent_specs import (
 )
 from apps.shared.space_config import ConfigFileError, load_system_prompt
 from core.domain.space import Space
+from core.jobs.reading import READ_BUDGET, Reading
 from core.mail.drafting import DRAFT_BUDGET, DraftedReply
 from core.mail.triage import RUN_BUDGET, Verdict
 from core.orchestration.registry import AgentRegistry
@@ -46,6 +47,7 @@ def test_each_space_has_its_orchestrator() -> None:
     assert [spec.id for spec in specs] == [
         "email",
         "email_writer",
+        "job_reader",
         "orchestrator_personal",
         "orchestrator_synaption",
     ]
@@ -99,6 +101,25 @@ def test_the_email_writer_can_only_answer_with_a_text() -> None:
     assert writer.budgets == DRAFT_BUDGET
     for spec in specs.values():
         assert "email_writer" not in spec.can_delegate_to
+
+
+def test_the_job_reader_can_only_answer_and_is_the_personal_spaces() -> None:
+    """It reads mail other people wrote. It has no tool and nobody to hand work to, and
+    its answer names no application and no message: code decides where a reading goes.
+    Job hunting is not the company's mail, so the other space has no such agent."""
+    specs = {spec.id: spec for spec in load_agent_specs()}
+    reader = specs["job_reader"]
+    assert (reader.tools, reader.can_delegate_to, reader.max_delegation_depth) == ((), (), 0)
+    assert reader.spaces == (Space.PERSONAL,)
+    assert load_output_models((reader,))[reader.output_schema] is JobReading
+    assert issubclass(JobReading, Reading)
+    assert not {"application", "application_id", "message_id", "mailbox_id"} & set(
+        JobReading.model_fields
+    )
+    assert reader.budgets == READ_BUDGET
+    assert AgentRegistry(Space.SYNAPTION, tuple(specs.values())).get("job_reader.synaption") is None
+    for spec in specs.values():
+        assert "job_reader" not in spec.can_delegate_to
 
 
 def test_the_orchestrators_answer_is_a_report() -> None:

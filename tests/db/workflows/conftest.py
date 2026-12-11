@@ -30,9 +30,11 @@ from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import TemporalRuns
+from apps.shared.job_tracker import JobTracking
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailReach, MailSyncActivities
@@ -166,6 +168,7 @@ def build_catalog(space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Catalog
             "triage": Triage,
             "agents.outputs:Triage": agents.outputs.Triage,
             "agents.outputs:Reply": agents.outputs.Reply,
+            "agents.outputs:JobReading": agents.outputs.JobReading,
         },
         prices=MODEL_PRICES,
         settings=RuntimeSettings(),
@@ -423,6 +426,10 @@ class MailAuth:
     rules: list[MailRules]
     # What reads the record for the owner's digest.
     digest: MailDigestActivities
+    # The job tracker, and what the owner decided about it. A test changes the one
+    # entry to switch it on.
+    jobs: JobTrackerActivities
+    tracking: list[JobTracking]
 
     def reach(self, **changes: Any) -> MailReach:
         """How the worker reaches its mailboxes, with something about it changed."""
@@ -530,6 +537,7 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeS
         imap=reached,
     )
     rules = [DEFAULT_RULES[space]]
+    tracking = [JobTracking()]
     return MailAuth(
         space,
         engine,
@@ -557,6 +565,14 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeS
         ),
         rules,
         MailDigestActivities(space=space, engine=engine, sync=sync),
+        JobTrackerActivities(
+            space=space,
+            engine=engine,
+            reach=reach,
+            tracking=lambda: tracking[0],
+            now=lambda: gmail_fake.NOW,
+        ),
+        tracking,
     )
 
 
@@ -585,6 +601,7 @@ async def harness(
             mail_auth.sending,
             mail_auth.triage,
             mail_auth.digest,
+            mail_auth.jobs,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

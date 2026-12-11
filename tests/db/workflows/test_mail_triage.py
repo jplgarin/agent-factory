@@ -41,6 +41,7 @@ from apps.worker.mail_triage_messages import (
     TriageStored,
 )
 from apps.worker.schedules import (
+    jobs_schedule_id,
     reconcile_triage_schedules,
     set_up_sync_schedules,
     sync_schedule_id,
@@ -563,7 +564,9 @@ async def test_every_synced_mailbox_gets_a_triage_schedule_next_to_its_sync(
     mail_auth.mailboxes[:] = [m for m in mail_auth.mailboxes if m.id == box]
     await set_up_sync_schedules(harness.client, harness.space, lambda: mail_auth.mailboxes)
     listed = sorted([found.id async for found in await harness.client.list_schedules()])
-    assert listed == [sync_schedule_id(box), triage_schedule_id(box)]
+    # The personal space has a job tracker too, with a schedule of its own.
+    jobs = [jobs_schedule_id(box)] if harness.space is Space.PERSONAL else []
+    assert listed == sorted([*jobs, sync_schedule_id(box), triage_schedule_id(box)])
     described = await harness.client.get_schedule_handle(triage_schedule_id(box)).describe()
     (every,) = described.schedule.spec.intervals
     # After the sync of the same five minutes.
@@ -573,8 +576,8 @@ async def test_every_synced_mailbox_gets_a_triage_schedule_next_to_its_sync(
     emptied = await reconcile_triage_schedules(harness.client, harness.space, [])
     assert emptied.removed == [triage_schedule_id(box)]
     # The sync's own schedule is not the triage's to remove.
-    left = [found.id async for found in await harness.client.list_schedules()]
-    assert left == [sync_schedule_id(box)]
+    left = sorted([found.id async for found in await harness.client.list_schedules()])
+    assert left == sorted([*jobs, sync_schedule_id(box)])
 
 
 async def _started(harness: Harness, box: str) -> tuple[Any, uuid.UUID]:

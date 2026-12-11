@@ -19,6 +19,7 @@ from pydantic import SecretStr
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
+from apps.worker.jobs_messages import JobLine, JobsListed, ListJobs
 from apps.worker.mail_digest_messages import (
     DigestRequest,
     MailDigest,
@@ -55,6 +56,8 @@ from apps.worker.mailbox_messages import (
 from apps.worker.messages import ApprovalDecision, RunRequest
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
+from core.jobs.reading import JobEvent
+from core.jobs.track import Status
 from core.mail.models import SyncPhase
 from core.mail.triage import Category, TriageState, Verdict
 from db.engine import create_engine
@@ -126,6 +129,8 @@ class FakeRuns:
             until=datetime(2026, 12, 10, 7, 0, tzinfo=UTC),
             sorted_into={"finance": 2},
         )
+        self.jobs_asked: list[ListJobs] = []
+        self.jobs = JobsListed(enabled=True)
         self.shadow_asked: list[ShadowRequest] = []
         self.shadowed = ShadowRecord()
         self.check_asked: list[CheckMailbox] = []
@@ -191,6 +196,12 @@ class FakeRuns:
         self.triage_asked.append(request)
         return self.triaged
 
+    async def list_jobs(self, request: ListJobs) -> JobsListed:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.jobs_asked.append(request)
+        return self.jobs
+
     async def mail_digest(self, request: DigestRequest) -> MailDigest:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -227,6 +238,7 @@ class FakeRuns:
             or self.drafts_asked
             or self.triage_asked
             or self.digest_asked
+            or self.jobs_asked
             or self.shadow_asked
             or self.show_asked
             or self.send_asked
@@ -329,6 +341,7 @@ ROUTES = [
     ("GET", "/mail/drafts"),
     ("GET", "/mail/triage"),
     ("GET", "/mail/digest"),
+    ("GET", "/jobs"),
     ("GET", "/mail/shadow"),
     ("GET", "/mail/drafts/{draft_id}"),
     ("POST", "/mail/drafts/{draft_id}/send"),
@@ -1172,6 +1185,40 @@ async def test_what_the_agent_said_about_the_mail_is_asked_of_the_spaces_worker(
     assert api.runs[OTHER].triage_asked == []
     assert (await api.get("/mail/triage", space=OTHER)).json() == {"lines": []}
     assert api.runs[OTHER].triage_asked == [ListTriage(space=OTHER, limit=30)]
+
+
+async def test_the_job_applications_are_asked_of_the_personal_spaces_worker(api: Api) -> None:
+    line = JobLine(
+        company="Acme Robotics",
+        role="Engineer",
+        status=Status.INTERVIEW,
+        applied_at=datetime(2026, 12, 1, 9, 0, tzinfo=UTC),
+        last_at=datetime(2026, 12, 9, 9, 0, tzinfo=UTC),
+        responded=True,
+        response=JobEvent.INTERVIEW_INVITE,
+        link="https://jobs.acme.example/1",
+        messages=2,
+    )
+    api.runs[Space.PERSONAL].jobs = JobsListed(enabled=True, waiting=3, lines=(line,))
+    response = await api.get("/jobs", space=Space.PERSONAL)
+    assert response.status_code == 200
+    answer = response.json()
+    assert (answer["enabled"], answer["waiting"]) == (True, 3)
+    assert (answer["lines"][0]["status"], answer["lines"][0]["response"]) == (
+        "interview",
+        "interview_invite",
+    )
+    assert api.runs[Space.PERSONAL].jobs_asked == [ListJobs(space=Space.PERSONAL)]
+    # The other space has no tracker, and its worker is not asked.
+    refused = await api.get("/jobs", space=Space.SYNAPTION)
+    assert (refused.status_code, refused.json()) == (
+        404,
+        {"detail": "this space has no job tracker"},
+    )
+    assert api.runs[Space.SYNAPTION].jobs_asked == []
+    api.runs[Space.PERSONAL].fail = True
+    away = await api.get("/jobs", space=Space.PERSONAL)
+    assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
 
 
 async def test_the_digest_of_a_space_is_asked_of_its_worker_and_passed_on(api: Api) -> None:

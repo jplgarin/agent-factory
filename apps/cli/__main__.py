@@ -121,6 +121,7 @@ def _parser() -> argparse.ArgumentParser:
     check = actions.add_parser("check", help="log in to an iCloud mailbox once")
     check.add_argument("mailbox_id", help="for example personal_icloud")
     commands.add_parser("mailboxes", help="how each mailbox of the space is doing")
+    commands.add_parser("jobs", help="your job applications and how each one stands")
     digest = commands.add_parser(
         "digest", help="a day of your mail: what needs you, what was filed"
     )
@@ -183,6 +184,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "GET", "/mailboxes", None
     if args.command == "mailbox":
         return "POST", f"/mailboxes/{args.mailbox_id}/check", None
+    if args.command == "jobs":
+        return "GET", "/jobs", None
     if args.command == "digest":
         return "GET", "/mail/digest?now=true" if args.now else "/mail/digest", None
     if args.command == "mail" and args.action == "shadow":
@@ -337,6 +340,47 @@ _TRIAGE_REASONS = {
     "low_confidence": "the agent was not sure",
     "foreign_category": "the agent named a category this space does not have",
 }
+
+
+_JOB_STATUS = {
+    "applied": "applied",
+    "acknowledged": "application confirmed",
+    "assessment": "ASSESSMENT",
+    "interview": "INTERVIEW",
+    "offer": "OFFER",
+    "rejected": "rejected",
+    "no_response": "no response",
+}
+
+
+def _jobs_lines(answer: dict[str, Any]) -> list[str]:
+    """The applications on record, for a person to read. Company, role, link and next
+    step are a model's words about mail somebody else wrote."""
+    lines: list[str] = []
+    if not answer["enabled"]:
+        lines.append(
+            "The job tracker is off. It is switched on with `enabled: true` in"
+            " job_tracker.yaml, next to mailboxes.yaml."
+        )
+    for job in answer["lines"]:
+        status = _JOB_STATUS.get(job["status"]) or str(job["status"])
+        check = "  CHECK THIS ONE" if job["needs_review"] else ""
+        company = _one_line(job["company"]) or "(no company named)"
+        role = _one_line(job["role"]) or "(no role named)"
+        lines.append(f"{company}  |  {role}  |  {status}{check}")
+        lines.append(
+            f"    applied {job['applied_at'][:10]}, last news {job['last_at'][:10]},"
+            f" {job['messages']} message(s)"
+        )
+        if job["next_step"]:
+            lines.append(f"    next: {_one_line(job['next_step'])}")
+        if job["link"]:
+            lines.append(f"    {_one_line(job['link'])}")
+    answered = sum(1 for job in answer["lines"] if job["responded"])
+    lines.append(f"{len(answer['lines'])} application(s), {answered} answered.")
+    if answer["waiting"]:
+        lines.append(f"{answer['waiting']} message(s) still to be read.")
+    return lines
 
 
 _ATTENTION = {
@@ -577,6 +621,8 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
     if args.command == "mail" and args.action == "send":
         return [_outcome_line(answer)]
+    if args.command == "jobs":
+        return _jobs_lines(answer)
     if args.command == "digest":
         return _digest_lines(answer)
     if args.command == "mail" and args.action == "shadow":

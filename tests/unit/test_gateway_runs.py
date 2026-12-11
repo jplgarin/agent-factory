@@ -19,6 +19,7 @@ from apps.gateway.runs import (
     MAILBOX_STATUS_TIMEOUT,
     TemporalRuns,
 )
+from apps.worker.jobs_messages import JOBS_LIST_WORKFLOW, JobsListed, ListJobs
 from apps.worker.mail_digest_messages import (
     DIGEST_WORKFLOW,
     SHADOW_WORKFLOW,
@@ -311,6 +312,24 @@ async def test_the_spaces_worker_is_asked_what_the_agent_said_about_its_mail() -
     assert asked["execution_timeout"] == MAIL_DRAFTS_TIMEOUT
     with pytest.raises(ValueError, match="in that space"):
         await runs(client, Space.SYNAPTION).list_triage(listing)
+    assert len(client.started) == 1
+
+
+async def test_the_spaces_worker_is_asked_for_its_job_applications() -> None:
+    client = FakeClient()
+    client.answer = JobsListed(enabled=True)
+    asking = ListJobs(space=Space.PERSONAL)
+    assert await runs(client).list_jobs(asking) == client.answer
+    (asked,) = client.started
+    assert (asked["workflow"], asked["arg"], asked["result_type"]) == (
+        JOBS_LIST_WORKFLOW,
+        asking,
+        JobsListed,
+    )
+    assert asked["task_queue"] == Space.PERSONAL.task_queue
+    assert asked["id"].startswith("job-tracker-listed-")
+    with pytest.raises(ValueError, match="in that space"):
+        await runs(client, Space.SYNAPTION).list_jobs(asking)
     assert len(client.started) == 1
 
 

@@ -208,6 +208,14 @@ owner's own command, which shows him the draft and sends it when he says so
 until he switches it on. **M5a-4d-4** is the same for an iCloud mailbox, over SMTP, with
 the message then moved from the drafts to sent mail as a mail program does it.
 
+M6 is built in parts as well. **M6-1** (done) is the tracker: detection by code, the job
+reader, linking, status, and `af jobs` ([JOB_TRACKER.md](JOB_TRACKER.md)). It decides G6
+the way M5b decided the email agents: the agent that reads holds no tool, and code writes
+the tables. Looking back is bounded by a daily limit, not by a cost estimate that waits
+for approval and the batch interface. **M6-2** is the Excel report. **M6-3** is the
+evaluation set. PDF, encrypted file storage with signed downloads (G16) and the
+documents and tracker MCP servers are not built: nothing the tracker needs uses them.
+
 M5b is built in five parts, each its own pull request. **M5b-1** is the triage: the email
 agent sorts each new message of a mailbox whose owner switched that on, and the verdict
 is stored ([MAIL_TRIAGE.md](MAIL_TRIAGE.md)). **M5b-2** (done) acts on a verdict by the space's

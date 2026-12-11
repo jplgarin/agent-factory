@@ -309,6 +309,33 @@ async def _mail_triage(conn: asyncpg.Connection, space: Space) -> None:
     )
 
 
+async def _job_scan(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO job_scan (space, mailbox_id, seen_until, last_id) VALUES ($1, $2, now(), 'm')",
+        space.value,
+        f"box_{uuid.uuid4().hex[:12]}",
+    )
+
+
+async def _job_application(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO job_applications (space, id, company, role, company_key, role_key)"
+        " VALUES ($1, $2, 'Acme', 'Engineer', 'acme', 'engineer')",
+        space.value,
+        uuid.uuid4(),
+    )
+
+
+async def _job_mail(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO job_mail (space, mailbox_id, provider_id, sent_by_owner, occurred_at)"
+        " VALUES ($1, $2, $3, false, now())",
+        space.value,
+        f"box_{uuid.uuid4().hex[:12]}",
+        uuid.uuid4().hex,
+    )
+
+
 async def _mail_sync_state(conn: asyncpg.Connection, space: Space) -> None:
     await mail_sync_state(conn, space)
 
@@ -339,4 +366,7 @@ SEEDS: dict[str, Seed] = {
     "mail_drafts": _mail_draft,
     "mail_sends": _mail_send,
     "mail_triage": _mail_triage,
+    "job_scan": _job_scan,
+    "job_applications": _job_application,
+    "job_mail": _job_mail,
 }
