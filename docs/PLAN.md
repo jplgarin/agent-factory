@@ -217,8 +217,11 @@ does it through the mail tools' own code, never the model.
 writes the text, code makes the draft, one per message (G12), and nothing sends it. **M5b-4** (done) is the daily digest
 and the command that shows what was recorded in shadow mode. The digest is worked out
 when the owner asks for it. Bringing it to him at seven needs a channel, which is not
-built. **M5b-5** is the injection
-tests as a set and the evaluation on 40 synthetic messages per space.
+built. **M5b-5** (built) is the injection
+tests as a set and the evaluation on 40 synthetic messages per space. The injection tests
+pass. The evaluation prints counts with intervals (G20), and has not been run with a real
+model: that needs the owner's key, and until he runs it M5b's second exit criterion, the
+report itself, is open.
 
 ### Follow-ups recorded while implementing
 

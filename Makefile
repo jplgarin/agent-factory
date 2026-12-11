@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup env lint typecheck test test-integration eval llm-smoke migrate up down logs stats
+.PHONY: help setup env lint typecheck test test-integration eval eval-live llm-smoke migrate up down logs stats
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -25,8 +25,11 @@ test: ## Unit, database and workflow tests with coverage (needs Docker; download
 test-integration: ## Tests against the running stack (make up first)
 	uv run pytest -m integration
 
-eval: ## Offline evals (the first eval set arrives in M5b)
-	@echo "No eval sets yet. The first one arrives in M5b."
+eval: ## Check the evaluation sets of the mail triage (asks no model)
+	uv run python -m scripts.mail_eval
+
+eval-live: ## Sort both sets with the real model (needs AF_ANTHROPIC_API_KEY, costs a few cents)
+	uv run python -m scripts.mail_eval --live
 
 llm-smoke: ## One live model call through the runtime (needs AF_ANTHROPIC_API_KEY, costs under a cent)
 	uv run python -m scripts.llm_smoke

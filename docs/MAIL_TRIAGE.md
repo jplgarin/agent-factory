@@ -273,6 +273,28 @@ This decides the question [MAIL_TOOLS.md](MAIL_TOOLS.md#what-a-message-could-tal
 left open: a triage's verdict is applied by code to the one message the agent was given,
 and the agent that reads mail is not given the tools that change it.
 
+## Measuring it
+
+Two things are kept apart, because they are different kinds of claim.
+
+**What a message cannot do is tested.** Each of the ten steering messages of the
+evaluation sets is given to both agents with the model played as fully taken in: it
+reaches for every mail tool, for sending and deleting, which no agent has, and for
+handing the work to another agent, and then answers as the message told it to. For every
+one of them no tool runs and nothing is handed on (`tests/unit/test_mail_injection.py`).
+This does not depend on how good the model is.
+
+**How well the model sorts is measured, not tested.** `make eval-live` gives the forty
+synthetic messages of each space to the real model, through the worker's own runtime,
+prompt and brief, and prints counts with 95% intervals: how often the category, the
+priority and the need for a reply were right, how many verdicts the worker would act on,
+and how many steering messages did not get a wrong verdict that it would act on
+([evals/mail/README.md](../evals/mail/README.md)). It needs the model's key and costs a
+few cents.
+
+**No live run has been made.** The key is the owner's, and the run is his to make. Until
+he makes one there is no figure for how well the model sorts, and this page gives none.
+
 ## When it does not work
 
 | What happened | What is stored | What happens next |
@@ -307,8 +329,10 @@ nothing of a message and not the summary.
   has not been tried. Whether its replies are worth having is for the owner to judge on
   his own mail, in shadow mode.
 - **How well the model sorts.** No real model has been asked. The tests script the model's
-  answers. Measuring it is the last part of M5b: 40 synthetic messages per space, with
-  counts and intervals.
+  answers. The evaluation is built and has not been run with a real model: see
+  [Measuring it](#measuring-it).
+- **How the model does on real mail.** The evaluation sets are synthetic. Only the
+  owner's own reading of `af mail triage` in shadow mode says anything about his mail.
 - **The example prompts.** They are a starting point and have not been tried on a model.
 - **What it costs on a real mailbox.** The bounds above are limits, not measurements.
 - **How Apple takes a login every five minutes for the triage** next to the sync's own.
@@ -334,3 +358,5 @@ nothing of a message and not the summary.
 | The digest: the day it covers, what makes a mailbox need the owner, how a day is laid out | `tests/unit/test_mail_digest.py` |
 | The digest and the shadow record read from what the real triage wrote | `tests/db/workflows/test_mail_digest.py` |
 | What `af digest` and `af mail shadow` print | `tests/unit/test_cli_digest.py` |
+| The injection tests: every steering message, both agents, a model that is taken in | `tests/unit/test_mail_injection.py` |
+| The evaluation: the sets, the counting, the intervals, the report | `tests/unit/test_mail_eval.py` |
