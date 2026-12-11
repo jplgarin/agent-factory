@@ -25,11 +25,13 @@ test: ## Unit, database and workflow tests with coverage (needs Docker; download
 test-integration: ## Tests against the running stack (make up first)
 	uv run pytest -m integration
 
-eval: ## Check the evaluation sets of the mail triage (asks no model)
+eval: ## Check the evaluation sets and measure what is code (asks no model)
 	uv run python -m scripts.mail_eval
+	uv run python -m scripts.job_eval
 
-eval-live: ## Sort both sets with the real model (needs AF_ANTHROPIC_API_KEY, costs a few cents)
+eval-live: ## Run the sets with the real model (needs AF_ANTHROPIC_API_KEY, costs a few cents)
 	uv run python -m scripts.mail_eval --live
+	uv run python -m scripts.job_eval --live
 
 llm-smoke: ## One live model call through the runtime (needs AF_ANTHROPIC_API_KEY, costs under a cent)
 	uv run python -m scripts.llm_smoke

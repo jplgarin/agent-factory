@@ -234,6 +234,9 @@ def test_names_are_compared_without_case_accents_or_company_forms() -> None:
     assert company_key("The Acme Group") == "acme"
     assert role_key("Machine-Learning Engineer (m/f/d)") == "machine learning engineer"
     assert role_key("the Senior Engineer position") == "senior engineer"
+    # A title is the same title written short.
+    assert role_key("Sr. Software Engineer") == role_key("Senior Software Engineer")
+    assert role_key("Jr Analyst") == "junior analyst"
     assert (company_key(""), role_key("  ")) == ("", "")
 
 

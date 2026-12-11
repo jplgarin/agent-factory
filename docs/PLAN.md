@@ -217,7 +217,9 @@ computer whenever something in it is new. It decides G8 as proposed, and more st
 every text is stored as text, and the file holds no formula at all, so G17 (evaluating
 formulas) has nothing to evaluate. The figures are worked out before the file is
 written. The report is not a `docs.create_xlsx` tool an agent calls: no agent writes it.
-**M6-3** is the evaluation set. PDF, encrypted file storage with signed downloads (G16) and the
+**M6-3** (done) is the evaluation: 66 synthetic messages, a run that measures the first
+step and the linking without a model and the reader with one, and the injection tests of
+the reader ([evals/jobs/README.md](../evals/jobs/README.md)). No live run has been made. PDF, encrypted file storage with signed downloads (G16) and the
 documents and tracker MCP servers are not built: nothing the tracker needs uses them.
 
 M5b is built in five parts, each its own pull request. **M5b-1** is the triage: the email
