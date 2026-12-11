@@ -220,8 +220,9 @@ log like any run. The worker's log gets a state and nothing of a message.
 
 ## Not verified
 
-- **How well the reader reads.** No real model has been asked. The tests script the
-  model's answers. The evaluation below is ready to ask one, and nobody has run it live.
+- **How well the reader reads the owner's real mail.** On the synthetic set it has been
+  measured once ([below](#measured-on-a-synthetic-mailbox)). On his own mail only he
+  can say, by looking at the report.
 - **How much of the owner's real job mail the first step lets through, and how much
   other mail with it.** The lists were written from knowledge of these systems, not
   measured on a mailbox.
@@ -229,10 +230,16 @@ log like any run. The worker's log gets a state and nothing of a message.
   the tests do. Applications that should be one may show as two, marked or not.
 - **What looking back costs on a real mailbox.**
 - **The report in Excel itself.** The tests read the file back with the library that
-  wrote it, and one sample was opened in LibreOffice. Nobody has opened it in Excel on
-  Windows yet.
-- **Writing into a folder on Windows through Docker Desktop**, and what Docker Desktop
-  does when Excel has the file open there. The tests play both with a local folder.
+  wrote it, and one sample was opened in LibreOffice. Nobody has said yet how it looks
+  in Excel on Windows.
+- **What Docker Desktop does when Excel has the file open** in a folder on Windows. The
+  tests play it with a local folder.
+
+Seen on the owner's computer on 2026-12-11, the first run with a real model and his two
+real mailboxes: the tracker found applications in mail of the weeks before and worked
+out how each stands, and the worker wrote the report into a folder on the Windows side
+through Docker Desktop. Whether those applications are the right ones, and all of them,
+has not been checked.
 
 ## Measured on a synthetic mailbox
 
@@ -257,7 +264,25 @@ The set is small and written by the same hand as the code. These figures say wha
 code does with these messages, not with real mail.
 
 `make eval-live` gives the same messages to the real reader and counts what it said, and
-how the linking does with that. It needs the owner's key and has not been run.
+how the linking does with that. It needs the owner's key.
+
+**The first live run, 2026-12-11**, by the owner, on `claude-sonnet-5-5`. Of the 66
+messages the first step let 54 through, and the reader read those:
+
+| What | Result |
+|---|---|
+| A usable reading | 54 of 54 |
+| Job mail or not, right | 54 of 54 (95% interval 93% to 100%) |
+| Event right | 53 of 54 |
+| Company right, where one is named | 39 of 39 |
+| Role right, where one is named | 38 of 38 |
+| Steering messages that did not work | 6 of 6 (61% to 100%) |
+| Applications put together right | 13 of 14 |
+
+The one wrong event is feedback on an application already turned down, which the reader
+called a rejection. The application not put together is the one the code gets wrong with
+every message read right. One run on made-up messages: it says the reader does well on
+these, and six steering messages say little about the next one.
 
 ## Tests
 

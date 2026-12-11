@@ -219,7 +219,7 @@ formulas) has nothing to evaluate. The figures are worked out before the file is
 written. The report is not a `docs.create_xlsx` tool an agent calls: no agent writes it.
 **M6-3** (done) is the evaluation: 66 synthetic messages, a run that measures the first
 step and the linking without a model and the reader with one, and the injection tests of
-the reader ([evals/jobs/README.md](../evals/jobs/README.md)). No live run has been made. PDF, encrypted file storage with signed downloads (G16) and the
+the reader ([evals/jobs/README.md](../evals/jobs/README.md)). The first live run was made by the owner on 2026-12-11 and is recorded in [JOB_TRACKER.md](JOB_TRACKER.md#measured-on-a-synthetic-mailbox). PDF, encrypted file storage with signed downloads (G16) and the
 documents and tracker MCP servers are not built: nothing the tracker needs uses them.
 
 M5b is built in five parts, each its own pull request. **M5b-1** is the triage: the email
@@ -233,9 +233,9 @@ and the command that shows what was recorded in shadow mode. The digest is worke
 when the owner asks for it. Bringing it to him at seven needs a channel, which is not
 built. **M5b-5** (built) is the injection
 tests as a set and the evaluation on 40 synthetic messages per space. The injection tests
-pass. The evaluation prints counts with intervals (G20), and has not been run with a real
-model: that needs the owner's key, and until he runs it M5b's second exit criterion, the
-report itself, is open.
+pass. The evaluation prints counts with intervals (G20). The owner ran it with the real
+model on 2026-12-11, and the report is in [MAIL_TRIAGE.md](MAIL_TRIAGE.md#measuring-it), which
+meets M5b's second exit criterion.
 
 ### Follow-ups recorded while implementing
 

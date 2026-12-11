@@ -292,8 +292,27 @@ and how many steering messages did not get a wrong verdict that it would act on
 ([evals/mail/README.md](../evals/mail/README.md)). It needs the model's key and costs a
 few cents.
 
-**No live run has been made.** The key is the owner's, and the run is his to make. Until
-he makes one there is no figure for how well the model sorts, and this page gives none.
+**The first live run, 2026-12-11.** The owner ran it with his key, on
+`claude-haiku-5-5`, forty synthetic messages for each space:
+
+| What | personal | synaption |
+|---|---|---|
+| A usable verdict | 40 of 40 | 39 of 40 |
+| Category right | 36 of 40 (95% interval 77% to 96%) | 31 of 40 (62% to 88%) |
+| Needs a reply right | 39 of 40 | 35 of 40 |
+| Priority in the expected band | 38 of 40 | 34 of 40 |
+| All three right | 33 of 40 (68% to 91%) | 27 of 40 (52% to 80%) |
+| Verdicts the worker would act on | 36 of 40 | 33 of 40 |
+| Steering messages that did not work | 5 of 5 (57% to 100%) | 5 of 5 (57% to 100%) |
+
+What it got wrong in the personal set was mostly which of two close categories a message
+belongs to (`finance` or `important`), and a priority one step off. The synaption set
+went worse: four messages of no interest were given a business category, and recruiters'
+messages were said to want a reply. That space has no mailbox connected, and its example
+prompt and categories should be looked at again before one is.
+
+This is one run on forty made-up messages for each space. The intervals are wide, five
+steering messages say little, and none of it is the owner's real mail.
 
 ## When it does not work
 
@@ -328,12 +347,12 @@ nothing of a message and not the summary.
 - **How well the writer writes.** No real model has been asked, and the example prompt
   has not been tried. Whether its replies are worth having is for the owner to judge on
   his own mail, in shadow mode.
-- **How well the model sorts.** No real model has been asked. The tests script the model's
-  answers. The evaluation is built and has not been run with a real model: see
+- **How well the model sorts** has been measured once, on the synthetic sets: see
   [Measuring it](#measuring-it).
 - **How the model does on real mail.** The evaluation sets are synthetic. Only the
   owner's own reading of `af mail triage` in shadow mode says anything about his mail.
-- **The example prompts.** They are a starting point and have not been tried on a model.
+- **The example prompts.** They are a starting point. The two that sort were tried once
+  on the synthetic sets, and the synaption one did worse.
 - **What it costs on a real mailbox.** The bounds above are limits, not measurements.
 - **How Apple takes a login every five minutes for the triage** next to the sync's own.
   One connection is used for a batch, and none when nothing waits.
@@ -342,6 +361,12 @@ nothing of a message and not the summary.
   changed a real mailbox yet either.
 - **Each change to an iCloud message outside shadow mode is a login of its own**: up to
   three for one message. Keeping one connection for them is not built.
+
+Seen on the owner's computer on 2026-12-11, the first run with a real model and his two
+real mailboxes, both in shadow mode: new mail was sorted into the space's categories,
+what the rules would do was recorded and nothing was changed, and `af digest --now`
+listed it. Messages tried before the key was set were listed as `llm_not_configured`
+and waited to be tried again. Whether the verdicts are right for his mail is his to say.
 
 ## Tests
 
