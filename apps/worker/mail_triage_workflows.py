@@ -14,6 +14,8 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ChildWorkflowError
 
 from apps.worker.mail_triage_messages import (
+    DRAFT_PENDING,
+    DRAFT_STORE,
     TRIAGE_ACT,
     TRIAGE_ACTOR,
     TRIAGE_AGENT,
@@ -22,9 +24,12 @@ from apps.worker.mail_triage_messages import (
     TRIAGE_PENDING,
     TRIAGE_STORE,
     TRIAGE_WORKFLOW,
+    WRITER_AGENT,
+    DraftStored,
     ListTriage,
     MailboxActed,
     MailboxTriaged,
+    StoreDraft,
     StoreTriage,
     TriageBatch,
     TriageListed,
@@ -34,6 +39,7 @@ from apps.worker.mail_triage_messages import (
 from apps.worker.messages import WORKFLOW, RunRequest
 from core.domain.agent import instance_id
 from core.domain.task import TaskOrigin
+from core.mail.drafting import DRAFT_BUDGET
 from core.mail.triage import RUN_BUDGET, TriageState
 from core.runtime.state import RunResult
 
@@ -42,6 +48,7 @@ PENDING_TIMEOUT = timedelta(minutes=3)
 # Up to three changes to each message of a batch, each with its own time limit.
 ACT_TIMEOUT = timedelta(minutes=5)
 STORE_TIMEOUT = timedelta(seconds=30)
+DRAFT_STORE_TIMEOUT = timedelta(seconds=90)
 LIST_TIMEOUT = timedelta(seconds=15)
 # A write to our own database, repeated until it succeeds.
 STORE_RETRY = RetryPolicy(
@@ -97,7 +104,8 @@ class MailTriageWorkflow:
             )
             if stored.state in counts:
                 counts[stored.state] += 1
-        # The model's part is over. What follows from a verdict is the space's rules,
+        drafted, draft_failed = await self._draft(request)
+        # The models' part is over. What follows from a verdict is the space's rules,
         # applied by code, to these messages and to any an earlier start left over. For
         # a mailbox that is not sorted this answers at once, and does nothing.
         acted = await workflow.execute_activity(
@@ -115,7 +123,58 @@ class MailTriageWorkflow:
             failed=counts[TriageState.FAILED],
             acted=acted.acted,
             act_failed=acted.failed,
+            drafted=drafted,
+            draft_failed=draft_failed,
         )
+
+    async def _draft(self, request: TriageMailbox) -> tuple[int, int]:
+        """Have a reply drafted to each sorted message whose sender expects one. The
+        writer is a second agent and holds no tool either: it answers with a text, and
+        code puts that among the drafts, addressed to whoever wrote the message. This
+        comes before the rules are applied, while the copy still holds every message."""
+        batch = await workflow.execute_activity(
+            DRAFT_PENDING,
+            request,
+            result_type=TriageBatch,
+            start_to_close_timeout=PENDING_TIMEOUT,
+            retry_policy=RetryPolicy(maximum_attempts=1),
+        )
+        drafted = failed = 0
+        for item in batch.items:
+            run = RunRequest(
+                space=request.space,
+                task_id=item.task_id,
+                agent_id=instance_id(WRITER_AGENT, request.space),
+                brief=item.brief,
+                budget=DRAFT_BUDGET,
+                origin=TaskOrigin.SCHEDULE,
+                requested_by=TRIAGE_ACTOR,
+                tainted_brief=True,
+            )
+            try:
+                result = await workflow.execute_child_workflow(
+                    WORKFLOW, run, id=str(item.task_id), result_type=RunResult
+                )
+            except ChildWorkflowError:
+                result = None
+            stored = await workflow.execute_activity(
+                DRAFT_STORE,
+                StoreDraft(
+                    space=request.space,
+                    mailbox_id=request.mailbox_id,
+                    provider_id=item.provider_id,
+                    task_id=item.task_id,
+                    result=result,
+                ),
+                result_type=DraftStored,
+                # Putting a draft into a mailbox, with its own time limit, and the record.
+                start_to_close_timeout=DRAFT_STORE_TIMEOUT,
+                # Once. A draft that was not stored is asked for again by a later start.
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+            drafted += stored.drafted is True
+            failed += stored.drafted is False
+        return drafted, failed
 
 
 @workflow.defn(name=TRIAGE_LIST_WORKFLOW)

@@ -78,6 +78,13 @@ def specs() -> tuple[AgentSpec, ...]:
     return (SORTER,)
 
 
+@pytest.fixture(autouse=True)
+def _no_replies(mail_auth: MailAuth) -> None:
+    """These tests are about sorting and the rules. The space drafts no replies here:
+    that has its own tests (test_mail_drafting.py)."""
+    mail_auth.rules[0] = mail_auth.rules[0].model_copy(update={"draft_from_priority": None})
+
+
 def said(**changes: Any) -> LLMResponse:
     fields: dict[str, Any] = {
         "category": "personal",
@@ -126,7 +133,8 @@ async def triage(harness: Harness, box: str) -> MailboxTriaged:
 async def rows(harness: Harness, box: str) -> dict[str, Any]:
     found = await harness.conn.fetch(
         "SELECT provider_id, state, attempts, task_id, category, priority, needs_reply, summary,"
-        " confidence, reason, acted_at, actions, applied, act_tries, act_note"
+        " confidence, reason, acted_at, actions, applied, act_tries, act_note, draft_state,"
+        " draft_task_id, draft_tries, draft_key, draft_reason"
         " FROM mail_triage WHERE mailbox_id = $1",
         box,
     )

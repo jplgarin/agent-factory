@@ -527,6 +527,31 @@ class MailTriageRow(Base):
         CheckConstraint(
             "act_note IS NULL OR act_note ~ '^[a-z][a-z0-9_]{0,59}$'", name="act_note_shape"
         ),
+        CheckConstraint(
+            "draft_state IS NULL OR draft_state IN ('asked', 'drafted', 'failed')",
+            name="draft_state_known",
+        ),
+        CheckConstraint("draft_state IS NULL OR state = 'sorted'", name="draft_only_if_sorted"),
+        CheckConstraint(
+            "(draft_state IS NULL) = (draft_task_id IS NULL)"
+            " AND (draft_state IS NULL) = (draft_asked_at IS NULL)",
+            name="draft_asked_whole",
+        ),
+        CheckConstraint(
+            "(draft_state = 'drafted') = (draft_key IS NOT NULL)", name="draft_key_when_drafted"
+        ),
+        CheckConstraint(
+            "draft_key IS NULL OR draft_key ~ '^[0-9a-f]{64}$'", name="draft_key_shape"
+        ),
+        CheckConstraint("draft_tries BETWEEN 0 AND 100", name="draft_tries"),
+        CheckConstraint(
+            "draft_reason IS NULL OR draft_reason ~ '^[a-z][a-z0-9_]{0,59}$'",
+            name="draft_reason_shape",
+        ),
+        CheckConstraint(
+            "(draft_state = 'failed') = (draft_reason IS NOT NULL)",
+            name="draft_reason_when_failed",
+        ),
         Index(None, "space", "decided_at"),
     )
 
@@ -556,6 +581,14 @@ class MailTriageRow(Base):
     # How often applying the rules failed, and a fixed word where there is one to say.
     act_tries: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
     act_note: Mapped[str | None] = mapped_column(Text)
+    # The reply drafted to the message: how far that got, the task of the latest attempt,
+    # and the draft that came of it (`mail_drafts.draft_key`). One per message.
+    draft_state: Mapped[str | None] = mapped_column(Text)
+    draft_task_id: Mapped[UUID | None]
+    draft_tries: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    draft_key: Mapped[str | None] = mapped_column(Text)
+    draft_reason: Mapped[str | None] = mapped_column(Text)
+    draft_asked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
 
 
 class MessageContentRow(Base):

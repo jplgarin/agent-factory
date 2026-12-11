@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from core.domain.space import Space
 from core.mail.triage import TriageState, Verdict
-from db.models import MailMessageRow, MailTriageRow
+from db.models import MailDraftRow, MailMessageRow, MailTriageRow, MessageContentRow
 
 TRIAGE_TABLE = "mail_triage"
 
@@ -43,6 +43,11 @@ class TriageRecord:
     actions: tuple[str, ...] = ()
     applied: bool | None = None
     act_note: str | None = None
+    # The reply drafted to it: `asked`, `drafted` or `failed`, or None if none was asked
+    # for. With the draft's key once there is one, or the fixed reason there is none.
+    draft_state: str | None = None
+    draft_key: str | None = None
+    draft_reason: str | None = None
 
 
 def _changed(result: object) -> int:
@@ -269,6 +274,218 @@ async def note_act_failed(
     )
 
 
+DRAFT_ASKED, DRAFTED, DRAFT_FAILED = "asked", "drafted", "failed"
+# More tries than any limit allows: the mark of a message that is not tried again.
+GIVEN_UP = 100
+
+
+async def to_draft_for(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    *,
+    min_priority: int,
+    again_before: datetime,
+    max_tries: int,
+    limit: int,
+) -> list[str]:
+    """The sorted messages of the mailbox a reply has still to be drafted to: ones
+    whose sender expects a reply, of at least `min_priority`, that the copy still holds.
+    An attempt that failed or never came back is repeated once it is older than
+    `again_before`, `max_tries` times at most. A message with a draft is never here."""
+    again = and_(
+        MailTriageRow.draft_state.in_([DRAFT_ASKED, DRAFT_FAILED]),
+        MailTriageRow.draft_asked_at < again_before,
+        MailTriageRow.draft_tries < max_tries,
+    )
+    rows = await conn.execute(
+        select(MailTriageRow.provider_id)
+        .join(
+            MailMessageRow,
+            and_(
+                MailMessageRow.space == MailTriageRow.space,
+                MailMessageRow.mailbox_id == MailTriageRow.mailbox_id,
+                MailMessageRow.provider_id == MailTriageRow.provider_id,
+            ),
+        )
+        .where(
+            MailTriageRow.space == space,
+            MailTriageRow.mailbox_id == mailbox_id,
+            MailTriageRow.state == TriageState.SORTED.value,
+            MailTriageRow.needs_reply.is_(True),
+            MailTriageRow.priority >= min_priority,
+            MailMessageRow.gone_at.is_(None),
+            or_(MailTriageRow.draft_state.is_(None), again),
+        )
+        .order_by(MailTriageRow.decided_at, MailTriageRow.provider_id)
+        .limit(limit)
+    )
+    return [row.provider_id for row in rows]
+
+
+async def drafts_asked_since(
+    conn: AsyncConnection, space: Space, mailbox_id: str, since: datetime
+) -> int:
+    """How many replies were asked for in the mailbox since `since`."""
+    count = await conn.scalar(
+        select(func.count())
+        .select_from(MailTriageRow)
+        .where(
+            MailTriageRow.space == space,
+            MailTriageRow.mailbox_id == mailbox_id,
+            MailTriageRow.draft_asked_at >= since,
+        )
+    )
+    return int(count or 0)
+
+
+async def claim_draft(
+    conn: AsyncConnection, space: Space, mailbox_id: str, provider_id: str, task_id: UUID
+) -> bool:
+    """Write down that a reply to the message is about to be drafted, under `task_id`.
+    False if the message has a draft already or is not sorted."""
+    begun = await conn.execute(
+        update(MailTriageRow)
+        .where(
+            _is(space, mailbox_id, provider_id),
+            MailTriageRow.state == TriageState.SORTED.value,
+            or_(MailTriageRow.draft_state.is_(None), MailTriageRow.draft_state != DRAFTED),
+        )
+        .values(
+            draft_state=DRAFT_ASKED,
+            draft_task_id=task_id,
+            draft_tries=MailTriageRow.draft_tries + 1,
+            draft_reason=None,
+            draft_asked_at=func.now(),
+        )
+    )
+    return bool(_changed(begun))
+
+
+async def note_draft(
+    conn: AsyncConnection,
+    space: Space,
+    mailbox_id: str,
+    provider_id: str,
+    task_id: UUID,
+    *,
+    key: str | None = None,
+    reason: str | None = None,
+    counted: bool = True,
+) -> bool:
+    """Store how the attempt recorded under `task_id` ended: with the draft `key`, or
+    failed for `reason`. False, and nothing is changed, if the message is not waiting
+    for that attempt any more. An attempt that is not `counted` uses up no try."""
+    stored = await conn.execute(
+        update(MailTriageRow)
+        .where(
+            _is(space, mailbox_id, provider_id),
+            MailTriageRow.draft_state == DRAFT_ASKED,
+            MailTriageRow.draft_task_id == task_id,
+        )
+        .values(
+            draft_state=DRAFTED if key is not None else DRAFT_FAILED,
+            draft_key=key,
+            draft_reason=None if key is not None else reason,
+            draft_tries=MailTriageRow.draft_tries - (0 if counted else 1),
+        )
+    )
+    return bool(_changed(stored))
+
+
+async def draft_awaited(
+    conn: AsyncConnection, space: Space, mailbox_id: str, provider_id: str, task_id: UUID
+) -> bool:
+    """Whether the message is still waiting for the reply of the attempt `task_id`."""
+    found = await conn.scalar(
+        select(func.count())
+        .select_from(MailTriageRow)
+        .where(
+            _is(space, mailbox_id, provider_id),
+            MailTriageRow.draft_state == DRAFT_ASKED,
+            MailTriageRow.draft_task_id == task_id,
+        )
+    )
+    return bool(found)
+
+
+async def draft_answering(
+    conn: AsyncConnection, space: Space, mailbox_id: str, provider_id: str, *, shadow: bool
+) -> str | None:
+    """The key of a reply to the message that is on record already, the first one made:
+    recorded in shadow mode if `shadow`, or held by the mailbox if not."""
+    conditions = [
+        MailDraftRow.space == space,
+        MailDraftRow.mailbox_id == mailbox_id,
+        MailDraftRow.reply_to == provider_id,
+        MailDraftRow.shadow.is_(shadow),
+    ]
+    if not shadow:
+        conditions.append(MailDraftRow.provider_draft_id.is_not(None))
+    return await conn.scalar(
+        select(MailDraftRow.draft_key)
+        .where(*conditions)
+        .order_by(MailDraftRow.first_at, MailDraftRow.draft_key)
+        .limit(1)
+    )
+
+
+async def give_up_draft(
+    conn: AsyncConnection, space: Space, mailbox_id: str, provider_id: str
+) -> None:
+    """Leave a message no reply can be written to as it is: it is not asked about again."""
+    await conn.execute(
+        update(MailTriageRow)
+        .where(_is(space, mailbox_id, provider_id), MailTriageRow.draft_state == DRAFT_FAILED)
+        .values(draft_tries=GIVEN_UP)
+    )
+
+
+@dataclass(frozen=True)
+class DraftOnRecord:
+    """A drafted reply as the record has it, for the owner to read."""
+
+    text: str | None
+    # Whether a mailbox holds it. False for one that was only recorded in shadow mode.
+    in_mailbox: bool
+
+
+async def drafted_texts(
+    conn: AsyncConnection, space: Space, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], DraftOnRecord]:
+    """The drafts named by (mailbox, key), each with its text while that is kept."""
+    found: dict[tuple[str, str], DraftOnRecord] = {}
+    for mailbox_id, key in keys:
+        rows = (
+            await conn.execute(
+                select(
+                    MailDraftRow.shadow, MailDraftRow.provider_draft_id, MessageContentRow.content
+                )
+                .outerjoin(
+                    MessageContentRow,
+                    and_(
+                        MessageContentRow.space == MailDraftRow.space,
+                        MessageContentRow.content_hash == MailDraftRow.body_hash,
+                    ),
+                )
+                .where(
+                    MailDraftRow.space == space,
+                    MailDraftRow.mailbox_id == mailbox_id,
+                    MailDraftRow.draft_key == key,
+                )
+            )
+        ).all()
+        if rows:
+            content = next((row.content for row in rows if row.content is not None), None)
+            found[(mailbox_id, key)] = DraftOnRecord(
+                text=None if content is None else bytes(content).decode(),
+                in_mailbox=any(
+                    not row.shadow and row.provider_draft_id is not None for row in rows
+                ),
+            )
+    return found
+
+
 def _record(row: Any) -> TriageRecord:
     verdict = (
         None
@@ -296,6 +513,9 @@ def _record(row: Any) -> TriageRecord:
         actions=tuple(row.actions),
         applied=row.applied,
         act_note=row.act_note,
+        draft_state=row.draft_state,
+        draft_key=row.draft_key,
+        draft_reason=row.draft_reason,
     )
 
 
@@ -324,6 +544,9 @@ async def records(
             MailTriageRow.actions,
             MailTriageRow.applied,
             MailTriageRow.act_note,
+            MailTriageRow.draft_state,
+            MailTriageRow.draft_key,
+            MailTriageRow.draft_reason,
             MailMessageRow.sender,
             MailMessageRow.subject,
             MailMessageRow.received_at,

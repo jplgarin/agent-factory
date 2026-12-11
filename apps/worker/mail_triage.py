@@ -27,8 +27,16 @@ from temporalio.exceptions import ApplicationError
 
 from apps.shared.space_config import ConfigFileError
 from apps.worker.mail_sync import MailReach, NoAccessError
-from apps.worker.mail_tools import MESSAGE_GONE, NO_SUCH_MESSAGE, MailTools
+from apps.worker.mail_tools import (
+    MESSAGE_GONE,
+    NO_ADDRESS,
+    NO_SUCH_MESSAGE,
+    NOT_RECEIVED,
+    MailTools,
+)
 from apps.worker.mail_triage_messages import (
+    DRAFT_PENDING,
+    DRAFT_STORE,
     SHOWN_SENDER_CHARS,
     SHOWN_SUBJECT_CHARS,
     TRIAGE_ACT,
@@ -36,8 +44,10 @@ from apps.worker.mail_triage_messages import (
     TRIAGE_LIST,
     TRIAGE_PENDING,
     TRIAGE_STORE,
+    DraftStored,
     ListTriage,
     MailboxActed,
+    StoreDraft,
     StoreTriage,
     TriageBatch,
     TriageItem,
@@ -51,6 +61,7 @@ from core.audit.chain import AuditEventDraft, AuditEventType
 from core.domain.mail import Mailbox
 from core.domain.space import Space
 from core.domain.task import RunStatus
+from core.mail.drafting import DraftedReply, reply_brief_for
 from core.mail.models import MailAction
 from core.mail.provider import (
     MailAuthError,
@@ -64,17 +75,32 @@ from core.runtime.state import RunResult
 from db.audit import append_event
 from db.mail import get_message
 from db.triage import (
+    DraftOnRecord,
+    TriageRecord,
     asked_since,
     claim,
+    claim_draft,
     decide,
+    draft_answering,
+    draft_awaited,
+    drafted_texts,
+    drafts_asked_since,
+    give_up_draft,
     note_act_failed,
     note_acted,
+    note_draft,
     records,
     to_act_on,
+    to_draft_for,
     waiting,
 )
 from integrations.mail.server import ToolAnswer
-from integrations.mail.tools import ApplyLabelsInput, ArchiveInput, MarkReadInput
+from integrations.mail.tools import (
+    ApplyLabelsInput,
+    ArchiveInput,
+    CreateDraftInput,
+    MarkReadInput,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -99,6 +125,16 @@ MAX_ACT_TRIES = 5
 # The message left the mailbox before the rules reached it.
 GONE = "gone"
 CHANGE_FAILED = "change_failed"
+
+# How many replies one start has drafted, how often one is tried, and the most a day.
+MAX_DRAFTS_PER_RUN = 5
+MAX_DRAFT_TRIES = 3
+MAX_DRAFTS_PER_DAY = 40
+# No reply can be written to this message, now or later.
+NO_REPLY_POSSIBLE = "no_reply_possible"
+SORTING_OFF = "sorting_off"
+SUPERSEDED = "superseded"
+DRAFT_NOT_MADE = "draft_not_made"
 
 RUN_NOT_CARRIED_OUT = "run_not_carried_out"
 UNUSABLE_ANSWER = "unusable_answer"
@@ -172,7 +208,14 @@ class MailTriageActivities:
         self._now = now
 
     def all(self) -> Sequence[Callable[..., Any]]:
-        return [self.pending, self.store, self.act, self.listed]
+        return [
+            self.pending,
+            self.store,
+            self.draft_pending,
+            self.draft_store,
+            self.act,
+            self.listed,
+        ]
 
     def _own(self, space: Space) -> None:
         if space is not self._space:
@@ -283,6 +326,163 @@ class MailTriageActivities:
         )
         return TriageStored(state=state if stored else None)
 
+    @activity.defn(name=DRAFT_PENDING)
+    async def draft_pending(self, request: TriageMailbox) -> TriageBatch:
+        """Claim the sorted messages a reply is to be drafted to, and read each one for
+        the writer. Which those are is the space's rule: a message whose sender expects
+        a reply, of at least the priority the rules name."""
+        self._own(request.space)
+        found = self._sorted_mailbox(request.mailbox_id)
+        if isinstance(found, TriageOutcome):
+            return TriageBatch(outcome=found)
+        mailbox, mailboxes = found
+        try:
+            rules = self._rules()
+        except ConfigFileError as error:
+            log.error("mail_rules_unreadable", problem=str(error))
+            return TriageBatch(outcome=TriageOutcome.NOT_CONFIGURED)
+        if rules.draft_from_priority is None:
+            return TriageBatch(outcome=TriageOutcome.OK)
+        now = self._now()
+        async with self._engine.connect() as conn:
+            asked = await drafts_asked_since(conn, self._space, mailbox.id, now - DAY)
+            room = MAX_DRAFTS_PER_DAY - asked
+            if room <= 0:
+                log.warning("mail_drafts_daily_limit", mailbox_id=mailbox.id)
+                return TriageBatch(outcome=TriageOutcome.DAILY_LIMIT)
+            ids = await to_draft_for(
+                conn,
+                self._space,
+                mailbox.id,
+                min_priority=rules.draft_from_priority,
+                again_before=now - STALE_AFTER,
+                max_tries=MAX_DRAFT_TRIES,
+                limit=min(MAX_DRAFTS_PER_RUN, room),
+            )
+            wanted = [await get_message(conn, self._space, mailbox.id, one) for one in ids]
+        messages = [message for message in wanted if message is not None]
+        if not messages:
+            return TriageBatch(outcome=TriageOutcome.OK)
+        items: list[TriageItem] = []
+        outcome = TriageOutcome.OK
+        try:
+            async with self._reach.reading(mailbox, mailboxes) as reader:
+                for message in messages:
+                    async with asyncio.timeout(self._provider_budget_s):
+                        content = await reader.content(message.provider_id)
+                    if content is None:
+                        continue
+                    brief = reply_brief_for(self._space, mailbox.id, message, content)
+                    task_id = uuid4()
+                    async with self._engine.begin() as conn:
+                        claimed = await claim_draft(
+                            conn, self._space, mailbox.id, message.provider_id, task_id
+                        )
+                    if claimed:
+                        items.append(
+                            TriageItem(
+                                provider_id=message.provider_id, task_id=task_id, brief=brief
+                            )
+                        )
+        except (NoAccessError, MailCredentialRefusedError):
+            outcome = TriageOutcome.NO_ACCESS
+        except (MailAuthError, MailRateLimitedError, MailUnavailableError, TimeoutError):
+            outcome = TriageOutcome.NO_ANSWER
+        return TriageBatch(outcome=outcome, items=tuple(items))
+
+    async def _put_draft(self, request: StoreDraft) -> tuple[str | None, str | None, bool]:
+        """Turn the writer's answer into a draft. The answer is the draft's key, or the
+        reason there is none and whether that reason uses up a try."""
+        result = request.result
+        if result is None:
+            return None, RUN_NOT_CARRIED_OUT, False
+        if result.status is not RunStatus.DONE:
+            reason = result.reason or result.status.value
+            counted = result.status is RunStatus.BUDGET_EXCEEDED or reason in ABOUT_THE_MESSAGE
+            return None, reason, counted
+        found = self._sorted_mailbox(request.mailbox_id)
+        if isinstance(found, TriageOutcome):
+            # The owner switched sorting off, or took the mailbox away, in the meantime.
+            return None, SORTING_OFF, False
+        mailbox, _ = found
+        async with self._engine.connect() as conn:
+            if not await draft_awaited(
+                conn, self._space, mailbox.id, request.provider_id, request.task_id
+            ):
+                # A later attempt has taken over. This one's text is dropped.
+                return None, SUPERSEDED, False
+            already = await draft_answering(
+                conn, self._space, mailbox.id, request.provider_id, shadow=mailbox.shadow
+            )
+        if already is not None:
+            # One reply to a message: an attempt that was cut off after its draft was
+            # made is not followed by a second draft with other words (PLAN G12).
+            return already, None, True
+        try:
+            reply = DraftedReply.model_validate(result.output)
+            wanted = CreateDraftInput(
+                mailbox_id=request.mailbox_id, message_id=request.provider_id, body=reply.body
+            )
+        except ValidationError:
+            # Not a text a draft can be made of.
+            return None, UNUSABLE_ANSWER, True
+        # The same code as the mail tool: who the reply goes to and what it is called
+        # come from the message that is answered, and in shadow mode it is recorded.
+        answer = await self._tools.create_draft(wanted)
+        if answer.is_error:
+            final = answer.text in (NO_SUCH_MESSAGE, MESSAGE_GONE, NOT_RECEIVED, NO_ADDRESS)
+            return None, NO_REPLY_POSSIBLE if final else DRAFT_NOT_MADE, final
+        made = json.loads(answer.text)
+        async with self._engine.begin() as conn:
+            await append_event(
+                conn,
+                AuditEventDraft(
+                    space=self._space,
+                    event_type=AuditEventType.MAIL_DRAFT,
+                    actor=TRIAGE_ACTOR,
+                    task_id=request.task_id,
+                    run_id=None,
+                    payload={
+                        "mailbox_id": request.mailbox_id,
+                        "message_id": request.provider_id,
+                        "draft_id": made["draft_id"],
+                        "applied": made["applied"] is True,
+                    },
+                ),
+            )
+        return str(made["draft_id"]), None, True
+
+    @activity.defn(name=DRAFT_STORE)
+    async def draft_store(self, request: StoreDraft) -> DraftStored:
+        """Put the reply the writer's run answered with among the drafts of the mailbox,
+        as a reply to the message the run was started for, and note it. Nothing here
+        sends: a draft waits for the owner."""
+        self._own(request.space)
+        key, reason, counted = await self._put_draft(request)
+        async with self._engine.begin() as conn:
+            stored = await note_draft(
+                conn,
+                self._space,
+                request.mailbox_id,
+                request.provider_id,
+                request.task_id,
+                key=key,
+                reason=reason,
+                # A message no reply can be written to is not asked about again.
+                counted=counted,
+            )
+            if stored and reason == NO_REPLY_POSSIBLE:
+                await give_up_draft(conn, self._space, request.mailbox_id, request.provider_id)
+        log.info(
+            "mail_reply_drafted",
+            mailbox_id=request.mailbox_id,
+            task_id=str(request.task_id),
+            drafted=key is not None,
+            reason=reason,
+            stored=stored,
+        )
+        return DraftStored(drafted=(key is not None) if stored else None)
+
     async def _change(
         self, mailbox_id: str, provider_id: str, action: MailAction, verdict: Verdict
     ) -> ToolAnswer:
@@ -390,6 +590,16 @@ class MailTriageActivities:
         self._own(request.space)
         async with self._engine.connect() as conn:
             found = await records(conn, self._space, limit=request.limit)
+            drafts = await drafted_texts(
+                conn,
+                self._space,
+                [(r.mailbox_id, r.draft_key) for r in found if r.draft_key is not None],
+            )
+
+        def draft(record: TriageRecord) -> DraftOnRecord | None:
+            key = record.draft_key
+            return None if key is None else drafts.get((record.mailbox_id, key))
+
         return TriageListed(
             lines=tuple(
                 TriageLine(
@@ -406,6 +616,11 @@ class MailTriageActivities:
                     actions=record.actions,
                     applied=record.applied,
                     act_note=record.act_note,
+                    draft_state=record.draft_state,
+                    draft_id=record.draft_key,
+                    draft_reason=record.draft_reason,
+                    draft_text=None if (made := draft(record)) is None else made.text,
+                    draft_in_mailbox=None if made is None else made.in_mailbox,
                 )
                 for record in found
             )

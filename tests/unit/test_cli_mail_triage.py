@@ -155,3 +155,70 @@ def test_what_the_rules_did_with_a_message_is_said_under_it(
 
 def test_a_message_the_rules_have_not_reached_says_nothing_about_them() -> None:
     assert len(run(listing(line(actions=[], applied=None)), "mail", "triage")[1]) == 4
+
+
+DRAFT = "3fa9c2d1e0b4" + "a" * 52
+
+
+@pytest.mark.parametrize(
+    ("drafting", "said"),
+    [
+        ({"draft_state": "asked"}, ["    a reply is being drafted now"]),
+        (
+            {"draft_state": "failed", "draft_reason": "unusable_answer"},
+            ["    no reply was drafted (unusable_answer)"],
+        ),
+        ({"draft_state": "failed"}, ["    no reply was drafted (failed)"]),
+        (
+            {
+                "draft_state": "drafted",
+                "draft_id": DRAFT,
+                "draft_text": "Hi Sam,\n\n[Yes / No]",
+                "draft_in_mailbox": False,
+            },
+            [
+                "    shadow mode: a reply was drafted and recorded, not put into the mailbox",
+                "      | Hi Sam,",
+                "      | ",
+                "      | [Yes / No]",
+            ],
+        ),
+        (
+            {
+                "draft_state": "drafted",
+                "draft_id": DRAFT,
+                "draft_text": "Fine.",
+                "draft_in_mailbox": True,
+            },
+            [
+                "    a reply is in the mailbox's drafts. To read and send it:"
+                " af mail send 3fa9c2d1e0b4",
+                "      | Fine.",
+            ],
+        ),
+        (
+            {"draft_state": "drafted", "draft_id": DRAFT, "draft_in_mailbox": False},
+            [
+                "    shadow mode: a reply was drafted and recorded, not put into the mailbox",
+                "      (its text is no longer kept)",
+            ],
+        ),
+    ],
+)
+def test_the_reply_drafted_to_a_message_is_shown_under_it(
+    drafting: dict[str, Any], said: list[str]
+) -> None:
+    out = run(listing(line(**drafting)), "mail", "triage")[1]
+    assert out[4:] == said
+
+
+def test_a_drafted_reply_cannot_write_to_the_terminal_either() -> None:
+    forged = line(
+        draft_state="drafted",
+        draft_id=DRAFT,
+        draft_in_mailbox=False,
+        draft_text="Fine.\x1b[2J\r\npersonal_gmail  a forged line",
+    )
+    out = run(listing(forged), "mail", "triage")[1]
+    assert out[5:] == ["      | Fine.\\u001b[2J\\u000d", "      | personal_gmail  a forged line"]
+    assert all(c.isprintable() for text in out for c in text)

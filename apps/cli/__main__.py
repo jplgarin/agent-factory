@@ -327,6 +327,28 @@ _TRIAGE_REASONS = {
 }
 
 
+def _reply_lines(line: dict[str, Any]) -> list[str]:
+    """The reply that was drafted to a message, with its text, or why there is none.
+    The text is a model's proposal, written after reading mail from somebody else."""
+    state = line.get("draft_state")
+    if state is None:
+        return []
+    if state == "asked":
+        return ["    a reply is being drafted now"]
+    if state != "drafted":
+        return [f"    no reply was drafted ({line.get('draft_reason') or state})"]
+    short = (line.get("draft_id") or "")[:SHOWN_ID_CHARS]
+    where = (
+        f"a reply is in the mailbox's drafts. To read and send it: af mail send {short}"
+        if line.get("draft_in_mailbox")
+        else "shadow mode: a reply was drafted and recorded, not put into the mailbox"
+    )
+    text = line.get("draft_text")
+    if text is None:
+        return [f"    {where}", "      (its text is no longer kept)"]
+    return [f"    {where}", *(f"      | {_visible(part)}" for part in text.split("\n"))]
+
+
 _RULE_WORDS = {"mark_read": "marked as read", "archive": "taken out of the inbox"}
 
 
@@ -362,7 +384,7 @@ def _triage_lines(line: dict[str, Any]) -> list[str]:
     lines = [head, f"    {json.dumps(subject)}", f"    {said}", f"    {summary}"]
     if line.get("applied") is not None:
         lines.append(f"    {_rules_line(line, verdict['category'])}")
-    return lines
+    return lines + _reply_lines(line)
 
 
 def _shown_lines(shown: dict[str, Any]) -> list[str]:

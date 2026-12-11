@@ -1,0 +1,20 @@
+# The email writer (SPEC 5.2). It drafts the reply to one message the owner is expected
+# to answer. The message is in its brief, and its answer is the text of a reply. Code
+# decides who the reply goes to and puts it among the drafts. It holds no tools and
+# delegates to nobody, and only the owner sends (docs/MAIL_TRIAGE.md).
+id: email_writer
+description: Writes the text of a reply to one email message, for the owner to read and send himself.
+spaces: [personal, synaption]
+version: 0.1.0
+model: claude-sonnet-5-5
+# Relative to the space's folder in the private configuration (config.example/README.md).
+system_prompt_path: prompts/email_writer.md
+tools: []
+output_schema: agents.outputs:Reply
+budgets:
+  max_steps: 3
+  max_tokens: 40000
+  max_cost_usd: "0.25"
+  timeout_s: 180
+can_delegate_to: []
+max_delegation_depth: 0
