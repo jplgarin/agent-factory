@@ -30,6 +30,7 @@ from apps.worker.assembly import (
     open_tools,
 )
 from apps.worker.health_server import HealthServer
+from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.schedules import set_up_sync_schedules
 from apps.worker.worker import DATA_CONVERTER, build_worker
 
@@ -73,6 +74,7 @@ async def run(settings: WorkerSettings) -> None:
         mail_sync,
         build_mail_sending(settings, engine, mail),
         build_mail_triage(settings, engine, mail),
+        MailDigestActivities(space=space, engine=engine, sync=mail_sync),
     )
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))
 

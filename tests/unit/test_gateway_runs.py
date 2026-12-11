@@ -19,6 +19,15 @@ from apps.gateway.runs import (
     MAILBOX_STATUS_TIMEOUT,
     TemporalRuns,
 )
+from apps.worker.mail_digest_messages import (
+    DIGEST_WORKFLOW,
+    SHADOW_WORKFLOW,
+    DigestRequest,
+    MailDigest,
+    ShadowRecord,
+    ShadowRequest,
+)
+from apps.worker.mail_digest_workflows import READ_TIMEOUT as DIGEST_READ_TIMEOUT
 from apps.worker.mail_messages import (
     CHECK_WORKFLOW,
     STATUS_WORKFLOW,
@@ -303,6 +312,38 @@ async def test_the_spaces_worker_is_asked_what_the_agent_said_about_its_mail() -
     with pytest.raises(ValueError, match="in that space"):
         await runs(client, Space.SYNAPTION).list_triage(listing)
     assert len(client.started) == 1
+
+
+async def test_the_spaces_worker_is_asked_for_its_digest_and_its_shadow_record() -> None:
+    client = FakeClient()
+    client.answer = ShadowRecord()
+    day, record = (
+        DigestRequest(space=Space.PERSONAL, until_now=True),
+        ShadowRequest(space=Space.PERSONAL, limit=7),
+    )
+    assert await runs(client).mail_shadow(record) == client.answer
+    await runs(client).mail_digest(day)
+    shadow, digest = client.started
+    assert (shadow["workflow"], shadow["arg"], shadow["result_type"]) == (
+        SHADOW_WORKFLOW,
+        record,
+        ShadowRecord,
+    )
+    assert (digest["workflow"], digest["arg"], digest["result_type"]) == (
+        DIGEST_WORKFLOW,
+        day,
+        MailDigest,
+    )
+    for asked, name in ((shadow, "mail-shadow-"), (digest, "mail-digest-")):
+        assert asked["task_queue"] == Space.PERSONAL.task_queue
+        assert asked["id"].startswith(name)
+        assert asked["execution_timeout"] == MAIL_DRAFTS_TIMEOUT
+    assert DIGEST_READ_TIMEOUT < MAIL_DRAFTS_TIMEOUT
+    with pytest.raises(ValueError, match="in that space"):
+        await runs(client, Space.SYNAPTION).mail_digest(day)
+    with pytest.raises(ValueError, match="in that space"):
+        await runs(client, Space.SYNAPTION).mail_shadow(record)
+    assert len(client.started) == 2
 
 
 DRAFT, SEAL = "3fa9c2d1e0b4" + "a" * 52, "5ea1" + "0" * 60

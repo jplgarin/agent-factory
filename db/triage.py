@@ -520,13 +520,21 @@ def _record(row: Any) -> TriageRecord:
 
 
 async def records(
-    conn: AsyncConnection, space: Space, *, limit: int, since: datetime | None = None
+    conn: AsyncConnection,
+    space: Space,
+    *,
+    limit: int,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[TriageRecord]:
     """What is on record about the space's messages, the latest asked about first, each
-    with who its message is from and what it is called while the copy holds it."""
+    with who its message is from and what it is called while the copy holds it. With
+    `since` and `until`, the ones asked about from the one up to the other."""
     conditions = [MailTriageRow.space == space]
     if since is not None:
         conditions.append(MailTriageRow.asked_at >= since)
+    if until is not None:
+        conditions.append(MailTriageRow.asked_at < until)
     rows = await conn.execute(
         select(
             MailTriageRow.mailbox_id,

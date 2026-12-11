@@ -9,6 +9,14 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from apps.worker.mail_digest_messages import (
+    DIGEST_WORKFLOW,
+    SHADOW_WORKFLOW,
+    DigestRequest,
+    MailDigest,
+    ShadowRecord,
+    ShadowRequest,
+)
 from apps.worker.mail_messages import (
     CHECK_WORKFLOW,
     STATUS_WORKFLOW,
@@ -86,6 +94,14 @@ class Runs(Protocol):
 
     async def list_triage(self, request: ListTriage) -> TriageListed:
         """Ask the space's worker what the email agent said about its latest mail."""
+        ...
+
+    async def mail_digest(self, request: DigestRequest) -> MailDigest:
+        """Ask the space's worker for the digest of a day of its mail."""
+        ...
+
+    async def mail_shadow(self, request: ShadowRequest) -> ShadowRecord:
+        """Ask the space's worker what it recorded in shadow mode."""
         ...
 
     async def show_draft(self, request: ShowDraft) -> DraftShown:
@@ -197,6 +213,30 @@ class TemporalRuns:
             id=f"mail-triage-listed-{uuid4()}",
             task_queue=self._space.task_queue,
             result_type=TriageListed,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def mail_digest(self, request: DigestRequest) -> MailDigest:
+        if request.space is not self._space:
+            raise ValueError("a space's digest is asked for in that space")
+        return await self._client.execute_workflow(
+            DIGEST_WORKFLOW,
+            request,
+            id=f"mail-digest-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=MailDigest,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def mail_shadow(self, request: ShadowRequest) -> ShadowRecord:
+        if request.space is not self._space:
+            raise ValueError("a space's shadow record is asked for in that space")
+        return await self._client.execute_workflow(
+            SHADOW_WORKFLOW,
+            request,
+            id=f"mail-shadow-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=ShadowRecord,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
 
