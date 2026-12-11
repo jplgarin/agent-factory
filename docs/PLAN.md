@@ -223,7 +223,9 @@ the reader ([evals/jobs/README.md](../evals/jobs/README.md)). No live run has be
 documents and tracker MCP servers are not built: nothing the tracker needs uses them.
 
 M7 is built in parts, in the order of what protects the owner's data first. **M7-1**
-(done) is retention ([RETENTION.md](RETENTION.md)).
+(done) is retention ([RETENTION.md](RETENTION.md)). **M7-2** (done) is backups and the
+restore drill ([BACKUP.md](BACKUP.md)). The plan named restic; the files are sealed by
+this project's own code instead, for the reason given there.
 
 M5b is built in five parts, each its own pull request. **M5b-1** is the triage: the email
 agent sorts each new message of a mailbox whose owner switched that on, and the verdict
