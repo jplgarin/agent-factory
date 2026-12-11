@@ -9,7 +9,8 @@ agent **drafts a reply** to mail whose sender expects one; and code **applies th
 rules** to what was sorted: a label, and for mail nobody waits for an answer to, marking
 as read or taking out of the inbox. In shadow mode, which every mailbox is in until its
 owner says otherwise, the changes and the drafts are recorded and nothing is changed.
-Nothing is ever sent by any of this. The daily digest is the part to come.
+Nothing is ever sent by any of this. A daily digest and the record of shadow mode show
+the owner what was done and what would have been.
 
 ## What the owner does
 
@@ -190,6 +191,53 @@ the meantime, or has no address a reply could go to, is left alone for good.
 Replies are drafted before the rules are applied, so the copy still holds every message.
 A message whose sender expects a reply is never taken out of the inbox by a rule anyway.
 
+## The digest
+
+```
+af --space personal digest
+af --space personal digest --now
+```
+
+A digest is one day of a space's mail as the record has it, from seven in the morning to
+seven the next morning in London (SPEC 5.2). `af digest` shows the last whole day, and
+`--now` the day that is still going. It is worked out when it is asked for, from what is
+stored, so the digest of a day reads the same whenever it is read.
+
+What needs the owner comes first:
+
+- **Mailboxes that need you**: one that has to be authorised again, whose password was
+  refused, that was never authorised or never synced, or whose last good sync is more
+  than a day old. Each with the command that puts it right.
+- **Waiting for your reply**: sorted mail whose sender expects one, the most urgent
+  first, with whether a reply was drafted.
+- **Urgent**: other mail of priority 4 or 5.
+- **For you to look at**: verdicts that were not taken as they stood, and why.
+
+Then the counts: how many messages were sorted into each category, what was changed in a
+mailbox, what was only recorded in shadow mode, and how many messages got no verdict and
+for which reason. At most 50 messages are named under a heading, and the digest says so
+when there were more.
+
+**Nothing brings the digest to the owner yet.** He asks for it. Sending it to him every
+morning needs a channel to send it through, and that is not built: it comes with the
+messaging channel that approvals will use too ([PLAN.md](PLAN.md)).
+
+## The record of shadow mode
+
+```
+af --space personal mail shadow
+af --space personal mail shadow --limit 100
+```
+
+Everything that was recorded and not done, the latest first: for each message the
+changes a rule or a tool would have made, and the text of each reply that would have
+been put among the drafts. This is what the decision to switch shadow mode off for a
+mailbox rests on: read it for a few days, and switch when what it says is what you would
+have done yourself.
+
+It reads `mail_actions` and `mail_drafts`, so a change an agent asked a mail tool for is
+on it as well as one the rules made.
+
 ## What a message can and cannot do
 
 Mail is written by other people, and some of it is written to be read by a model. The
@@ -283,3 +331,6 @@ nothing of a message and not the summary.
 | The writer's brief and the form of its answer | `tests/unit/test_mail_writer.py` |
 | Replies with fakes: where one is drafted, in shadow mode and outside it, a message that tells the writer whom to write to, one reply per message, failures, limits | `tests/db/workflows/test_mail_drafting.py` |
 | The gateway's route and the command | `tests/db/test_gateway_api.py`, `tests/unit/test_gateway_runs.py`, `tests/unit/test_cli_mail_triage.py` |
+| The digest: the day it covers, what makes a mailbox need the owner, how a day is laid out | `tests/unit/test_mail_digest.py` |
+| The digest and the shadow record read from what the real triage wrote | `tests/db/workflows/test_mail_digest.py` |
+| What `af digest` and `af mail shadow` print | `tests/unit/test_cli_digest.py` |

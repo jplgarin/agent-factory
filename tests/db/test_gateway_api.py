@@ -19,6 +19,13 @@ from pydantic import SecretStr
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
+from apps.worker.mail_digest_messages import (
+    DigestRequest,
+    MailDigest,
+    ShadowLine,
+    ShadowRecord,
+    ShadowRequest,
+)
 from apps.worker.mail_messages import (
     CheckMailbox,
     MailboxChecked,
@@ -111,6 +118,16 @@ class FakeRuns:
         # What the space's worker answers when asked what the email agent said.
         self.triage_asked: list[ListTriage] = []
         self.triaged = TriageListed()
+        # What it answers when asked for a digest, and for the record of shadow mode.
+        self.digest_asked: list[DigestRequest] = []
+        self.digest = MailDigest(
+            space=Space.PERSONAL,
+            since=datetime(2026, 12, 9, 7, 0, tzinfo=UTC),
+            until=datetime(2026, 12, 10, 7, 0, tzinfo=UTC),
+            sorted_into={"finance": 2},
+        )
+        self.shadow_asked: list[ShadowRequest] = []
+        self.shadowed = ShadowRecord()
         self.check_asked: list[CheckMailbox] = []
         self.checked = MailboxChecked(
             outcome=SyncOutcome.OK,
@@ -174,6 +191,18 @@ class FakeRuns:
         self.triage_asked.append(request)
         return self.triaged
 
+    async def mail_digest(self, request: DigestRequest) -> MailDigest:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.digest_asked.append(request)
+        return self.digest
+
+    async def mail_shadow(self, request: ShadowRequest) -> ShadowRecord:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.shadow_asked.append(request)
+        return self.shadowed
+
     async def show_draft(self, request: ShowDraft) -> DraftShown:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -197,6 +226,8 @@ class FakeRuns:
             or self.check_asked
             or self.drafts_asked
             or self.triage_asked
+            or self.digest_asked
+            or self.shadow_asked
             or self.show_asked
             or self.send_asked
         )
@@ -297,6 +328,8 @@ ROUTES = [
     ("POST", "/mailboxes/{mailbox_id}/check"),
     ("GET", "/mail/drafts"),
     ("GET", "/mail/triage"),
+    ("GET", "/mail/digest"),
+    ("GET", "/mail/shadow"),
     ("GET", "/mail/drafts/{draft_id}"),
     ("POST", "/mail/drafts/{draft_id}/send"),
 ]
@@ -1139,6 +1172,64 @@ async def test_what_the_agent_said_about_the_mail_is_asked_of_the_spaces_worker(
     assert api.runs[OTHER].triage_asked == []
     assert (await api.get("/mail/triage", space=OTHER)).json() == {"lines": []}
     assert api.runs[OTHER].triage_asked == [ListTriage(space=OTHER, limit=30)]
+
+
+async def test_the_digest_of_a_space_is_asked_of_its_worker_and_passed_on(api: Api) -> None:
+    response = await api.get("/mail/digest")
+    assert response.status_code == 200
+    digest = response.json()
+    assert (digest["since"], digest["until"], digest["sorted_into"]) == (
+        "2026-12-09T07:00:00Z",
+        "2026-12-10T07:00:00Z",
+        {"finance": 2},
+    )
+    assert api.runs[OWN].digest_asked == [DigestRequest(space=OWN)]
+    # The day that is still going is asked for in so many words.
+    assert (await api.get("/mail/digest?now=true")).status_code == 200
+    assert api.runs[OWN].digest_asked[-1] == DigestRequest(space=OWN, until_now=True)
+    assert api.runs[OTHER].digest_asked == []
+    assert (await api.get("/mail/digest?now=perhaps")).status_code == 422
+    # A worker that cannot read its mailboxes has no digest to give.
+    api.runs[OWN].digest = api.runs[OWN].digest.model_copy(update={"configured": False})
+    refused = await api.get("/mail/digest")
+    assert (refused.status_code, refused.json()) == (503, {"detail": {"outcome": "not_configured"}})
+
+
+async def test_the_record_of_shadow_mode_is_asked_of_the_spaces_worker(api: Api) -> None:
+    line = ShadowLine(
+        mailbox_id="personal_gmail",
+        sender="Offers <news@example.com>",
+        subject="This week",
+        last_at=datetime(2026, 12, 10, 9, 0, tzinfo=UTC),
+        actions=("apply_labels", "archive"),
+        labels=("AF/newsletters",),
+        drafts=("A recorded reply.",),
+    )
+    api.runs[OWN].shadowed = ShadowRecord(lines=(line,))
+    response = await api.get("/mail/shadow?limit=5")
+    assert response.status_code == 200
+    (listed,) = response.json()["lines"]
+    assert (listed["actions"], listed["labels"], listed["drafts"]) == (
+        ["apply_labels", "archive"],
+        ["AF/newsletters"],
+        ["A recorded reply."],
+    )
+    assert api.runs[OWN].shadow_asked == [ShadowRequest(space=OWN, limit=5)]
+    assert api.runs[OTHER].shadow_asked == []
+    for limit in ("0", "101", "many"):
+        assert (await api.get(f"/mail/shadow?limit={limit}")).status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/mail/digest", "/mail/shadow"])
+async def test_no_answer_about_the_digest_or_the_shadow_record_is_reported_as_that(
+    api: Api, path: str
+) -> None:
+    api.runs[OWN].fail = True
+    response = await api.get(path)
+    assert (response.status_code, response.json()) == (
+        503,
+        {"detail": "the space's worker did not answer"},
+    )
 
 
 @pytest.mark.parametrize("limit", ["0", "101", "many"])

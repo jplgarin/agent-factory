@@ -33,6 +33,7 @@ from apps.gateway.runs import TemporalRuns
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailReach, MailSyncActivities
 from apps.worker.mail_tools import MailTools
@@ -420,6 +421,8 @@ class MailAuth:
     # What the space does with its sorted mail, as its configuration has it now. A
     # test changes the one entry to change the rules.
     rules: list[MailRules]
+    # What reads the record for the owner's digest.
+    digest: MailDigestActivities
 
     def reach(self, **changes: Any) -> MailReach:
         """How the worker reaches its mailboxes, with something about it changed."""
@@ -553,6 +556,7 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeS
             now=lambda: gmail_fake.NOW,
         ),
         rules,
+        MailDigestActivities(space=space, engine=engine, sync=sync),
     )
 
 
@@ -580,6 +584,7 @@ async def harness(
             mail_auth.sync,
             mail_auth.sending,
             mail_auth.triage,
+            mail_auth.digest,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

@@ -30,7 +30,8 @@ tool, and answers with a verdict that code stores
 was sorted: a label, and for mail nobody waits for an answer to, marking as read or
 taking out of the inbox. A second agent, also without tools, drafts a reply to mail whose
 sender expects one: code addresses it and puts it among the drafts, and only the owner
-sends. The daily digest is the next part of M5b. The two orchestrators have nobody to delegate
+sends. `af digest` shows the owner a day of his mail, with what needs him first, and
+`af mail shadow` what was recorded in shadow mode and not done. The two orchestrators have nobody to delegate
 to yet. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.

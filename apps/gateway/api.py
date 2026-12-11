@@ -18,6 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import Runs
+from apps.worker.mail_digest_messages import (
+    MAX_SHADOW_LINES,
+    DigestRequest,
+    MailDigest,
+    ShadowRecord,
+    ShadowRequest,
+)
 from apps.worker.mail_messages import (
     CheckMailbox,
     MailboxChecked,
@@ -453,6 +460,42 @@ async def mail_triage(
         return await gateway.runs.list_triage(ListTriage(space=gateway.space, limit=limit))
     except Exception:
         log.exception("mail_triage_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.get("/mail/digest")
+async def mail_digest(gateway: Caller, now: bool = False) -> MailDigest:
+    """One day of the mail of the token's space, as its worker has it on record: what
+    waits for the owner's reply, what is urgent, what the agent was unsure of, what was
+    filed, and which mailbox needs him. The last whole day, from seven to seven by the
+    owner's clock, or with `now` the day that is still going."""
+    try:
+        digest = await gateway.runs.mail_digest(DigestRequest(space=gateway.space, until_now=now))
+    except Exception:
+        log.exception("mail_digest_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+    if not digest.configured:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, {"outcome": SendOutcome.NOT_CONFIGURED.value}
+        )
+    return digest
+
+
+@router.get("/mail/shadow")
+async def mail_shadow(
+    gateway: Caller, limit: Annotated[int, Query(ge=1, le=MAX_SHADOW_LINES)] = 30
+) -> ShadowRecord:
+    """What the worker of the token's space recorded in shadow mode and did not do: for
+    each message the changes, and the text of a drafted reply. It is what the owner's
+    decision to switch shadow mode off rests on."""
+    try:
+        return await gateway.runs.mail_shadow(ShadowRequest(space=gateway.space, limit=limit))
+    except Exception:
+        log.exception("mail_shadow_unanswered", space=gateway.space.value)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
         ) from None

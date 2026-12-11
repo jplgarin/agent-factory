@@ -121,12 +121,20 @@ def _parser() -> argparse.ArgumentParser:
     check = actions.add_parser("check", help="log in to an iCloud mailbox once")
     check.add_argument("mailbox_id", help="for example personal_icloud")
     commands.add_parser("mailboxes", help="how each mailbox of the space is doing")
+    digest = commands.add_parser(
+        "digest", help="a day of your mail: what needs you, what was filed"
+    )
+    digest.add_argument(
+        "--now", action="store_true", help="today so far, and not the last whole day"
+    )
 
     mail = commands.add_parser(
         "mail", help="see how your mail was sorted and the drafts in your mailboxes, and send one"
     )
     mails = mail.add_subparsers(dest="action", required=True)
     mails.add_parser("drafts", help="the drafts your mailboxes were given")
+    shadow = mails.add_parser("shadow", help="what was recorded in shadow mode and not done")
+    shadow.add_argument("--limit", type=int, default=30, help="how many messages, newest first")
     triage = mails.add_parser("triage", help="what the email agent said about your latest mail")
     triage.add_argument("--limit", type=int, default=30, help="how many messages, newest first")
     send = mails.add_parser("send", help="read one draft and, if you say so, send it")
@@ -175,6 +183,10 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "GET", "/mailboxes", None
     if args.command == "mailbox":
         return "POST", f"/mailboxes/{args.mailbox_id}/check", None
+    if args.command == "digest":
+        return "GET", "/mail/digest?now=true" if args.now else "/mail/digest", None
+    if args.command == "mail" and args.action == "shadow":
+        return "GET", f"/mail/shadow?limit={args.limit}", None
     if args.command == "mail" and args.action == "triage":
         return "GET", f"/mail/triage?limit={args.limit}", None
     if args.command == "mail":
@@ -327,6 +339,108 @@ _TRIAGE_REASONS = {
 }
 
 
+_ATTENTION = {
+    "needs_authorising": "NEEDS AUTHORISING AGAIN: af mailbox auth {id}",
+    "password_refused": "PASSWORD REFUSED: af mailbox check {id}",
+    "not_authorised": "not authorised yet: af mailbox auth {id}",
+    "no_password": "no password given to the worker",
+    "never_synced": "never synced",
+    "sync_stale": "NOT SYNCED FOR MORE THAN A DAY: af mailboxes",
+}
+_REPLIES = {
+    "being_drafted": "a reply is being drafted",
+    "recorded": "a reply was drafted (shadow mode, not in the mailbox): af mail triage",
+    "in_mailbox": "a reply is in the drafts: af mail drafts",
+    "not_drafted": "no reply could be drafted",
+}
+_CHANGES = {
+    "apply_labels": "labelled",
+    "mark_read": "marked as read",
+    "archive": "taken out of the inbox",
+}
+
+
+def _one_line(text: str | None) -> str:
+    return _visible(text or "").replace("\n", " ").replace("\t", " ")
+
+
+def _digest_message(line: dict[str, Any]) -> list[str]:
+    sender = _one_line(line.get("sender") or "(no longer in the copy)")
+    lines = [
+        f"  {line['priority']}  {line['mailbox_id']}  {sender}"
+        f"  {json.dumps(_one_line(line.get('subject')))}",
+        f"     {line['category']}: {_one_line(line['summary'])}",
+    ]
+    if line.get("reason"):
+        lines.append(f"     why it is here: {_TRIAGE_REASONS.get(line['reason'], line['reason'])}")
+    if line.get("reply"):
+        lines.append(f"     {_REPLIES.get(line['reply'], line['reply'])}")
+    return lines
+
+
+def _counts(counted: dict[str, int], words: dict[str, str] | None = None) -> str:
+    return ", ".join(f"{(words or {}).get(name, name)} {n}" for name, n in counted.items())
+
+
+def _digest_lines(digest: dict[str, Any]) -> list[str]:
+    """A day of mail, for a person to read: what needs him first, the counts last."""
+    lines = [f"Mail of {digest['space']}, {digest['since']} to {digest['until']}"]
+    needing = [m for m in digest["mailboxes"] if m.get("attention")]
+    if needing:
+        lines += ["", "MAILBOXES THAT NEED YOU"]
+        for m in needing:
+            words = _ATTENTION.get(m["attention"]) or str(m["attention"])
+            lines.append(f"  {m['mailbox_id']}: {words.format(id=m['mailbox_id'])}")
+    if not any(m["sorting"] for m in digest["mailboxes"]):
+        lines += ["", "No mailbox is sorted. Add `triage: true` for one in mailboxes.yaml."]
+    for title, key in (
+        ("WAITING FOR YOUR REPLY", "waiting_for_reply"),
+        ("URGENT", "urgent"),
+        ("FOR YOU TO LOOK AT", "for_the_owner"),
+    ):
+        if digest[key]:
+            lines += ["", f"{title} ({len(digest[key])})"]
+            lines += [text for line in digest[key] for text in _digest_message(line)]
+    total = sum(digest["sorted_into"].values())
+    lines += ["", f"SORTED: {total}" + (f"  ({_counts(digest['sorted_into'])})" if total else "")]
+    if digest["done"]:
+        lines.append(f"DONE IN THE MAILBOX: {_counts(digest['done'], _CHANGES)}")
+    if digest["recorded"]:
+        lines.append(
+            f"SHADOW MODE, NOTHING CHANGED. WOULD BE: {_counts(digest['recorded'], _CHANGES)}"
+        )
+    if digest["not_sorted"]:
+        lines.append(f"NOT SORTED: {_counts(digest['not_sorted'])}")
+    if digest["being_sorted"]:
+        lines.append(f"being sorted now: {digest['being_sorted']}")
+    if digest["cut"]:
+        lines.append("There was more mail than a digest names. `af mail triage` lists it.")
+    return lines
+
+
+def _shadow_lines(line: dict[str, Any]) -> list[str]:
+    """One message and what was recorded for it in shadow mode."""
+    sender = _one_line(line.get("sender") or "(no longer in the copy)")
+    lines = [
+        f"{line['mailbox_id']}  {line.get('received_at') or line['last_at']}  {sender}",
+        f"    {json.dumps(_one_line(line.get('subject')))}",
+    ]
+    if line["actions"]:
+        labels = " ".join(_one_line(label) for label in line["labels"])
+        words = [
+            f"labelled {labels}".rstrip() if action == "apply_labels" else _CHANGES.get(action, "?")
+            for action in line["actions"]
+        ]
+        lines.append(f"    would be: {', '.join(words)}")
+    for text in line["drafts"]:
+        if text is None:
+            lines.append("    a reply was drafted (its text is no longer kept)")
+            continue
+        lines.append("    a reply was drafted:")
+        lines += [f"      | {_visible(part)}" for part in text.split("\n")]
+    return lines
+
+
 def _reply_lines(line: dict[str, Any]) -> list[str]:
     """The reply that was drafted to a message, with its text, or why there is none.
     The text is a model's proposal, written after reading mail from somebody else."""
@@ -463,6 +577,12 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
     if args.command == "mail" and args.action == "send":
         return [_outcome_line(answer)]
+    if args.command == "digest":
+        return _digest_lines(answer)
+    if args.command == "mail" and args.action == "shadow":
+        return [text for line in answer["lines"] for text in _shadow_lines(line)] or [
+            "nothing is on record as only recorded in shadow mode"
+        ]
     if args.command == "mail" and args.action == "triage":
         lines = [text for line in answer["lines"] for text in _triage_lines(line)]
         return lines or [
