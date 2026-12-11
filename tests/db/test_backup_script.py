@@ -4,9 +4,9 @@ back in place.
 
 The script talks to Docker. Here a stand-in called `docker` runs the same commands on
 this machine: the sealing command with this Python, and what the script runs "inside the
-Postgres container" with the Postgres tools of this machine. Where those tools are not
-installed the tests are skipped, and the same script is run against the built stack by
-tests/integration/test_stack.py.
+Postgres container" inside the test database's own container, or, where that database
+is not a container, with the Postgres tools of this machine. The same script is run
+against the built stack by tests/integration/test_stack.py.
 """
 
 import io
@@ -28,12 +28,26 @@ from tests.db import seeds
 from tests.db.conftest import ROOT, SUPERUSER, Database, Server
 
 PASSPHRASE = "a passphrase for the tests, long enough"
-PG_BIN = Path("/usr/lib/postgresql/16/bin")
-TOOLS = PG_BIN if (PG_BIN / "pg_dump").exists() else None
-if TOOLS is None and shutil.which("pg_dump") and shutil.which("pg_restore"):
-    TOOLS = Path(shutil.which("pg_dump") or "").parent
+SERVER_MAJOR = "16"
 
-pytestmark = pytest.mark.skipif(TOOLS is None, reason="no Postgres client tools on this machine")
+
+def _tools() -> Path | None:
+    """Where this machine has the Postgres tools of the server's own version. A newer
+    `pg_dump` writes a dump an older server cannot restore, which is not what happens in
+    the stack: there the tools are the Postgres container's own."""
+    for folder in (Path(f"/usr/lib/postgresql/{SERVER_MAJOR}/bin"), None):
+        dump = folder / "pg_dump" if folder else shutil.which("pg_dump")
+        if not dump or not Path(dump).exists():
+            continue
+        version = subprocess.run(  # noqa: S603
+            [str(dump), "--version"], capture_output=True, text=True, check=False
+        ).stdout
+        if f" {SERVER_MAJOR}." in version:
+            return Path(dump).parent
+    return None
+
+
+TOOLS = _tools()
 
 DOCKER = """#!/bin/sh
 # Stands in for Docker in tests/db/test_backup_script.py.
@@ -48,6 +62,9 @@ if [ "$1" = run ]; then
     fi
     exec "$AF_TEST_PYTHON" -m apps.backup "$4"
 elif [ "$1 $2 $3 $4" = "compose exec -T postgres" ]; then
+    if [ -n "$AF_TEST_PG_CONTAINER" ]; then
+        exec "$AF_TEST_REAL_DOCKER" exec -i "$AF_TEST_PG_CONTAINER" sh -c "$7"
+    fi
     exec sh -c "$7"
 elif [ "$1 $2" = "compose stop" ]; then
     exit 0
@@ -72,7 +89,8 @@ class Bench:
         )
 
     def files(self) -> list[str]:
-        return sorted(path.name for path in self.backups.iterdir())
+        """The backups in the folder, and whatever was left half written."""
+        return sorted(p.name for p in self.backups.iterdir() if ".afbk" in p.name)
 
     def docker_calls(self) -> list[str]:
         return Path(self.env["AF_TEST_DOCKER_LOG"]).read_text().splitlines()
@@ -81,7 +99,14 @@ class Bench:
 def bench(tmp_path: Path, server: Server, database: Database) -> Bench:
     """A copy of the script in a folder of its own, with an `.env` and a configuration
     next to it as on the owner's machine."""
-    assert TOOLS is not None
+    # Where the test database is a real container, what the script runs "inside the
+    # Postgres container" runs inside that one, with its own tools. Otherwise with the
+    # tools of this machine, if it has the server's version of them.
+    container = getattr(server.container.get_wrapped_container(), "id", None)
+    real_docker = shutil.which("docker")
+    in_container = bool(container and real_docker)
+    if not in_container and TOOLS is None:
+        pytest.skip(f"no Postgres {SERVER_MAJOR} tools here, and the database is no container")
     root, backups, shim = tmp_path / "root", tmp_path / "backups", tmp_path / "bin"
     for folder in (root / "scripts", root / "config" / "spaces" / "personal", backups, shim):
         folder.mkdir(parents=True)
@@ -97,7 +122,9 @@ def bench(tmp_path: Path, server: Server, database: Database) -> Bench:
     docker.write_text(DOCKER)
     docker.chmod(0o755)
     env = {
-        "PATH": f"{shim}:{TOOLS}:{os.environ['PATH']}",
+        "PATH": f"{shim}:{TOOLS or shim}:{os.environ['PATH']}",
+        "AF_TEST_PG_CONTAINER": str(container) if in_container else "",
+        "AF_TEST_REAL_DOCKER": real_docker or "",
         "HOME": str(tmp_path),
         "LC_ALL": "C.UTF-8",
         "PYTHONPATH": str(ROOT),
