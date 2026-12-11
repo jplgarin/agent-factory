@@ -14,6 +14,8 @@ from apps.worker.mail_send_workflows import (
 )
 from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import MailSyncActivities
+from apps.worker.mail_triage import MailTriageActivities
+from apps.worker.mail_triage_workflows import MailTriageListedWorkflow, MailTriageWorkflow
 from apps.worker.mail_workflows import (
     MailboxCheckWorkflow,
     MailboxStatusWorkflow,
@@ -38,6 +40,7 @@ PASSTHROUGH_MODULES = (
     "apps.worker.mailbox_messages",
     "apps.worker.mail_messages",
     "apps.worker.mail_send_messages",
+    "apps.worker.mail_triage_messages",
 )
 # Workflows, activities and clients all read and write the same models.
 DATA_CONVERTER: DataConverter = pydantic_data_converter
@@ -59,6 +62,8 @@ WORKFLOWS = (
     MailDraftsWorkflow,
     MailDraftShownWorkflow,
     MailDraftSendWorkflow,
+    MailTriageWorkflow,
+    MailTriageListedWorkflow,
 )
 
 
@@ -69,6 +74,7 @@ def build_worker(
     mailbox_auth: MailboxAuthActivities,
     mail_sync: MailSyncActivities,
     mail_sending: MailSendActivities,
+    mail_triage: MailTriageActivities,
 ) -> Worker:
     """A worker for one space. It polls that space's task queue and nothing else."""
     return Worker(
@@ -80,6 +86,7 @@ def build_worker(
             *mailbox_auth.all(),
             *mail_sync.all(),
             *mail_sending.all(),
+            *mail_triage.all(),
             ping,
         ],
         workflow_runner=workflow_runner(),

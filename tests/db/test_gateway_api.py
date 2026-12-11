@@ -37,6 +37,7 @@ from apps.worker.mail_send_messages import (
     SendOutcome,
     ShowDraft,
 )
+from apps.worker.mail_triage_messages import ListTriage, TriageLine, TriageListed
 from apps.worker.mailbox_messages import (
     AuthOutcome,
     BeginMailboxAuth,
@@ -48,6 +49,7 @@ from apps.worker.messages import ApprovalDecision, RunRequest
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from core.mail.models import SyncPhase
+from core.mail.triage import Category, TriageState, Verdict
 from db.engine import create_engine
 from db.pauses import is_paused
 from tests.db import seeds
@@ -106,6 +108,9 @@ class FakeRuns:
         self.status_asked: list[MailboxStatusRequest] = []
         self.states = MailboxStates()
         # What the space's worker answers when asked to check a mailbox's password.
+        # What the space's worker answers when asked what the email agent said.
+        self.triage_asked: list[ListTriage] = []
+        self.triaged = TriageListed()
         self.check_asked: list[CheckMailbox] = []
         self.checked = MailboxChecked(
             outcome=SyncOutcome.OK,
@@ -163,6 +168,12 @@ class FakeRuns:
         self.drafts_asked.append(request)
         return self.listed
 
+    async def list_triage(self, request: ListTriage) -> TriageListed:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.triage_asked.append(request)
+        return self.triaged
+
     async def show_draft(self, request: ShowDraft) -> DraftShown:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -185,6 +196,7 @@ class FakeRuns:
             or self.status_asked
             or self.check_asked
             or self.drafts_asked
+            or self.triage_asked
             or self.show_asked
             or self.send_asked
         )
@@ -284,6 +296,7 @@ ROUTES = [
     ("GET", "/mailboxes"),
     ("POST", "/mailboxes/{mailbox_id}/check"),
     ("GET", "/mail/drafts"),
+    ("GET", "/mail/triage"),
     ("GET", "/mail/drafts/{draft_id}"),
     ("POST", "/mail/drafts/{draft_id}/send"),
 ]
@@ -960,10 +973,13 @@ async def test_the_mailboxes_of_the_tokens_space_are_reported_by_its_worker(api:
         "messages": 412,
         "shadow": False,
         "sending": True,
+        "triage": False,
     }
-    # Shadow mode unless the worker says otherwise, and no sending unless it says so.
+    # Shadow mode unless the worker says otherwise, and no sending or sorting unless it
+    # says so.
     assert icloud["shadow"] is True
     assert icloud["sending"] is False
+    assert icloud["triage"] is False
     assert (icloud["mailbox_id"], icloud["authorised"], icloud["last_run_at"]) == (
         "personal_icloud",
         False,
@@ -1088,6 +1104,54 @@ async def test_the_drafts_of_a_space_are_asked_of_its_worker_and_passed_on(api: 
     assert (await api.get("/mail/drafts", space=OTHER)).json()["drafts"] == []
     assert api.runs[OTHER].drafts_asked == [ListDrafts(space=OTHER)]
     assert len(api.runs[OWN].drafts_asked) == 1
+
+
+async def test_what_the_agent_said_about_the_mail_is_asked_of_the_spaces_worker(api: Api) -> None:
+    line = TriageLine(
+        mailbox_id="personal_gmail",
+        state=TriageState.SORTED,
+        verdict=Verdict(
+            category=Category.FINANCE,
+            priority=2,
+            needs_reply=False,
+            summary="A receipt for the train ticket.",
+            confidence=0.9,
+        ),
+        asked_at=datetime(2026, 12, 10, 9, 0, tzinfo=UTC),
+        sender="Rail <tickets@example.com>",
+        subject="Your receipt",
+        received_at=datetime(2026, 12, 10, 8, 58, tzinfo=UTC),
+    )
+    api.runs[OWN].triaged = TriageListed(lines=(line,))
+    response = await api.get("/mail/triage?limit=5")
+    assert response.status_code == 200
+    (listed,) = response.json()["lines"]
+    assert listed["verdict"] == {
+        "category": "finance",
+        "priority": 2,
+        "needs_reply": False,
+        "summary": "A receipt for the train ticket.",
+        "confidence": 0.9,
+    }
+    assert (listed["state"], listed["subject"]) == ("sorted", "Your receipt")
+    assert api.runs[OWN].triage_asked == [ListTriage(space=OWN, limit=5)]
+    # The space is the token's, and nobody else's worker is asked.
+    assert api.runs[OTHER].triage_asked == []
+    assert (await api.get("/mail/triage", space=OTHER)).json() == {"lines": []}
+    assert api.runs[OTHER].triage_asked == [ListTriage(space=OTHER, limit=30)]
+
+
+@pytest.mark.parametrize("limit", ["0", "101", "many"])
+async def test_a_listing_of_the_triage_has_a_bounded_length(api: Api, limit: str) -> None:
+    assert (await api.get(f"/mail/triage?limit={limit}")).status_code == 422
+    assert api.runs[OWN].asked_nothing
+
+
+async def test_no_answer_about_the_triage_is_reported_as_that(api: Api) -> None:
+    api.runs[OWN].fail = True
+    response = await api.get("/mail/triage")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "the space's worker did not answer"}
 
 
 async def test_a_worker_that_cannot_read_its_mailboxes_lists_no_drafts(api: Api) -> None:

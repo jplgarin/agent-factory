@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from temporalio.client import Client, WorkflowHandle
 from temporalio.testing import WorkflowEnvironment
 
+import agents.outputs
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
@@ -35,6 +36,7 @@ from apps.worker.catalog import Catalog
 from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailReach, MailSyncActivities
 from apps.worker.mail_tools import MailTools
+from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from apps.worker.worker import DATA_CONVERTER, build_worker
@@ -63,7 +65,7 @@ from integrations.google.oauth import GMAIL_MODIFY, GoogleOAuth
 from integrations.mail.imap import ImapServer
 from integrations.mail.smtp import SmtpServer
 from tests.db.conftest import Database
-from tests.fixtures import imap_fake, smtp_fake
+from tests.fixtures import gmail_fake, imap_fake, smtp_fake
 from tests.fixtures.gmail_fake import FakeGmail
 from tests.fixtures.google_fake import CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN, FakeGoogle
 from tests.fixtures.imap_fake import FakeImap
@@ -157,7 +159,8 @@ def build_catalog(space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Catalog
         space=space,
         agents=AgentRegistry(space, specs, permissions),
         tools=ToolRegistry(space, (*tools, PURGE)),
-        outputs={"triage": Triage},
+        # The synthetic agents' form, and the shipped email agent's own.
+        outputs={"triage": Triage, "agents.outputs:Triage": agents.outputs.Triage},
         prices=MODEL_PRICES,
         settings=RuntimeSettings(),
     )
@@ -407,6 +410,8 @@ class MailAuth:
     tools: MailTools
     # What shows the owner the space's drafts and sends the one he approves.
     sending: MailSendActivities
+    # What hands new mail to the email agent and keeps what it said.
+    triage: MailTriageActivities
 
     def reach(self, **changes: Any) -> MailReach:
         """How the worker reaches its mailboxes, with something about it changed."""
@@ -530,6 +535,8 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeS
         reached,
         MailTools(space=space, engine=engine, reach=reach),
         MailSendActivities(space=space, engine=engine, reach=reach),
+        # The fake mailboxes date their mail from their own fixed day.
+        MailTriageActivities(space=space, engine=engine, reach=reach, now=lambda: gmail_fake.NOW),
     )
 
 
@@ -556,6 +563,7 @@ async def harness(
             mail_auth.activities,
             mail_auth.sync,
             mail_auth.sending,
+            mail_auth.triage,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

@@ -1,11 +1,11 @@
 """The schedules of one space in Temporal (ADR 0001 decision 8).
 
-A schedule per mailbox starts its sync every five minutes. The worker sets them up when it
-starts, from its space's configuration: a mailbox added there gets a schedule, and the
-schedule of a mailbox no longer there is removed.
+A schedule per mailbox starts its sync every five minutes, and a second one its triage.
+The worker sets them up when it starts, from its space's configuration: a mailbox added
+there gets its schedules, and those of a mailbox no longer there are removed.
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -26,6 +26,7 @@ from temporalio.client import (
 from apps.shared.space_config import ConfigFileError
 from apps.worker.mail_messages import SYNC_WORKFLOW, SyncMailbox
 from apps.worker.mail_sync import SYNCED_PROVIDERS, Mailboxes
+from apps.worker.mail_triage_messages import TRIAGE_WORKFLOW, TriageMailbox
 from core.domain.space import Space
 
 log = structlog.get_logger(__name__)
@@ -44,6 +45,39 @@ class ScheduleChanges:
     created: list[str] = field(default_factory=list[str])
     updated: list[str] = field(default_factory=list[str])
     removed: list[str] = field(default_factory=list[str])
+
+
+TRIAGE_SCHEDULE_PREFIX = "mail-triage-"
+# The triage of a mailbox starts a little after its sync, so that it finds what the sync
+# of the same five minutes brought.
+TRIAGE_OFFSET = timedelta(minutes=2)
+# A batch of messages, each one a run of the agent with its own time limit.
+TRIAGE_WORKFLOW_TIMEOUT = timedelta(minutes=25)
+
+
+def triage_schedule_id(mailbox_id: str) -> str:
+    return f"{TRIAGE_SCHEDULE_PREFIX}{mailbox_id}"
+
+
+def triage_schedule(space: Space, mailbox_id: str) -> Schedule:
+    """Every mailbox that is synced has one, whether or not the owner switched sorting
+    on: the workflow reads that from the configuration each time it starts, so the
+    switch works without a restart, the same as shadow mode."""
+    return Schedule(
+        action=ScheduleActionStartWorkflow(
+            TRIAGE_WORKFLOW,
+            TriageMailbox(space=space, mailbox_id=mailbox_id),
+            id=triage_schedule_id(mailbox_id),
+            task_queue=space.task_queue,
+            execution_timeout=TRIAGE_WORKFLOW_TIMEOUT,
+        ),
+        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=SYNC_EVERY, offset=TRIAGE_OFFSET)]),
+        policy=SchedulePolicy(
+            # One triage of a mailbox at a time: no message is given to the agent twice.
+            overlap=ScheduleOverlapPolicy.SKIP,
+            catchup_window=CATCHUP_WINDOW,
+        ),
+    )
 
 
 def sync_schedule_id(mailbox_id: str) -> str:
@@ -70,29 +104,23 @@ def sync_schedule(space: Space, mailbox_id: str) -> Schedule:
     )
 
 
-async def reconcile_sync_schedules(
-    client: Client, space: Space, mailbox_ids: Collection[str]
+async def _reconcile(
+    client: Client, prefix: str, wanted: Mapping[str, Schedule], *, first_at_once: bool
 ) -> ScheduleChanges:
-    """Make the space's sync schedules be exactly one per mailbox in `mailbox_ids`.
-
-    `client` is connected to the space's namespace, so it sees no other space's schedules.
-    A new schedule starts its first sync at once. An existing one is brought up to date and
-    keeps whether it is paused."""
+    """Make the schedules whose ID begins with `prefix` be exactly `wanted`."""
     changes = ScheduleChanges()
-    wanted = {sync_schedule_id(mailbox_id): mailbox_id for mailbox_id in sorted(mailbox_ids)}
     existing = {
-        listed.id
-        async for listed in await client.list_schedules()
-        if listed.id.startswith(SYNC_SCHEDULE_PREFIX)
+        listed.id async for listed in await client.list_schedules() if listed.id.startswith(prefix)
     }
     for schedule_id in sorted(existing - set(wanted)):
         await client.get_schedule_handle(schedule_id).delete()
         changes.removed.append(schedule_id)
-    for schedule_id, mailbox_id in wanted.items():
-        schedule = sync_schedule(space, mailbox_id)
+    for schedule_id, schedule in wanted.items():
         if schedule_id not in existing:
             try:
-                await client.create_schedule(schedule_id, schedule, trigger_immediately=True)
+                await client.create_schedule(
+                    schedule_id, schedule, trigger_immediately=first_at_once
+                )
             except ScheduleAlreadyRunningError:
                 # The list is behind what exists. It is there, so it is brought up to date.
                 pass
@@ -107,6 +135,33 @@ async def reconcile_sync_schedules(
         await client.get_schedule_handle(schedule_id).update(current)
         changes.updated.append(schedule_id)
     return changes
+
+
+async def reconcile_sync_schedules(
+    client: Client, space: Space, mailbox_ids: Collection[str]
+) -> ScheduleChanges:
+    """Make the space's sync schedules be exactly one per mailbox in `mailbox_ids`.
+
+    `client` is connected to the space's namespace, so it sees no other space's schedules.
+    A new schedule starts its first sync at once. An existing one is brought up to date and
+    keeps whether it is paused."""
+    wanted = {
+        sync_schedule_id(mailbox_id): sync_schedule(space, mailbox_id)
+        for mailbox_id in sorted(mailbox_ids)
+    }
+    return await _reconcile(client, SYNC_SCHEDULE_PREFIX, wanted, first_at_once=True)
+
+
+async def reconcile_triage_schedules(
+    client: Client, space: Space, mailbox_ids: Collection[str]
+) -> ScheduleChanges:
+    """Make the space's triage schedules be exactly one per mailbox in `mailbox_ids`. A
+    new one waits for its first regular start, after the sync."""
+    wanted = {
+        triage_schedule_id(mailbox_id): triage_schedule(space, mailbox_id)
+        for mailbox_id in sorted(mailbox_ids)
+    }
+    return await _reconcile(client, TRIAGE_SCHEDULE_PREFIX, wanted, first_at_once=False)
 
 
 async def set_up_sync_schedules(
@@ -128,5 +183,12 @@ async def set_up_sync_schedules(
         created=changes.created,
         updated=changes.updated,
         removed=changes.removed,
+    )
+    triage = await reconcile_triage_schedules(client, space, synced)
+    log.info(
+        "triage_schedules_ready",
+        created=triage.created,
+        updated=triage.updated,
+        removed=triage.removed,
     )
     return changes

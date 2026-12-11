@@ -55,7 +55,8 @@ mailboxes its space's configuration gives it, under `mailboxes` in `agents.yaml`
 any other mailbox is denied before a tool runs (`arguments.limit`). The tool then checks for
 itself that the mailbox exists in its own space's configuration.
 
-No agent uses these tools yet. The email agent arrives in M5b.
+No agent uses these tools yet. The email agent, which sorts mail, is given none of them
+([MAIL_TRIAGE.md](MAIL_TRIAGE.md)): code will apply its verdicts through them.
 
 ### `mail.search`
 
@@ -394,8 +395,9 @@ labelled or taken out of the inbox. What stands in the way of more than that:
 - Every change is recorded, with its time.
 - Shadow mode, until the owner has seen what the agent would do.
 
-Whether the email agent calls these tools itself, or code applies the agent's verdict to
-the one message it was given, is a decision for M5b. It is recorded in the plan.
+This was decided with the triage (M5b-1): the email agent holds none of these tools. It
+answers with a typed verdict, and code applies that to the one message the agent was
+given ([MAIL_TRIAGE.md](MAIL_TRIAGE.md#what-a-message-can-and-cannot-do)).
 
 A tainted run may also call `mail.create_draft`. So a message could talk the model into
 drafting a reply with any text in it: a link the sender wants passed on, or what the model

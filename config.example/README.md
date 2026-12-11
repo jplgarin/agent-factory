@@ -71,8 +71,10 @@ folder: `prompts/orchestrator.md` is read from `spaces/personal/prompts/orchestr
 personal orchestrator. A run cannot begin without its prompt. The audit log records the SHA-256
 of the prompt each run used.
 
-Every agent in `agents/` needs its prompt in every space it lists. Today that is one file per
-space: `prompts/orchestrator.md`.
+Every agent in `agents/` needs its prompt in every space it lists. Today that is two files
+per space: `prompts/orchestrator.md` and `prompts/email.md`. The email agent sorts mail
+that other people wrote. Its prompt says how to judge a message. What the agent may do is
+not in the prompt: it holds no tools (docs/MAIL_TRIAGE.md).
 
 ## Agent permissions
 

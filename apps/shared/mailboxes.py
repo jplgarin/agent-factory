@@ -29,6 +29,8 @@ class _Entry(BaseModel):
     shadow: StrictBool = True
     # Sending is off unless the file says `sending: true` in so many words.
     sending: StrictBool = False
+    # Sorting by the email agent is off unless the file says `triage: true`.
+    triage: StrictBool = False
 
 
 class _MailboxesFile(BaseModel):
@@ -62,6 +64,7 @@ def load_mailboxes(config_dir: Path, space: Space) -> tuple[Mailbox, ...]:
                 drafts_folder=entry.drafts_folder,
                 shadow=entry.shadow,
                 sending=entry.sending,
+                triage=entry.triage,
             )
             for entry in parsed.mailboxes
         )

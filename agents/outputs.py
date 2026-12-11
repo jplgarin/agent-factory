@@ -4,6 +4,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from core.mail.triage import Verdict
+
 Line = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
 
 
@@ -17,3 +19,8 @@ class Report(BaseModel):
     details: tuple[Line, ...] = Field(default=(), max_length=30)
     # What the owner still has to decide or provide.
     open_questions: tuple[Line, ...] = Field(default=(), max_length=10)
+
+
+class Triage(Verdict):
+    """What the email agent answers about the one message it was given (SPEC 5.2). Code
+    reads it and decides what it is taken for (`core.mail.triage.settle`)."""

@@ -1,0 +1,21 @@
+# The email agent (SPEC 5.2). It sorts one message at a time: the message is in its brief,
+# and its answer is a typed verdict that code reads. It holds no tools and delegates to
+# nobody, so nothing a message says can have it act on a mailbox (docs/MAIL_TRIAGE.md).
+id: email
+description: Sorts one email message - category, priority, whether it needs a reply, a short summary.
+spaces: [personal, synaption]
+version: 0.1.0
+model: claude-haiku-5-5
+# Relative to the space's folder in the private configuration (config.example/README.md).
+system_prompt_path: prompts/email.md
+tools: []
+output_schema: agents.outputs:Triage
+# One message is one question and one answer. The second step is for an answer that did
+# not fit the form and is asked for once more.
+budgets:
+  max_steps: 3
+  max_tokens: 30000
+  max_cost_usd: "0.05"
+  timeout_s: 120
+can_delegate_to: []
+max_delegation_depth: 0

@@ -657,6 +657,7 @@ class MailSyncActivities:
                     messages=counts.get(mailbox.id, 0),
                     shadow=mailbox.shadow,
                     sending=mailbox.sending,
+                    triage=mailbox.triage,
                 )
             )
         return MailboxStates(mailboxes=tuple(states))

@@ -125,6 +125,39 @@ def test_nothing_is_sent_from_a_mailbox_unless_its_file_says_so(tmp_path: Path) 
     assert built.sending is False
 
 
+def test_no_mailbox_is_sorted_by_the_agent_unless_its_file_says_so(tmp_path: Path) -> None:
+    text = (
+        "mailboxes:\n"
+        "  - {id: quiet, provider: gmail, address: quiet@example.com}\n"
+        "  - {id: stated, provider: gmail, address: stated@example.com, triage: false}\n"
+        "  - {id: sorted, provider: gmail, address: sorted@example.com, triage: true}\n"
+        "  - {id: apple, provider: icloud, address: apple@example.org, triage: true}\n"
+    )
+    mailboxes = load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+    assert [(m.id, m.triage) for m in mailboxes] == [
+        ("quiet", False),
+        ("stated", False),
+        ("sorted", True),
+        ("apple", True),
+    ]
+    # Sorting changes nothing in a mailbox: it leaves shadow mode and sending as they are.
+    assert all(mailbox.shadow and not mailbox.sending for mailbox in mailboxes)
+    for space in Space:
+        assert not any(mailbox.triage for mailbox in load_mailboxes(EXAMPLE, space))
+    # Nor is one that anything else builds: a test, or a mailbox of a kind yet to come.
+    built = Mailbox(
+        id="a", space=Space.PERSONAL, provider=MailProviderKind.GMAIL, address="a@example.com"
+    )
+    assert built.triage is False
+
+
+@pytest.mark.parametrize("value", ["1", "'true'", "'yes'", "null", "0", "'on'", "[]", "maybe"])
+def test_sorting_is_switched_only_by_a_plain_true_or_false(tmp_path: Path, value: str) -> None:
+    text = f"mailboxes: [{{id: a, provider: gmail, address: a@example.com, triage: {value}}}]"
+    with pytest.raises(ConfigFileError, match="triage"):
+        load_mailboxes(write(tmp_path, text), Space.PERSONAL)
+
+
 @pytest.mark.parametrize("value", ["1", "'true'", "'yes'", "null", "0", "'on'", "[]", "maybe"])
 def test_sending_is_switched_only_by_a_plain_true_or_false(tmp_path: Path, value: str) -> None:
     text = f"mailboxes: [{{id: a, provider: gmail, address: a@example.com, sending: {value}}}]"

@@ -145,6 +145,9 @@ class MailboxState(_Message):
     # Whether the owner may have a draft of the mailbox sent. On only where he switched
     # it on in the configuration.
     sending: bool = False
+    # Whether the email agent sorts the mailbox's new messages. On only where the owner
+    # switched it on in the configuration.
+    triage: bool = False
 
 
 class MailboxStates(_Message):

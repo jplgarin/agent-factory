@@ -23,9 +23,12 @@ drafts: the model gives the text, and code decides who it goes to. Every mailbox
 shadow mode, where these record what they would do and change nothing, until its owner
 switches that off. No tool deletes or sends. Sending is the owner's alone: a command shows
 him a draft, who it goes to and all of what it says, and sends it when he says so
-([docs/MAIL_SENDING.md](docs/MAIL_SENDING.md)). The only agents so far are the two
-orchestrators, which
-have nobody to delegate to until the email agent arrives in M5b. See
+([docs/MAIL_SENDING.md](docs/MAIL_SENDING.md)). The email agent sorts the new
+mail of a mailbox its owner switched sorting on for: it is handed one message, holds no
+tool, and answers with a verdict that code stores
+([docs/MAIL_TRIAGE.md](docs/MAIL_TRIAGE.md)). Acting on a verdict, drafting replies and
+the daily digest are the next parts of M5b. The two orchestrators have nobody to delegate
+to yet. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
 

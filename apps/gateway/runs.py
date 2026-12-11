@@ -28,6 +28,7 @@ from apps.worker.mail_send_messages import (
     SendDraft,
     ShowDraft,
 )
+from apps.worker.mail_triage_messages import TRIAGE_LIST_WORKFLOW, ListTriage, TriageListed
 from apps.worker.mailbox_messages import (
     BEGIN_WORKFLOW,
     COMPLETE_WORKFLOW,
@@ -81,6 +82,10 @@ class Runs(Protocol):
 
     async def list_drafts(self, request: ListDrafts) -> DraftsListed:
         """Ask the space's worker which drafts its mailboxes were given."""
+        ...
+
+    async def list_triage(self, request: ListTriage) -> TriageListed:
+        """Ask the space's worker what the email agent said about its latest mail."""
         ...
 
     async def show_draft(self, request: ShowDraft) -> DraftShown:
@@ -180,6 +185,18 @@ class TemporalRuns:
             id=f"mail-drafts-{uuid4()}",
             task_queue=self._space.task_queue,
             result_type=DraftsListed,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def list_triage(self, request: ListTriage) -> TriageListed:
+        if request.space is not self._space:
+            raise ValueError("a space's triage is asked about in that space")
+        return await self._client.execute_workflow(
+            TRIAGE_LIST_WORKFLOW,
+            request,
+            id=f"mail-triage-listed-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=TriageListed,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
 

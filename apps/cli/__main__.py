@@ -24,6 +24,11 @@ drafts and send the one you say, after showing you who it goes to and all of wha
 
     af --space personal mail drafts
     af --space personal mail send <draft id>
+
+For a mailbox with `triage: true` the email agent sorts each new message. This shows what
+it said about the latest ones:
+
+    af --space personal mail triage
 """
 
 import argparse
@@ -117,9 +122,13 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("mailbox_id", help="for example personal_icloud")
     commands.add_parser("mailboxes", help="how each mailbox of the space is doing")
 
-    mail = commands.add_parser("mail", help="see the drafts in your mailboxes, and send one")
+    mail = commands.add_parser(
+        "mail", help="see how your mail was sorted and the drafts in your mailboxes, and send one"
+    )
     mails = mail.add_subparsers(dest="action", required=True)
     mails.add_parser("drafts", help="the drafts your mailboxes were given")
+    triage = mails.add_parser("triage", help="what the email agent said about your latest mail")
+    triage.add_argument("--limit", type=int, default=30, help="how many messages, newest first")
     send = mails.add_parser("send", help="read one draft and, if you say so, send it")
     send.add_argument("draft_id", help="from `af mail drafts`: a draft's ID or its beginning")
     return parser
@@ -166,6 +175,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "GET", "/mailboxes", None
     if args.command == "mailbox":
         return "POST", f"/mailboxes/{args.mailbox_id}/check", None
+    if args.command == "mail" and args.action == "triage":
+        return "GET", f"/mail/triage?limit={args.limit}", None
     if args.command == "mail":
         return "GET", "/mail/drafts", None
     return "GET", "/pauses", None
@@ -202,6 +213,8 @@ def _mailbox_line(mailbox: dict[str, Any]) -> str:
     if mailbox.get("sending"):
         # Nothing is sent from a mailbox in shadow mode, whatever this says.
         parts.append("SENDING ON" if shadow is False else "sending on, unused in shadow mode")
+    if mailbox.get("triage"):
+        parts.append("sorting on")
     if mailbox["last_run_at"] is None:
         return "  ".join([*parts, "not synced yet"])
     parts.append(f"{mailbox['messages']} messages")
@@ -308,6 +321,30 @@ def _draft_line(draft: dict[str, Any]) -> str:
     return "  ".join(parts)
 
 
+_TRIAGE_REASONS = {
+    "low_confidence": "the agent was not sure",
+    "foreign_category": "the agent named a category this space does not have",
+}
+
+
+def _triage_lines(line: dict[str, Any]) -> list[str]:
+    """One message and what the agent said about it. Sender, subject and summary are
+    text from the mail, shown with nothing in them a terminal would act on."""
+    sender = _visible(line.get("sender") or "(no longer in the copy)").replace("\n", " ")
+    subject = _visible(line.get("subject") or "").replace("\n", " ")
+    head = f"{line['mailbox_id']}  {line.get('received_at') or line['asked_at']}  {sender}"
+    verdict, state, reason = line.get("verdict"), line["state"], line.get("reason")
+    if verdict is None:
+        said = "being sorted now" if state == "asked" else f"NOT SORTED ({reason or state})"
+        return [head, f"    {json.dumps(subject)}", f"    {said}"]
+    reply = "wants a reply" if verdict["needs_reply"] else "no reply needed"
+    said = f"{verdict['category']}  priority {verdict['priority']}  {reply}"
+    if state == "review":
+        said = f"FOR YOU TO LOOK AT ({_TRIAGE_REASONS.get(reason or '', reason)}): {said}"
+    summary = _visible(verdict["summary"]).replace("\n", " ")
+    return [head, f"    {json.dumps(subject)}", f"    {said}", f"    {summary}"]
+
+
 def _shown_lines(shown: dict[str, Any]) -> list[str]:
     """A draft as its recipient would get it."""
     return [
@@ -384,6 +421,12 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
     if args.command == "mail" and args.action == "send":
         return [_outcome_line(answer)]
+    if args.command == "mail" and args.action == "triage":
+        lines = [text for line in answer["lines"] for text in _triage_lines(line)]
+        return lines or [
+            "nothing sorted yet. A mailbox is sorted once it has `triage: true` in"
+            " mailboxes.yaml, a few minutes after new mail arrives."
+        ]
     if args.command == "mail":
         return [_draft_line(draft) for draft in answer["drafts"]] or [
             "no drafts in the mailboxes of this space"

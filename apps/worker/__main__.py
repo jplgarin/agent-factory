@@ -24,6 +24,7 @@ from apps.worker.assembly import (
     build_mail_parts,
     build_mail_sending,
     build_mail_sync,
+    build_mail_triage,
     build_mailbox_auth,
     build_tool_servers,
     open_tools,
@@ -71,6 +72,7 @@ async def run(settings: WorkerSettings) -> None:
         mailbox_auth,
         mail_sync,
         build_mail_sending(settings, engine, mail),
+        build_mail_triage(settings, engine, mail),
     )
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))
 

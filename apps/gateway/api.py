@@ -12,7 +12,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import structlog
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Path, Request, status
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Path, Query, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -36,6 +36,7 @@ from apps.worker.mail_send_messages import (
     SendOutcome,
     ShowDraft,
 )
+from apps.worker.mail_triage_messages import MAX_LISTED, ListTriage, TriageListed
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from apps.worker.messages import ApprovalDecision, RunRequest
 from core.domain.approval import ApprovalStatus
@@ -439,6 +440,22 @@ async def mail_drafts(gateway: Caller) -> DraftsListed:
             status.HTTP_503_SERVICE_UNAVAILABLE, {"outcome": SendOutcome.NOT_CONFIGURED.value}
         )
     return listed
+
+
+@router.get("/mail/triage")
+async def mail_triage(
+    gateway: Caller, limit: Annotated[int, Query(ge=1, le=MAX_LISTED)] = 30
+) -> TriageListed:
+    """What the email agent said about the latest messages of the token's space: for each
+    its category, priority, whether it wants a reply, and a summary. This is the owner's
+    own mail. The gateway holds none of it. It asks the space's worker."""
+    try:
+        return await gateway.runs.list_triage(ListTriage(space=gateway.space, limit=limit))
+    except Exception:
+        log.exception("mail_triage_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
 
 
 @router.get("/mail/drafts/{draft_id}")

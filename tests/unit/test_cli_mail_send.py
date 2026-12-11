@@ -410,6 +410,11 @@ def _mailbox(**changes: object) -> dict[str, object]:
             "personal_gmail  gmail  authorised  shadow mode"
             "  sending on, unused in shadow mode  not synced yet",
         ),
+        (
+            _mailbox(triage=True),
+            "personal_gmail  gmail  authorised  shadow mode  sorting on  not synced yet",
+        ),
+        (_mailbox(triage=False), "personal_gmail  gmail  authorised  shadow mode  not synced yet"),
     ],
 )
 def test_a_mailbox_that_may_send_says_so_in_capitals(mailbox: dict[str, object], line: str) -> None:
