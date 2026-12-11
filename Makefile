@@ -33,6 +33,15 @@ eval-live: ## Run the sets with the real model (needs AF_ANTHROPIC_API_KEY, cost
 	uv run python -m scripts.mail_eval --live
 	uv run python -m scripts.job_eval --live
 
+backup: ## Seal a dump of the database, .env and the private configuration into AF_BACKUP_DIR_HOST
+	bash scripts/backup.sh run
+
+backup-drill: ## Restore the latest backup into a scratch database, check it and drop it
+	bash scripts/backup.sh drill
+
+backup-list: ## The backups in AF_BACKUP_DIR_HOST
+	bash scripts/backup.sh list
+
 llm-smoke: ## One live model call through the runtime (needs AF_ANTHROPIC_API_KEY, costs under a cent)
 	uv run python -m scripts.llm_smoke
 
