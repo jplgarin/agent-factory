@@ -19,7 +19,13 @@ from pydantic import SecretStr
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
-from apps.worker.jobs_messages import JobLine, JobsListed, ListJobs
+from apps.worker.jobs_messages import (
+    JobLine,
+    JobsListed,
+    ListJobs,
+    ReportOutcome,
+    ReportWritten,
+)
 from apps.worker.mail_digest_messages import (
     DigestRequest,
     MailDigest,
@@ -130,6 +136,7 @@ class FakeRuns:
             sorted_into={"finance": 2},
         )
         self.jobs_asked: list[ListJobs] = []
+        self.reports_asked: list[ListJobs] = []
         self.jobs = JobsListed(enabled=True)
         self.shadow_asked: list[ShadowRequest] = []
         self.shadowed = ShadowRecord()
@@ -202,6 +209,12 @@ class FakeRuns:
         self.jobs_asked.append(request)
         return self.jobs
 
+    async def write_job_report(self, request: ListJobs) -> ReportWritten:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.reports_asked.append(request)
+        return ReportWritten(outcome=ReportOutcome.WRITTEN, applications=4)
+
     async def mail_digest(self, request: DigestRequest) -> MailDigest:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -239,6 +252,7 @@ class FakeRuns:
             or self.triage_asked
             or self.digest_asked
             or self.jobs_asked
+            or self.reports_asked
             or self.shadow_asked
             or self.show_asked
             or self.send_asked
@@ -342,6 +356,7 @@ ROUTES = [
     ("GET", "/mail/triage"),
     ("GET", "/mail/digest"),
     ("GET", "/jobs"),
+    ("POST", "/jobs/export"),
     ("GET", "/mail/shadow"),
     ("GET", "/mail/drafts/{draft_id}"),
     ("POST", "/mail/drafts/{draft_id}/send"),
@@ -1447,3 +1462,27 @@ async def test_no_answer_about_drafts_is_reported_as_that(api: Api, method: str,
         response = await api.post(path, {"seal": SEAL})
     assert response.status_code == 503
     assert response.json() == {"detail": "the space's worker did not answer"}
+
+
+async def test_the_report_of_the_job_applications_is_written_by_the_personal_spaces_worker(
+    api: Api,
+) -> None:
+    response = await api.post("/jobs/export", space=Space.PERSONAL)
+    # How it went and how many applications. Nothing of the report itself.
+    assert (response.status_code, response.json()) == (
+        200,
+        {"outcome": "written", "applications": 4},
+    )
+    assert api.runs[Space.PERSONAL].reports_asked == [ListJobs(space=Space.PERSONAL)]
+    refused = await api.post("/jobs/export", space=Space.SYNAPTION)
+    assert (refused.status_code, refused.json()) == (
+        404,
+        {"detail": "this space has no job tracker"},
+    )
+    assert api.runs[Space.SYNAPTION].reports_asked == []
+    api.runs[Space.PERSONAL].fail = True
+    away = await api.post("/jobs/export", space=Space.PERSONAL)
+    assert (away.status_code, away.json()) == (
+        503,
+        {"detail": "the space's worker did not answer"},
+    )

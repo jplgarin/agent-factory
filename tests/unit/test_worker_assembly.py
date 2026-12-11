@@ -176,6 +176,7 @@ async def test_a_workers_tools_are_the_mail_tools_served_inside_it(space: Space)
 async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailboxes() -> None:
     settings = _settings(
         kek=SecretStr(new_key_entry()),
+        reports_dir=Path("/reports"),
         google_client_id="id",
         google_client_secret=SecretStr("s" * 20),
         icloud_app_password=SecretStr("abcd-efgh-ijkl-mnop"),
@@ -221,7 +222,10 @@ async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailbo
                 "pending",
                 "store",
                 "listed",
+                "report",
             ]
+            # It writes its report where the worker's settings say, and nowhere without.
+            assert jobs._reports_dir == settings.reports_dir  # pyright: ignore[reportPrivateUsage]
             # The rules it applies are the space's own, read from its configuration.
             rules = triage._rules()  # pyright: ignore[reportPrivateUsage]
             assert rules is DEFAULT_RULES[settings.space]

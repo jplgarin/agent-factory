@@ -109,3 +109,33 @@ def test_a_worker_that_does_not_answer_about_the_jobs_is_an_error() -> None:
     code, out, err = run(gateway, "jobs")
     assert (code, out) == (1, [])
     assert "did not answer" in err[0]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "code", "says"),
+    [
+        ("written", 0, "Written: job_applications.xlsx"),
+        ("unchanged", 0, "Nothing new"),
+        ("off", 1, "the job tracker is off"),
+        ("no_folder", 1, "AF_REPORTS_DIR_HOST"),
+        ("in_use", 1, "Close it in Excel"),
+        ("unreadable", 1, "left as it is"),
+        ("failed", 1, "Not written: failed."),
+        ("something_new", 1, "Not written: something_new."),
+    ],
+)
+def test_the_owner_is_told_how_writing_the_report_went(outcome: str, code: int, says: str) -> None:
+    gateway = Gateway({"POST /jobs/export": (200, {"outcome": outcome, "applications": 2})})
+    got, out, _ = run(gateway, "jobs", "export")
+    assert got == code
+    assert len(out) == 1
+    assert says in out[0]
+    (request,) = gateway.requests
+    assert (request.method, request.url.path, request.content) == ("POST", "/jobs/export", b"")
+
+
+def test_a_worker_that_does_not_answer_about_the_report_is_an_error() -> None:
+    gateway = Gateway({"POST /jobs/export": (503, {"detail": "the space's worker did not answer"})})
+    code, out, err = run(gateway, "jobs", "export")
+    assert (code, out) == (1, [])
+    assert "did not answer" in err[0]

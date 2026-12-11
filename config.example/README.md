@@ -98,6 +98,9 @@ Only categories of the space can be named, and never `important`.
 The personal space can track the owner's job applications from his mail. It is off unless
 a file `job_tracker.yaml`, next to `mailboxes.yaml`, says `enabled: true`
 (docs/JOB_TRACKER.md). The job reader needs its prompt too: `prompts/job_reader.md`.
+The Excel report of the applications is written into the folder that
+`AF_REPORTS_DIR_HOST` names in `.env`. That folder is not part of this configuration and
+belongs in no repository.
 
 ## Agent permissions
 

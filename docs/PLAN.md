@@ -212,8 +212,12 @@ M6 is built in parts as well. **M6-1** (done) is the tracker: detection by code,
 reader, linking, status, and `af jobs` ([JOB_TRACKER.md](JOB_TRACKER.md)). It decides G6
 the way M5b decided the email agents: the agent that reads holds no tool, and code writes
 the tables. Looking back is bounded by a daily limit, not by a cost estimate that waits
-for approval and the batch interface. **M6-2** is the Excel report. **M6-3** is the
-evaluation set. PDF, encrypted file storage with signed downloads (G16) and the
+for approval and the batch interface. **M6-2** (done) is the Excel report, written by code into a folder of the owner's
+computer whenever something in it is new. It decides G8 as proposed, and more strictly:
+every text is stored as text, and the file holds no formula at all, so G17 (evaluating
+formulas) has nothing to evaluate. The figures are worked out before the file is
+written. The report is not a `docs.create_xlsx` tool an agent calls: no agent writes it.
+**M6-3** is the evaluation set. PDF, encrypted file storage with signed downloads (G16) and the
 documents and tracker MCP servers are not built: nothing the tracker needs uses them.
 
 M5b is built in five parts, each its own pull request. **M5b-1** is the triage: the email

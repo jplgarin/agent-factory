@@ -294,6 +294,7 @@ def build_job_tracker(
         engine=engine,
         reach=reach,
         tracking=lambda: load_job_tracking(settings.config_dir, settings.space),
+        reports_dir=settings.reports_dir,
     )
 
 

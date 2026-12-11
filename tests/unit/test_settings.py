@@ -154,3 +154,16 @@ def test_a_worker_starts_without_an_icloud_password_and_never_shows_one(
     assert "abcd-efgh" not in repr(settings)
     assert "abcd-efgh" not in str(settings.model_dump())
     assert "icloud_app_password" not in GatewaySettings.model_fields
+
+
+def test_a_worker_writes_reports_only_into_a_folder_it_was_told_of(
+    base_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AF_SPACE", "personal")
+    assert WorkerSettings().reports_dir is None  # pyright: ignore[reportCallIssue]
+    # An empty variable is no folder. It must never come to mean the folder the worker runs in.
+    for empty in ("", "   "):
+        monkeypatch.setenv("AF_REPORTS_DIR", empty)
+        assert WorkerSettings().reports_dir is None  # pyright: ignore[reportCallIssue]
+    monkeypatch.setenv("AF_REPORTS_DIR", "/reports")
+    assert WorkerSettings().reports_dir == Path("/reports")  # pyright: ignore[reportCallIssue]

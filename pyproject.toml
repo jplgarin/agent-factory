@@ -15,6 +15,7 @@ dependencies = [
     "httpx>=0.28.1",
     "imapclient>=4.3.0",
     "mcp>=2.3.0",
+    "openpyxl>=3.1,<4",
     "pgvector>=0.5.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",

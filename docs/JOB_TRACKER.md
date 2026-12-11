@@ -4,8 +4,9 @@ The tracker finds the owner's mail about his job applications, in both personal
 mailboxes, and keeps for each application what happened to it and how it stands
 (SPEC 5.4). This page says how, and what it cannot do.
 
-This is the first part of M6 ([PLAN.md](PLAN.md)): the tracker itself and a command that
-lists what it holds. The Excel report built from it is the next part.
+These are the first two parts of M6 ([PLAN.md](PLAN.md)): the tracker itself with a
+command that lists what it holds, and the [Excel report](#the-excel-report) written from
+it.
 
 It is the personal space's. The Synaption mailbox is not looked at: job hunting is not
 the company's mail, and the two spaces share nothing.
@@ -85,12 +86,82 @@ its own, marked `CHECK THIS ONE`. So is an application whose reading the model w
 of, or that names no employer. An approach from a recruiter about a job the owner did not
 apply for is recorded and is no application.
 
+## The Excel report
+
+The same record as a file the owner opens: `job_applications.xlsx`, in a folder of his
+own computer.
+
+| Sheet | What it holds |
+|---|---|
+| `Applications` | One row for an application: company, role, status, whether the employer answered and with what, the day he applied, the day of the last news and the days since, the days to the first answer, the next step, a deadline, the tracking link, location, source, contact, reference, the mailbox he applied from, the number of messages, the CV, his notes, a mark where he should check, and the id |
+| `Timeline` | One row for a message of an application, the latest first |
+| `Approaches` | Mail about a job he did not apply for: a recruiter writing to him, and the like |
+| `Summary` | How many applications, how many answered, the response rate, the average days to the first answer, the count by status and by month |
+
+An automatic confirmation is not an answer. "Answered" means the employer decided
+something: a rejection, an assessment, an interview or an offer.
+
+**Where it goes.** The owner names a folder in `.env`, by its full path, and starts the
+stack again:
+
+```
+AF_REPORTS_DIR_HOST=/mnt/c/Users/you/Documents/job-applications
+```
+
+That folder is the one place the personal worker can write a file. Without it the report
+goes into a volume of the stack, where nobody looks. On Windows with WSL the folder must
+be on the Windows side (under `/mnt/c/`): the worker does not run as the owner's Linux
+user, and cannot write into a folder of his home in WSL.
+
+**When it is written.** At the end of every start of the tracker, a few minutes apart,
+and only if something in it is new: a message was read, or the day changed and with it
+the days since the last news. A report that says the same is not written again, so the
+file does not change under the owner for nothing. He can also ask for it now:
+
+```
+af --space personal jobs export
+```
+
+**The owner's two columns.** `My notes` and `CV`, in green, are his. What he types there
+is read out of the file that is there and put back into the next one, by the id of the
+application, wherever he sorted the row to. In `CV` the name found in his mail fills an
+empty cell and never replaces what he wrote. Every other cell is written anew each time:
+a change he makes anywhere else, a column he adds, a row he deletes, is gone at the next
+writing. The `Id` column is what his notes hang on and must stay.
+
+**What the file can do to him (G8).** Company, role, subject and the rest are a model's
+words about mail a stranger wrote, or text out of that mail.
+
+- Every text is stored as text. A company called `=HYPERLINK("https://attacker.example")`
+  shows as those characters and works nothing out. The same for a text that begins with
+  `+`, `-`, `@`, a tab or a line break.
+- The file holds no formula at all. The figures of `Summary` are worked out by code
+  before the file is written.
+- A link is the address written out, for him to read and copy. It is not a cell to
+  click. Only an `http` or `https` address is shown; anything else a message offered as
+  a link is left out.
+- Control characters and the marks that hide text or turn its direction are taken out.
+- His own notes are put back as text too. A formula he types there comes back as the
+  characters he typed.
+
+**A file that is in the way.**
+
+| What is there | What happens |
+|---|---|
+| The report, open in Excel | Not written. Excel keeps a `~$job_applications.xlsx` next to an open workbook; while that is there, or the system refuses to replace the file, the file is left alone and written at a later start. What he is typing is not lost |
+| A file of that name that is not a report (no `Applications` sheet with `Id`, `My notes` and `CV`, not a workbook, or bigger than 20 MB) | Never overwritten. `af jobs export` says so, and he moves it away |
+| No folder, or one the worker cannot write into | Not written. `af jobs export` says so |
+
+The new file is written next to the old one and takes its place in one step, so there is
+never half a report. A problem with the file does not stop the tracker: the mail is read
+and stored, and the report follows when it can.
+
 ## The CV
 
 Where the owner applied **by email**, the name of the document he attached is kept with
 that message: the file that is called a CV, or else the first document. Only the name.
 Where he applied on a website, his mail never held the CV, and there is nothing to
-record.
+record. The `CV` column of the report is there for him to fill in for those.
 
 ## Looking back
 
@@ -155,6 +226,11 @@ log like any run. The worker's log gets a state and nothing of a message.
 - **Linking on real mail.** Employers name themselves and their jobs in more ways than
   the tests do. Applications that should be one may show as two, marked or not.
 - **What looking back costs on a real mailbox.**
+- **The report in Excel itself.** The tests read the file back with the library that
+  wrote it, and one sample was opened in LibreOffice. Nobody has opened it in Excel on
+  Windows yet.
+- **Writing into a folder on Windows through Docker Desktop**, and what Docker Desktop
+  does when Excel has the file open there. The tests play both with a local folder.
 
 ## Tests
 
@@ -164,4 +240,7 @@ log like any run. The worker's log gets a state and nothing of a message.
 | The shipped reader has no tools and is the personal space's | `tests/unit/test_agent_specs.py` |
 | The record and what the database refuses | `tests/db/test_jobs.py` |
 | The whole way with fakes: the switch, one application from several messages and both mailboxes, a message that talks the reader into acting, failures, limits, looking back | `tests/db/workflows/test_job_tracker.py` |
-| The gateway's route and the command | `tests/db/test_gateway_api.py`, `tests/unit/test_gateway_runs.py`, `tests/unit/test_cli_jobs.py` |
+| The gateway's routes and the commands | `tests/db/test_gateway_api.py`, `tests/unit/test_gateway_runs.py`, `tests/unit/test_cli_jobs.py` |
+| The report: the rows and figures, text that stays text, links, the owner's columns, a file that is open or is no report | `tests/unit/test_job_report.py` |
+| The report through the real activities: written when something is new, left alone otherwise, and never stopping the tracker | `tests/db/workflows/test_job_report.py` |
+| The one writable folder of the personal worker, in the built stack | `tests/integration/test_stack.py`, `tests/unit/test_compose_credentials.py` |

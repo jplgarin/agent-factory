@@ -121,7 +121,13 @@ def _parser() -> argparse.ArgumentParser:
     check = actions.add_parser("check", help="log in to an iCloud mailbox once")
     check.add_argument("mailbox_id", help="for example personal_icloud")
     commands.add_parser("mailboxes", help="how each mailbox of the space is doing")
-    commands.add_parser("jobs", help="your job applications and how each one stands")
+    jobs = commands.add_parser("jobs", help="your job applications and how each one stands")
+    jobs.add_argument(
+        "action",
+        nargs="?",
+        choices=["export"],
+        help="export: write the Excel report into your reports folder now",
+    )
     digest = commands.add_parser(
         "digest", help="a day of your mail: what needs you, what was filed"
     )
@@ -184,6 +190,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "GET", "/mailboxes", None
     if args.command == "mailbox":
         return "POST", f"/mailboxes/{args.mailbox_id}/check", None
+    if args.command == "jobs" and args.action == "export":
+        return "POST", "/jobs/export", None
     if args.command == "jobs":
         return "GET", "/jobs", None
     if args.command == "digest":
@@ -350,6 +358,25 @@ _JOB_STATUS = {
     "offer": "OFFER",
     "rejected": "rejected",
     "no_response": "no response",
+}
+
+
+_JOB_REPORT = {
+    "written": "Written: job_applications.xlsx, in your reports folder.",
+    "unchanged": "Nothing new: job_applications.xlsx in your reports folder is up to date.",
+    "off": (
+        "Not written: the job tracker is off. It is switched on with `enabled: true` in"
+        " job_tracker.yaml, next to mailboxes.yaml."
+    ),
+    "no_folder": (
+        "Not written: the worker has no folder it can write into. Set"
+        " AF_REPORTS_DIR_HOST in .env to a folder of yours, then `make up`."
+    ),
+    "in_use": "Not written: job_applications.xlsx is open. Close it in Excel and ask again.",
+    "unreadable": (
+        "Not written: the job_applications.xlsx in your reports folder is not a report"
+        " this system can read, and it was left as it is. Move it away and ask again."
+    ),
 }
 
 
@@ -621,6 +648,8 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
     """The gateway's answer, for a person to read."""
     if args.command == "mail" and args.action == "send":
         return [_outcome_line(answer)]
+    if args.command == "jobs" and args.action == "export":
+        return [_JOB_REPORT.get(answer["outcome"]) or f"Not written: {answer['outcome']}."]
     if args.command == "jobs":
         return _jobs_lines(answer)
     if args.command == "digest":
@@ -840,6 +869,10 @@ def main(
     if args.command == "mail" and args.action == "send":
         # The gateway answered, and the answer may be that nothing was sent.
         return 0 if isinstance(answer, dict) and answer.get("outcome") == "sent" else 1
+    if args.command == "jobs" and args.action == "export":
+        # The gateway answered, and the answer may be that no file was written.
+        written = isinstance(answer, dict) and answer.get("outcome") in ("written", "unchanged")
+        return 0 if written else 1
     if args.command == "mailbox" and args.action == "check":
         # The gateway answered, and the answer may be that the server said no.
         usable = isinstance(answer, dict) and (answer.get("outcome"), answer.get("sent"))

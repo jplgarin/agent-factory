@@ -68,6 +68,9 @@ class WorkerSettings(Settings):
     # The app-specific password of this space's iCloud mailbox (ADR 0005). It is read from
     # here and kept nowhere else. Without it an iCloud mailbox is not synced.
     icloud_app_password: SecretStr | None = None
+    # A folder of the owner's computer that reports are written into (the job
+    # applications, SPEC 5.4). Without one no report is written.
+    reports_dir: Path | None = None
 
     @field_validator(
         "anthropic_api_key",
@@ -75,6 +78,7 @@ class WorkerSettings(Settings):
         "google_client_id",
         "google_client_secret",
         "icloud_app_password",
+        "reports_dir",
         mode="before",
     )
     @classmethod
