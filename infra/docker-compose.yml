@@ -197,9 +197,14 @@ services:
       AF_GOOGLE_CLIENT_ID: ${AF_GOOGLE_CLIENT_ID_PERSONAL:-}
       AF_GOOGLE_CLIENT_SECRET: ${AF_GOOGLE_CLIENT_SECRET_PERSONAL:-}
       AF_ICLOUD_APP_PASSWORD: ${AF_ICLOUD_APP_PASSWORD_PERSONAL:-}
+      AF_REPORTS_DIR: /reports
     # Only this space's folder of the private configuration (ADR 0002).
     volumes:
       - ${AF_CONFIG_DIR_HOST:-./config.example}/spaces/personal:/config/spaces/personal:ro
+      # The one place this worker can write a file: the report of the job applications
+      # (docs/JOB_TRACKER.md). A folder of the owner's if he names one, and a volume
+      # of the stack's own otherwise.
+      - ${AF_REPORTS_DIR_HOST:-reports-personal}:/reports
     healthcheck: &worker-health
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8081/readyz', timeout=3)"]
       interval: 10s
@@ -227,3 +232,4 @@ services:
 
 volumes:
   pgdata:
+  reports-personal:

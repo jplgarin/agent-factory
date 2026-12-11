@@ -8,7 +8,11 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxR
 
 from apps.worker.activities import RunActivities, ping
 from apps.worker.jobs import JobTrackerActivities
-from apps.worker.jobs_workflows import JobTrackerListedWorkflow, JobTrackerWorkflow
+from apps.worker.jobs_workflows import (
+    JobTrackerListedWorkflow,
+    JobTrackerReportedWorkflow,
+    JobTrackerWorkflow,
+)
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_digest_workflows import MailDigestWorkflow, MailShadowRecordWorkflow
 from apps.worker.mail_send_workflows import (
@@ -74,6 +78,7 @@ WORKFLOWS = (
     MailShadowRecordWorkflow,
     JobTrackerWorkflow,
     JobTrackerListedWorkflow,
+    JobTrackerReportedWorkflow,
 )
 
 

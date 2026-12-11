@@ -3,6 +3,7 @@ applications tracker (SPEC 5.4, PLAN M6). Plain data: it is stored in a workflow
 history, in the space's own Temporal namespace. A brief carries one message. Nothing here
 carries a token or a password."""
 
+from enum import StrEnum
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -20,6 +21,8 @@ JOBS_SCAN = "af.jobs_scan"
 JOBS_PENDING = "af.jobs_pending"
 JOBS_STORE = "af.jobs_store"
 JOBS_LIST = "af.jobs_list"
+JOBS_REPORT_WORKFLOW = "JobTrackerReported"
+JOBS_REPORT = "af.jobs_report"
 
 # The agent that reads, by the name of its folder in `agents/`.
 READER_AGENT = "job_reader"
@@ -63,12 +66,34 @@ class ReadingStored(_Message):
     read: bool | None = None
 
 
+class ReportOutcome(StrEnum):
+    WRITTEN = "written"
+    # The file that is there says the same already.
+    UNCHANGED = "unchanged"
+    # The owner has not switched the tracker on, or its file cannot be read.
+    OFF = "off"
+    # The worker was given no folder for the report, or cannot write into it.
+    NO_FOLDER = "no_folder"
+    # A program has the file open. It is written at the next start.
+    IN_USE = "in_use"
+    # A file stands in its place that is not a report. It is left as it is.
+    UNREADABLE = "unreadable"
+    FAILED = "failed"
+
+
+class ReportWritten(_Message):
+    outcome: ReportOutcome
+    applications: int = Field(default=0, ge=0)
+
+
 class JobsTracked(_Message):
     outcome: TriageOutcome
     looked: int = Field(default=0, ge=0)
     found: int = Field(default=0, ge=0)
     read: int = Field(default=0, ge=0)
     failed: int = Field(default=0, ge=0)
+    # How writing the owner's report went. None if it was not tried.
+    report: ReportOutcome | None = None
 
 
 class ListJobs(_Message):

@@ -33,6 +33,7 @@ from apps.worker.jobs_messages import (
     JobsTracked,
     ListJobs,
     ReadingStored,
+    ReportOutcome,
     StoreReading,
     TrackMailbox,
 )
@@ -188,8 +189,9 @@ async def test_an_application_is_built_from_the_mail_about_it_and_only_from_that
         read(company=f"{company} Ltd."),
         read(is_job_related=False, event="other", company=company, role="", link=""),
     )
+    # The worker of this test was given no folder for the report.
     assert await track(harness, box) == JobsTracked(
-        outcome=TriageOutcome.OK, looked=4, found=3, read=3
+        outcome=TriageOutcome.OK, looked=4, found=3, read=3, report=ReportOutcome.NO_FOLDER
     )
     # Mail that is about no application belongs to none, whoever it names, and a file
     # somebody else attached is no CV of the owner's.
@@ -259,7 +261,9 @@ async def test_an_application_is_built_from_the_mail_about_it_and_only_from_that
     with pytest.raises(ValueError, match="space"):
         await TemporalRuns(harness.client, harness.space).list_jobs(ListJobs(space=Space.SYNAPTION))
     # Nothing is read twice.
-    assert await track(harness, box) == JobsTracked(outcome=TriageOutcome.OK)
+    assert await track(harness, box) == JobsTracked(
+        outcome=TriageOutcome.OK, report=ReportOutcome.NO_FOLDER
+    )
     assert len(harness.llm.of(READER)) == 3
 
 
@@ -600,6 +604,7 @@ async def test_the_tracker_of_one_space_is_not_run_by_the_other_spaces_worker(
             )
         ),
         jobs.listed(ListJobs(space=Space.SYNAPTION)),
+        jobs.report(ListJobs(space=Space.SYNAPTION)),
     )
     for ask in asks:
         with pytest.raises(ApplicationError, match="wrong_space"):

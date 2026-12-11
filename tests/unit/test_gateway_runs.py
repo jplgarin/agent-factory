@@ -19,7 +19,14 @@ from apps.gateway.runs import (
     MAILBOX_STATUS_TIMEOUT,
     TemporalRuns,
 )
-from apps.worker.jobs_messages import JOBS_LIST_WORKFLOW, JobsListed, ListJobs
+from apps.worker.jobs_messages import (
+    JOBS_LIST_WORKFLOW,
+    JOBS_REPORT_WORKFLOW,
+    JobsListed,
+    ListJobs,
+    ReportOutcome,
+    ReportWritten,
+)
 from apps.worker.mail_digest_messages import (
     DIGEST_WORKFLOW,
     SHADOW_WORKFLOW,
@@ -330,6 +337,24 @@ async def test_the_spaces_worker_is_asked_for_its_job_applications() -> None:
     assert asked["id"].startswith("job-tracker-listed-")
     with pytest.raises(ValueError, match="in that space"):
         await runs(client, Space.SYNAPTION).list_jobs(asking)
+    assert len(client.started) == 1
+
+
+async def test_the_spaces_worker_is_asked_to_write_the_report_of_the_applications() -> None:
+    client = FakeClient()
+    client.answer = ReportWritten(outcome=ReportOutcome.WRITTEN, applications=3)
+    asking = ListJobs(space=Space.PERSONAL)
+    assert await runs(client).write_job_report(asking) == client.answer
+    (asked,) = client.started
+    assert (asked["workflow"], asked["arg"], asked["result_type"]) == (
+        JOBS_REPORT_WORKFLOW,
+        asking,
+        ReportWritten,
+    )
+    assert asked["task_queue"] == Space.PERSONAL.task_queue
+    assert asked["id"].startswith("job-tracker-reported-")
+    with pytest.raises(ValueError, match="that space's worker"):
+        await runs(client, Space.SYNAPTION).write_job_report(asking)
     assert len(client.started) == 1
 
 

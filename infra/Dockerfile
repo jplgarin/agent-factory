@@ -28,7 +28,10 @@ COPY agents ./agents
 RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin af
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin af \
+    # Where a worker writes the owner's reports. A volume mounted here starts out as
+    # this folder is: the run-time user's.
+    && mkdir /reports && chown 10001 /reports
 COPY --from=build /opt/venv /opt/venv
 COPY --from=models /opt/af/models /opt/af/models
 # HF_HUB_OFFLINE: the model is in the image and nothing may be downloaded at run time.

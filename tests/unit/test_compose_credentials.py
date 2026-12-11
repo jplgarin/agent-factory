@@ -63,7 +63,9 @@ ALLOWED_SPACE_SECRETS = {
 # The only part of the private configuration each container may see.
 CONFIG_MOUNTS = {
     "worker-personal": [
-        "${AF_CONFIG_DIR_HOST:-./config.example}/spaces/personal:/config/spaces/personal:ro"
+        "${AF_CONFIG_DIR_HOST:-./config.example}/spaces/personal:/config/spaces/personal:ro",
+        # The one folder a container of the app can write into: the owner's reports.
+        "${AF_REPORTS_DIR_HOST:-reports-personal}:/reports",
     ],
     "worker-synaption": [
         "${AF_CONFIG_DIR_HOST:-./config.example}/spaces/synaption:/config/spaces/synaption:ro"
@@ -137,6 +139,9 @@ def test_each_worker_sees_only_its_own_folder_of_the_private_configuration() -> 
         assert mounts == CONFIG_MOUNTS.get(name, []), name
         expected = "/config" if name in CONFIG_MOUNTS else None
         assert (service.get("environment") or {}).get("AF_CONFIG_DIR") == expected, name
+        # Only the personal space has reports, and it writes them nowhere else.
+        expected = "/reports" if name == "worker-personal" else None
+        assert (service.get("environment") or {}).get("AF_REPORTS_DIR") == expected, name
 
 
 def test_only_the_gateway_receives_the_owners_tokens() -> None:

@@ -12,12 +12,14 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ChildWorkflowError
+from temporalio.exceptions import ActivityError, ChildWorkflowError
 
 from apps.worker.jobs_messages import (
     JOBS_LIST,
     JOBS_LIST_WORKFLOW,
     JOBS_PENDING,
+    JOBS_REPORT,
+    JOBS_REPORT_WORKFLOW,
     JOBS_SCAN,
     JOBS_STORE,
     JOBS_WORKFLOW,
@@ -28,10 +30,12 @@ from apps.worker.jobs_messages import (
     JobsTracked,
     ListJobs,
     ReadingStored,
+    ReportOutcome,
+    ReportWritten,
     StoreReading,
     TrackMailbox,
 )
-from apps.worker.mail_triage_messages import TriageBatch
+from apps.worker.mail_triage_messages import TriageBatch, TriageOutcome
 from apps.worker.messages import WORKFLOW, RunRequest
 from core.domain.agent import instance_id
 from core.domain.task import TaskOrigin
@@ -42,6 +46,7 @@ SCAN_TIMEOUT = timedelta(minutes=2)
 PENDING_TIMEOUT = timedelta(minutes=3)
 STORE_TIMEOUT = timedelta(seconds=30)
 LIST_TIMEOUT = timedelta(seconds=15)
+REPORT_TIMEOUT = timedelta(seconds=60)
 # A write to our own database, repeated until it succeeds.
 STORE_RETRY = RetryPolicy(
     initial_interval=timedelta(seconds=1),
@@ -104,7 +109,24 @@ class JobTrackerWorkflow:
             )
             read += stored.read is True
             failed += stored.read is False
+        report = None
+        if scanned.outcome is TriageOutcome.OK:
+            # How an application stands changes with the days too, so the report is
+            # looked at on every start. It is written only if something in it is new.
+            try:
+                written = await workflow.execute_activity(
+                    JOBS_REPORT,
+                    ListJobs(space=request.space),
+                    result_type=ReportWritten,
+                    start_to_close_timeout=REPORT_TIMEOUT,
+                    retry_policy=ONCE,
+                )
+                report = written.outcome
+            except ActivityError:
+                # The mail was read and stored. The report is tried at the next start.
+                report = ReportOutcome.FAILED
         return JobsTracked(
+            report=report,
             outcome=batch.outcome,
             looked=scanned.looked,
             found=scanned.found,
@@ -123,4 +145,19 @@ class JobTrackerListedWorkflow:
             result_type=JobsListed,
             start_to_close_timeout=LIST_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+
+
+@workflow.defn(name=JOBS_REPORT_WORKFLOW)
+class JobTrackerReportedWorkflow:
+    """The owner asks for his report to be written now."""
+
+    @workflow.run
+    async def run(self, request: ListJobs) -> ReportWritten:
+        return await workflow.execute_activity(
+            JOBS_REPORT,
+            request,
+            result_type=ReportWritten,
+            start_to_close_timeout=REPORT_TIMEOUT,
+            retry_policy=ONCE,
         )

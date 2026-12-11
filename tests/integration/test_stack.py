@@ -478,6 +478,55 @@ def test_the_read_check_runs_inside_a_workers_container() -> None:
     assert drafted.stdout.splitlines()[0].startswith('no message with the subject "agent-factory')
 
 
+def test_the_personal_worker_can_write_a_report_and_only_there() -> None:
+    """The report of the job applications (docs/JOB_TRACKER.md). The worker's own
+    filesystem is read-only, and the folder of the reports is the one place the user it
+    runs as can write a file."""
+    tried = subprocess.run(
+        [  # noqa: S607
+            "docker",
+            "compose",
+            "exec",
+            "-T",
+            "worker-personal",
+            "python",
+            "-c",
+            "import os, pathlib\n"
+            "folder = pathlib.Path(os.environ['AF_REPORTS_DIR'])\n"
+            "(folder / 'probe.tmp').write_bytes(b'x')\n"
+            "(folder / 'probe.tmp').unlink()\n"
+            "try:\n"
+            "    pathlib.Path('/probe.tmp').write_bytes(b'x')\n"
+            "except OSError:\n"
+            "    print('written into', folder)\n",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert tried.stdout.strip() == "written into /reports", tried.stderr
+    # The other space's worker was given no such folder.
+    other = subprocess.run(
+        ["docker", "compose", "exec", "-T", "worker-synaption", "printenv", "AF_REPORTS_DIR"],  # noqa: S607
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (other.returncode, other.stdout) == (1, "")
+
+
+async def test_the_report_of_the_job_applications_is_asked_of_the_personal_worker() -> None:
+    """The example configuration has the tracker switched off, so nothing is written."""
+    async with _owner(Space.PERSONAL) as owner:
+        owner.timeout = httpx.Timeout(60)
+        answer = await owner.post("/jobs/export")
+        assert (answer.status_code, answer.json()) == (200, {"outcome": "off", "applications": 0})
+    async with _owner(Space.SYNAPTION) as owner:
+        assert (await owner.post("/jobs/export")).status_code == 404
+
+
 def test_no_app_container_receives_the_superuser_password() -> None:
     """ADR 0002: checked against the rendered config, so .env and override files count too."""
     rendered = subprocess.run(

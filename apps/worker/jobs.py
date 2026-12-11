@@ -13,6 +13,7 @@ import asyncio
 import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -24,9 +25,11 @@ from temporalio.exceptions import ApplicationError
 
 from apps.shared.job_tracker import OFF, JobTracking
 from apps.shared.space_config import ConfigFileError
+from apps.worker.job_report import report_of
 from apps.worker.jobs_messages import (
     JOBS_LIST,
     JOBS_PENDING,
+    JOBS_REPORT,
     JOBS_SCAN,
     JOBS_STORE,
     MAX_LISTED,
@@ -35,6 +38,8 @@ from apps.worker.jobs_messages import (
     JobsScanned,
     ListJobs,
     ReadingStored,
+    ReportOutcome,
+    ReportWritten,
     StoreReading,
     TrackMailbox,
 )
@@ -75,6 +80,12 @@ from db.jobs import (
     waiting_count,
 )
 from db.mail import get_message
+from integrations.sheets.job_workbook import (
+    FolderNotWritableError,
+    ReportInUseError,
+    UnreadableReportError,
+    write,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -157,6 +168,7 @@ class JobTrackerActivities:
         engine: AsyncEngine,
         reach: MailReach,
         tracking: Callable[[], JobTracking] | None = None,
+        reports_dir: Path | None = None,
         provider_budget_s: float = PROVIDER_BUDGET_S,
         now: Callable[[], datetime] = _utc_now,
     ) -> None:
@@ -165,11 +177,13 @@ class JobTrackerActivities:
         self._reach = reach
         # What the owner decided about the tracker, as his configuration has it now.
         self._tracking = tracking or (lambda: OFF)
+        # The folder of the owner's computer the report is written into, if he gave one.
+        self._reports_dir = reports_dir
         self._provider_budget_s = provider_budget_s
         self._now = now
 
     def all(self) -> Sequence[Callable[..., Any]]:
-        return [self.scan, self.pending, self.store, self.listed]
+        return [self.scan, self.pending, self.store, self.listed, self.report]
 
     def _own(self, space: Space) -> None:
         if space is not self._space:
@@ -369,3 +383,43 @@ class JobTrackerActivities:
         return JobsListed(
             enabled=tracking.enabled, waiting=waiting, lines=tuple(lines[:MAX_LISTED])
         )
+
+    @activity.defn(name=JOBS_REPORT)
+    async def report(self, request: ListJobs) -> ReportWritten:
+        """Write the owner's report of his applications into his folder, if anything in
+        it is new. A problem with the file is an outcome and not an error: the tracker
+        goes on, and the report is written at a later start."""
+        self._own(request.space)
+        try:
+            tracking = self._tracking()
+        except ConfigFileError:
+            tracking = OFF
+        if not tracking.enabled:
+            return ReportWritten(outcome=ReportOutcome.OFF)
+        folder = self._reports_dir
+        if folder is None or not folder.is_dir():
+            return ReportWritten(outcome=ReportOutcome.NO_FOLDER)
+        async with self._engine.connect() as conn:
+            applications, loose = await tracked(conn, self._space)
+            unread = await waiting_count(conn, self._space)
+        report = report_of(
+            applications,
+            loose,
+            now=self._now(),
+            no_response_days=tracking.no_response_days,
+            unread=unread,
+        )
+        try:
+            # Off the event loop: it reads and writes a file.
+            written = await asyncio.to_thread(write, report, folder)
+        except ReportInUseError:
+            outcome = ReportOutcome.IN_USE
+        except UnreadableReportError:
+            outcome = ReportOutcome.UNREADABLE
+        except FolderNotWritableError:
+            outcome = ReportOutcome.NO_FOLDER
+        else:
+            outcome = ReportOutcome.WRITTEN if written else ReportOutcome.UNCHANGED
+        # A count and an outcome. Nothing out of a message, and no path.
+        log.info("job_report", outcome=outcome.value, applications=len(report.applications))
+        return ReportWritten(outcome=outcome, applications=len(report.applications))

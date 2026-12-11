@@ -9,7 +9,13 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from apps.worker.jobs_messages import JOBS_LIST_WORKFLOW, JobsListed, ListJobs
+from apps.worker.jobs_messages import (
+    JOBS_LIST_WORKFLOW,
+    JOBS_REPORT_WORKFLOW,
+    JobsListed,
+    ListJobs,
+    ReportWritten,
+)
 from apps.worker.mail_digest_messages import (
     DIGEST_WORKFLOW,
     SHADOW_WORKFLOW,
@@ -58,6 +64,8 @@ MAILBOX_STATUS_TIMEOUT = timedelta(seconds=20)
 MAILBOX_CHECK_TIMEOUT = timedelta(seconds=70)
 # The worker reads its database, and asks no provider.
 MAIL_DRAFTS_TIMEOUT = timedelta(seconds=20)
+# The worker reads the report that is there and writes the new one.
+JOB_REPORT_TIMEOUT = timedelta(seconds=90)
 # The worker asks the mailbox three times: whether it holds the draft, to send it, and
 # to file it.
 MAIL_SEND_TIMEOUT = timedelta(seconds=85)
@@ -107,6 +115,10 @@ class Runs(Protocol):
 
     async def list_jobs(self, request: ListJobs) -> JobsListed:
         """Ask the space's worker for the job applications it has on record."""
+        ...
+
+    async def write_job_report(self, request: ListJobs) -> ReportWritten:
+        """Have the space's worker write the report of the job applications now."""
         ...
 
     async def show_draft(self, request: ShowDraft) -> DraftShown:
@@ -243,6 +255,18 @@ class TemporalRuns:
             task_queue=self._space.task_queue,
             result_type=ShadowRecord,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def write_job_report(self, request: ListJobs) -> ReportWritten:
+        if request.space is not self._space:
+            raise ValueError("a space's report is written by that space's worker")
+        return await self._client.execute_workflow(
+            JOBS_REPORT_WORKFLOW,
+            request,
+            id=f"job-tracker-reported-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=ReportWritten,
+            execution_timeout=JOB_REPORT_TIMEOUT,
         )
 
     async def list_jobs(self, request: ListJobs) -> JobsListed:

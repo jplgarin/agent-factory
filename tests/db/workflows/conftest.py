@@ -430,6 +430,8 @@ class MailAuth:
     # entry to switch it on.
     jobs: JobTrackerActivities
     tracking: list[JobTracking]
+    # Where the tracker writes its report. The folder is not there until a test makes it.
+    reports_dir: Path | None = None
 
     def reach(self, **changes: Any) -> MailReach:
         """How the worker reaches its mailboxes, with something about it changed."""
@@ -502,7 +504,13 @@ def mailboxes_of(space: Space) -> list[Mailbox]:
     ]
 
 
-def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeSmtp) -> MailAuth:
+def mail_auth_for(
+    space: Space,
+    engine: AsyncEngine,
+    imap: FakeImap,
+    smtp: FakeSmtp,
+    reports_dir: Path | None = None,
+) -> MailAuth:
     """`imap` and `smtp` must be running: the worker is told where they listen."""
     google = FakeGoogle(account=SPACE_MAILBOXES[space][0][2])
     gmail = FakeGmail(valid_tokens=google.live_access_tokens)
@@ -570,16 +578,18 @@ def mail_auth_for(space: Space, engine: AsyncEngine, imap: FakeImap, smtp: FakeS
             engine=engine,
             reach=reach,
             tracking=lambda: tracking[0],
+            reports_dir=reports_dir,
             now=lambda: gmail_fake.NOW,
         ),
         tracking,
+        reports_dir,
     )
 
 
 @pytest.fixture
-async def mail_auth(bench: Bench) -> AsyncIterator[MailAuth]:
+async def mail_auth(bench: Bench, tmp_path: Path) -> AsyncIterator[MailAuth]:
     with FakeImap() as imap, FakeSmtp() as smtp:
-        auth = mail_auth_for(bench.space, bench.engine, imap, smtp)
+        auth = mail_auth_for(bench.space, bench.engine, imap, smtp, tmp_path / "reports")
         yield auth
         await auth.http.aclose()
         await auth.gmail_http.aclose()

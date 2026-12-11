@@ -38,7 +38,9 @@ been run with a real model yet.
 The first use of all of it is a **job applications tracker** in the personal space
 ([docs/JOB_TRACKER.md](docs/JOB_TRACKER.md)): code picks out the mail that may be about an
 application, a third agent without tools reads each message, and code links the messages
-into applications and works out how each one stands. The two orchestrators have nobody to delegate
+into applications and works out how each one stands. The record is also written as an
+Excel file into a folder of the owner's computer, with every text out of mail stored as
+text and no formula in it. The two orchestrators have nobody to delegate
 to yet. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
