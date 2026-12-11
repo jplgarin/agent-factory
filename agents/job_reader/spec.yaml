@@ -1,0 +1,20 @@
+# The job reader (SPEC 5.4). It reads one message that may be about a job application of
+# the owner's and answers a form: is it, what kind of message, and the facts it states.
+# The message is in its brief. Code links the answer to an application and works out the
+# status. It holds no tools and delegates to nobody (docs/JOB_TRACKER.md).
+id: job_reader
+description: Reads one email message about a job application and states what it says - company, role, kind of message.
+# The tracker is the personal space's (SPEC 5.4): job hunting is not the company's mail.
+spaces: [personal]
+version: 0.1.0
+model: claude-sonnet-5-5
+system_prompt_path: prompts/job_reader.md
+tools: []
+output_schema: agents.outputs:JobReading
+budgets:
+  max_steps: 3
+  max_tokens: 40000
+  max_cost_usd: "0.10"
+  timeout_s: 180
+can_delegate_to: []
+max_delegation_depth: 0

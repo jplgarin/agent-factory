@@ -1,0 +1,100 @@
+"""What the gateway, the workflows and the activities send each other for the job
+applications tracker (SPEC 5.4, PLAN M6). Plain data: it is stored in a workflow's
+history, in the space's own Temporal namespace. A brief carries one message. Nothing here
+carries a token or a password."""
+
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from apps.worker.mail_triage_messages import TriageOutcome
+from core.domain.mail import MAILBOX_ID_PATTERN
+from core.domain.space import Space
+from core.jobs.reading import MAX_LINK_CHARS, MAX_NAME_CHARS, MAX_STEP_CHARS, JobEvent
+from core.jobs.track import Status
+from core.runtime.state import RunResult
+
+JOBS_WORKFLOW = "JobTracker"
+JOBS_LIST_WORKFLOW = "JobTrackerListed"
+JOBS_SCAN = "af.jobs_scan"
+JOBS_PENDING = "af.jobs_pending"
+JOBS_STORE = "af.jobs_store"
+JOBS_LIST = "af.jobs_list"
+
+# The agent that reads, by the name of its folder in `agents/`.
+READER_AGENT = "job_reader"
+# Who the tasks of the tracker are asked by, in the task and in the audit log.
+TRACKER_ACTOR = "job_tracker"
+MAX_LISTED = 500
+# The spaces that have a job tracker (SPEC 5.4): the job reader is the personal space's.
+TRACKED_SPACES = frozenset({Space.PERSONAL})
+
+
+class _Message(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class TrackMailbox(_Message):
+    space: Space
+    mailbox_id: str = Field(pattern=MAILBOX_ID_PATTERN)
+
+
+class JobsScanned(_Message):
+    """How looking through the copy went: how many messages were looked at, and how
+    many of them may be about an application."""
+
+    outcome: TriageOutcome
+    looked: int = Field(default=0, ge=0)
+    found: int = Field(default=0, ge=0)
+
+
+class StoreReading(_Message):
+    space: Space
+    mailbox_id: str = Field(pattern=MAILBOX_ID_PATTERN)
+    provider_id: str = Field(min_length=1, max_length=200)
+    task_id: UUID
+    # How the reader's run ended. None if the run itself could not be carried out.
+    result: RunResult | None = None
+
+
+class ReadingStored(_Message):
+    # True if the message was read, False if no reading came. None if the message was
+    # not waiting for this attempt any more.
+    read: bool | None = None
+
+
+class JobsTracked(_Message):
+    outcome: TriageOutcome
+    looked: int = Field(default=0, ge=0)
+    found: int = Field(default=0, ge=0)
+    read: int = Field(default=0, ge=0)
+    failed: int = Field(default=0, ge=0)
+
+
+class ListJobs(_Message):
+    space: Space
+
+
+class JobLine(_Message):
+    """One application as the owner sees it. Company, role, link and next step are a
+    model's words about mail somebody else wrote."""
+
+    company: str = Field(max_length=MAX_NAME_CHARS)
+    role: str = Field(max_length=MAX_NAME_CHARS)
+    status: Status
+    applied_at: AwareDatetime
+    last_at: AwareDatetime
+    responded: bool
+    response: JobEvent | None = None
+    link: str = Field(default="", max_length=MAX_LINK_CHARS)
+    next_step: str = Field(default="", max_length=MAX_STEP_CHARS)
+    needs_review: bool = False
+    messages: int = Field(ge=1)
+
+
+class JobsListed(_Message):
+    # False while the owner has not switched the tracker on, or its file cannot be read.
+    enabled: bool
+    # Messages that may be about an application and were not read yet.
+    waiting: int = Field(default=0, ge=0)
+    lines: tuple[JobLine, ...] = Field(default=(), max_length=MAX_LISTED)

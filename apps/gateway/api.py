@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import Runs
+from apps.worker.jobs_messages import TRACKED_SPACES, JobsListed, ListJobs
 from apps.worker.mail_digest_messages import (
     MAX_SHADOW_LINES,
     DigestRequest,
@@ -460,6 +461,22 @@ async def mail_triage(
         return await gateway.runs.list_triage(ListTriage(space=gateway.space, limit=limit))
     except Exception:
         log.exception("mail_triage_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.get("/jobs")
+async def jobs(gateway: Caller) -> JobsListed:
+    """The job applications the worker of the token's space has on record, each with
+    how it stands today, and how many messages wait to be read. `404` in a space that
+    has no job tracker."""
+    if gateway.space not in TRACKED_SPACES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this space has no job tracker")
+    try:
+        return await gateway.runs.list_jobs(ListJobs(space=gateway.space))
+    except Exception:
+        log.exception("jobs_unanswered", space=gateway.space.value)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
         ) from None

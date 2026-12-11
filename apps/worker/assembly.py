@@ -15,11 +15,13 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, load_output_models
+from apps.shared.job_tracker import load_job_tracking
 from apps.shared.mail_rules import load_mail_rules
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import (
     GoogleAccess,
@@ -271,6 +273,27 @@ def build_mail_triage(
         engine=engine,
         reach=reach,
         rules=lambda: load_mail_rules(settings.config_dir, settings.space),
+    )
+
+
+def build_job_tracker(
+    settings: WorkerSettings, engine: AsyncEngine, parts: MailParts
+) -> JobTrackerActivities:
+    """What finds this space's mail about job applications and has it read. It reads a
+    message with the same access as the sync, and changes no mailbox."""
+    reach = MailReach(
+        space=settings.space,
+        engine=engine,
+        mailboxes=parts.mailboxes,
+        access=parts.access,
+        http=parts.http,
+        imap=parts.imap,
+    )
+    return JobTrackerActivities(
+        space=settings.space,
+        engine=engine,
+        reach=reach,
+        tracking=lambda: load_job_tracking(settings.config_dir, settings.space),
     )
 
 

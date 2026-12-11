@@ -33,7 +33,12 @@ sender expects one: code addresses it and puts it among the drafts, and only the
 sends. `af digest` shows the owner a day of his mail, with what needs him first, and
 `af mail shadow` what was recorded in shadow mode and not done. How well the model sorts
 is measured on forty synthetic messages per space (`make eval-live`), and that has not
-been run with a real model yet. The two orchestrators have nobody to delegate
+been run with a real model yet.
+
+The first use of all of it is a **job applications tracker** in the personal space
+([docs/JOB_TRACKER.md](docs/JOB_TRACKER.md)): code picks out the mail that may be about an
+application, a third agent without tools reads each message, and code links the messages
+into applications and works out how each one stands. The two orchestrators have nobody to delegate
 to yet. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.

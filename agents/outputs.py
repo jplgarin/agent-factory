@@ -4,6 +4,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from core.jobs.reading import Reading
 from core.mail.drafting import DraftedReply
 from core.mail.triage import Verdict
 
@@ -30,3 +31,8 @@ class Triage(Verdict):
 class Reply(DraftedReply):
     """What the email writer answers about the one message it was given (SPEC 5.2): the
     text of a reply. Code decides who it goes to, and only the owner sends it."""
+
+
+class JobReading(Reading):
+    """What the job reader answers about the one message it was given (SPEC 5.4). Code
+    links it to an application and works out how that application stands."""

@@ -93,6 +93,12 @@ draft_from_priority: 3               # draft a reply where one is expected; null
 
 Only categories of the space can be named, and never `important`.
 
+## Job tracker
+
+The personal space can track the owner's job applications from his mail. It is off unless
+a file `job_tracker.yaml`, next to `mailboxes.yaml`, says `enabled: true`
+(docs/JOB_TRACKER.md). The job reader needs its prompt too: `prompts/job_reader.md`.
+
 ## Agent permissions
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private

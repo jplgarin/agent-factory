@@ -9,6 +9,7 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from apps.worker.jobs_messages import JOBS_LIST_WORKFLOW, JobsListed, ListJobs
 from apps.worker.mail_digest_messages import (
     DIGEST_WORKFLOW,
     SHADOW_WORKFLOW,
@@ -102,6 +103,10 @@ class Runs(Protocol):
 
     async def mail_shadow(self, request: ShadowRequest) -> ShadowRecord:
         """Ask the space's worker what it recorded in shadow mode."""
+        ...
+
+    async def list_jobs(self, request: ListJobs) -> JobsListed:
+        """Ask the space's worker for the job applications it has on record."""
         ...
 
     async def show_draft(self, request: ShowDraft) -> DraftShown:
@@ -237,6 +242,18 @@ class TemporalRuns:
             id=f"mail-shadow-{uuid4()}",
             task_queue=self._space.task_queue,
             result_type=ShadowRecord,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def list_jobs(self, request: ListJobs) -> JobsListed:
+        if request.space is not self._space:
+            raise ValueError("a space's job applications are asked about in that space")
+        return await self._client.execute_workflow(
+            JOBS_LIST_WORKFLOW,
+            request,
+            id=f"job-tracker-listed-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=JobsListed,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
 

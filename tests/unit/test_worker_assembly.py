@@ -8,6 +8,7 @@ import pytest
 import structlog
 from pydantic import SecretStr
 
+from apps.shared.job_tracker import OFF
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.settings import WorkerSettings
 from apps.worker import mail_sync
@@ -20,6 +21,7 @@ from apps.worker.assembly import (
     build_engine,
     build_google,
     build_imap,
+    build_job_tracker,
     build_keys,
     build_llm,
     build_mail_parts,
@@ -74,13 +76,17 @@ def _settings(space: Space = Space.PERSONAL, **more: object) -> WorkerSettings:
 def test_a_workers_catalog_holds_its_own_spaces_agents(space: Space) -> None:
     catalog = build_catalog(space, EXAMPLE)
     assert catalog.space is space
+    # The job reader is the personal space's alone.
+    reader = [f"job_reader.{space.value}"] if space is Space.PERSONAL else []
     assert [agent.id for agent in catalog.agents.instances()] == [
         f"email.{space.value}",
         f"email_writer.{space.value}",
+        *reader,
         f"orchestrator_{space.value}.{space.value}",
     ]
     assert catalog.tools.names() == ()
     assert sorted(catalog.outputs) == [
+        *(["agents.outputs:JobReading"] if reader else []),
         "agents.outputs:Reply",
         "agents.outputs:Report",
         "agents.outputs:Triage",
@@ -203,6 +209,17 @@ async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailbo
                 "draft_pending",
                 "draft_store",
                 "act",
+                "listed",
+            ]
+            # The job tracker reads with the same access, and is off unless the owner's
+            # configuration switches it on.
+            jobs = build_job_tracker(settings, engine, parts)
+            assert jobs._reach._access is parts.access  # pyright: ignore[reportPrivateUsage]
+            assert jobs._tracking() is OFF  # pyright: ignore[reportPrivateUsage]
+            assert [activity.__name__ for activity in jobs.all()] == [
+                "scan",
+                "pending",
+                "store",
                 "listed",
             ]
             # The rules it applies are the space's own, read from its configuration.
