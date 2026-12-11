@@ -22,7 +22,10 @@ from pathlib import Path
 import asyncpg
 import pytest
 
+from core.audit.chain import verify_chain
 from core.domain.space import Space
+from db.audit import load_chain
+from db.engine import create_engine
 from integrations.crypto.sealed_stream import MAGIC, unseal
 from tests.db import seeds
 from tests.db.conftest import ROOT, SUPERUSER, Database, Server
@@ -91,6 +94,10 @@ class Bench:
     def files(self) -> list[str]:
         """The backups in the folder, and whatever was left half written."""
         return sorted(p.name for p in self.backups.iterdir() if ".afbk" in p.name)
+
+    def anchors(self) -> list[list[str]]:
+        file = self.backups / "audit-anchors.log"
+        return [line.split() for line in file.read_text().splitlines()] if file.exists() else []
 
     def docker_calls(self) -> list[str]:
         return Path(self.env["AF_TEST_DOCKER_LOG"]).read_text().splitlines()
@@ -369,3 +376,112 @@ async def test_a_restore_puts_the_dump_back_and_only_when_told_twice(
         await seeds.audit_event(owner, Space.PERSONAL)
     finally:
         await owner.close()
+
+
+REWRITE = """
+DO $$
+DECLARE
+    entry record;
+    before bytea;
+    made bytea;
+BEGIN
+    UPDATE audit_events SET payload = '{"forged": true}'
+    WHERE space = 'personal' AND seq = 2;
+    FOR entry IN SELECT * FROM audit_events WHERE space = 'personal' AND seq >= 2 ORDER BY seq
+    LOOP
+        SELECT hash INTO before FROM audit_events
+        WHERE space = 'personal' AND seq = entry.seq - 1;
+        made := audit_event_hash(before, entry.space, entry.seq, entry.occurred_at,
+            entry.event_type, entry.actor, entry.task_id, entry.run_id, entry.payload::text);
+        UPDATE audit_events SET prev_hash = before, hash = made
+        WHERE space = 'personal' AND seq = entry.seq;
+        UPDATE audit_chain_heads SET seq = entry.seq, hash = made WHERE space = 'personal';
+    END LOOP;
+END
+$$
+"""
+
+
+async def test_an_audit_log_rewritten_from_end_to_end_is_caught_by_what_was_written_down_outside(
+    tmp_path: Path,
+    server: Server,
+    fresh_database: Callable[[], Awaitable[Database]],
+) -> None:
+    """PLAN G3. Somebody with the owner's rights over the database changes an old entry
+    and recomputes every hash after it, and the end of the log with them. The log is a
+    perfect chain again, and no check inside the database can tell. The ends that each
+    backup wrote into its folder can."""
+    database = await fresh_database()
+    made = bench(tmp_path, server, database)
+    assert "no anchor was written yet" in made.run("anchors").stderr
+    owner = await database.connect(Space.PERSONAL.db_role)
+    try:
+        for _ in range(3):
+            await seeds.audit_event(owner, Space.PERSONAL)
+        assert made.run("run").returncode == 0
+        await seeds.audit_event(owner, Space.PERSONAL)
+        assert made.run("run").returncode == 0
+    finally:
+        await owner.close()
+
+    # One line for each space at each backup, added and never changed, readable by the
+    # owner alone. A space with no entry yet is written down as that.
+    anchors = made.anchors()
+    assert [(space, seq) for _, space, seq, _ in anchors] == [
+        ("personal", "3"),
+        ("synaption", "0"),
+        ("personal", "4"),
+        ("synaption", "0"),
+    ]
+    assert all(len(hash_) == 64 for *_, hash_ in anchors)
+    assert stat.S_IMODE((made.backups / "audit-anchors.log").stat().st_mode) == 0o600
+    checked = made.run("anchors")
+    assert checked.returncode == 0, checked.stderr
+    assert "anchors: 4 written down, and the audit log still holds every one of them" in (
+        checked.stdout
+    )
+
+    forger = await asyncpg.connect(
+        f"postgresql://{SUPERUSER}:{server.passwords[SUPERUSER]}"
+        f"@{database.host}:{database.port}/{database.name}"
+    )
+    try:
+        await forger.execute("ALTER TABLE audit_events DISABLE TRIGGER USER")
+        await forger.execute(REWRITE)
+        await forger.execute("ALTER TABLE audit_events ENABLE TRIGGER USER")
+        # Inside the database everything adds up: recomputed entry by entry, the log is
+        # a chain that ends where the database says it ends.
+        engine = create_engine(database.url(Space.PERSONAL.db_role))
+        try:
+            async with engine.connect() as conn:
+                await conn.execution_options(isolation_level="REPEATABLE READ")
+                events, head = await load_chain(conn, Space.PERSONAL)
+        finally:
+            await engine.dispose()
+        assert verify_chain(Space.PERSONAL, events, head).valid is True
+        assert events[1].payload == '{"forged": true}'
+
+        caught = made.run("anchors")
+        assert caught.returncode == 1
+        assert "THE AUDIT LOG WAS CHANGED: entry 3 of personal is not what was written down" in (
+            caught.stderr
+        )
+
+        # Cutting the end off the log is caught the same way.
+        await forger.execute("ALTER TABLE audit_events DISABLE TRIGGER USER")
+        await forger.execute("DELETE FROM audit_events WHERE space = 'personal' AND seq >= 2")
+        await forger.execute(
+            "UPDATE audit_chain_heads SET seq = 1, hash = (SELECT hash FROM audit_events"
+            " WHERE space = 'personal' AND seq = 1) WHERE space = 'personal'"
+        )
+        await forger.execute("ALTER TABLE audit_events ENABLE TRIGGER USER")
+        assert "THE AUDIT LOG WAS CHANGED: entry 3 of personal" in made.run("anchors").stderr
+    finally:
+        await forger.close()
+
+    # A line that is no anchor means somebody was at the file, and it is not run as SQL.
+    file = made.backups / "audit-anchors.log"
+    file.write_text("20261211T000000Z personal 1;DROP x\n")
+    refused = made.run("anchors")
+    assert refused.returncode == 1
+    assert "the anchor file has a line that is not an anchor" in refused.stderr
