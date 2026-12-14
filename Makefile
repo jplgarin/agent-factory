@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup env lint typecheck test test-integration eval eval-live llm-smoke migrate up down logs stats
+.PHONY: help setup env lint typecheck test test-integration eval eval-live llm-smoke migrate up down logs stats collation-check collation-fix
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -44,6 +44,12 @@ backup-list: ## The backups in AF_BACKUP_DIR_HOST
 
 # Each space's gateway token, read out of .env for one command and given to nothing else.
 token = $$(grep -E '^AF_GATEWAY_TOKEN_$(1)=' .env | head -n 1 | cut -d= -f2-)
+
+collation-check: ## Say whether a database was built under a different text-sorting library
+	bash scripts/collation.sh check
+
+collation-fix: ## Rebuild the indexes after that library changed, and record the new version
+	bash scripts/collation.sh fix
 
 audit-check: ## Recompute both audit logs and compare them with what was written down outside the database
 	AF_GATEWAY_TOKEN_PERSONAL="$(call token,PERSONAL)" uv run af --space personal audit verify

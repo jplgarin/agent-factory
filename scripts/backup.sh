@@ -164,6 +164,11 @@ drill() {
   # All of it has to open before a byte of it is handed to Postgres.
   tool verify <"$file"
 
+  # A database built under a different version of the sorting library cannot be used as
+  # a template, so the scratch database cannot be made until that is put right.
+  bash "$ROOT/scripts/collation.sh" check ||
+    die "the drill needs a database that can be copied. Run: make collation-fix"
+
   drop_drill
   drilling="yes"
   in_postgres "createdb -U \"\$POSTGRES_USER\" $DRILL_DATABASE"

@@ -70,6 +70,29 @@ def vector(row: int) -> str:
     )
 
 
+# The databases whose recorded version of the sorting library is not the one it now
+# provides. The same question scripts/collation.sh asks.
+MISMATCHED = (
+    "SELECT datname FROM pg_database WHERE datcollversion IS NOT NULL"
+    " AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)"
+    " ORDER BY datname"
+)
+SCRATCH = "af_made_after_the_upgrade"
+
+
+async def rebuild(server: Server, database: Database, name: str) -> None:
+    """What `make collation-fix` does to one database."""
+    conn = await asyncpg.connect(
+        f"postgresql://{SUPERUSER}:{server.passwords[SUPERUSER]}"
+        f"@{database.host}:{database.port}/{name}"
+    )
+    try:
+        await conn.execute(f'REINDEX DATABASE "{name}"')
+        await conn.execute(f'ALTER DATABASE "{name}" REFRESH COLLATION VERSION')
+    finally:
+        await conn.close()
+
+
 async def superuser(server: Server, database: Database) -> asyncpg.Connection:
     return await asyncpg.connect(
         f"postgresql://{SUPERUSER}:{server.passwords[SUPERUSER]}"
@@ -155,6 +178,23 @@ async def test_memory_written_under_the_first_image_reads_the_same_under_this_on
                 after = await read(conn)
                 assert len(after) == ROWS + 1
                 assert same([row for row in after if row.content != "Note after"], before)
+
+                # The image may also bring another version of the library that puts text
+                # in order. Until the indexes built under the old one are rebuilt,
+                # Postgres copies no template, so no database can be made: that is what
+                # the restore drill needs (scripts/collation.sh, docs/RUNBOOK.md).
+                odd = [row["datname"] for row in await conn.fetch(MISMATCHED)]
+                if odd:
+                    with pytest.raises(asyncpg.PostgresError):
+                        await conn.execute(f"CREATE DATABASE {SCRATCH}")
+                    for name in odd:
+                        await rebuild(new, database, name)
+                    assert await conn.fetch(MISMATCHED) == []
+                    # Rebuilt, and every vector still reads as it did.
+                    kept = [row for row in await read(conn) if row.content != "Note after"]
+                    assert same(kept, before)
+                await conn.execute(f"CREATE DATABASE {SCRATCH}")
+                await conn.execute(f"DROP DATABASE {SCRATCH}")
             finally:
                 await conn.close()
             # A space's own role reads it through row-level security as before.
