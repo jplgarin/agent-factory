@@ -481,6 +481,29 @@ class MailSendRow(Base):
     provider_message_id: Mapped[str | None] = mapped_column(Text)
 
 
+class MailSendOrderRow(Base):
+    """One order of the owner's to send one draft under one seal (SPEC 5.1). Only a
+    space's gateway role writes one; a worker can mark one as used, once, and sends
+    nothing without one."""
+
+    __tablename__ = "mail_send_orders"
+    __table_args__ = (
+        CheckConstraint("draft_key ~ '^[0-9a-f]{64}$'", name="draft_key_shape"),
+        CheckConstraint("seal ~ '^[0-9a-f]{64}$'", name="seal_shape"),
+        CheckConstraint("char_length(asked_by) BETWEEN 1 AND 100", name="asked_by_length"),
+        CheckConstraint("used_at IS NULL OR used_at >= asked_at", name="used_after_asked"),
+        Index(None, "space", "draft_key", "asked_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    space: Mapped[Space] = mapped_column(SPACE)
+    draft_key: Mapped[str] = mapped_column(Text)
+    seal: Mapped[str] = mapped_column(Text)
+    asked_by: Mapped[str] = mapped_column(Text)
+    asked_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    used_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
 class MailTriageRow(Base):
     """What the email agent said about one message of the copy (SPEC 5.2). `summary` is
     the model's words about text written by other people."""

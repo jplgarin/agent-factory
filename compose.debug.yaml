@@ -1,0 +1,7 @@
+# The stack with its inner ports published on the machine itself: `make up-debug`.
+# For the integration tests and for looking at Temporal. See infra/docker-compose.debug.yml.
+include:
+  - path:
+      - infra/docker-compose.yml
+      - infra/docker-compose.debug.yml
+    project_directory: .

@@ -344,8 +344,34 @@ async def _mail_message(conn: asyncpg.Connection, space: Space) -> None:
     await mail_message(conn, space)
 
 
+async def mail_send_order(
+    conn: asyncpg.Connection,
+    space: Space,
+    draft_key: str | None = None,
+    seal: str | None = None,
+) -> uuid.UUID:
+    """The owner's order to send a draft, as the gateway writes it."""
+    order_id = uuid.uuid4()
+    await conn.execute(
+        "INSERT INTO mail_send_orders (id, space, draft_key, seal, asked_by)"
+        " VALUES ($1, $2, $3, $4, 'owner')",
+        order_id,
+        space.value,
+        draft_key or uuid.uuid4().hex + uuid.uuid4().hex,
+        seal or uuid.uuid4().hex + uuid.uuid4().hex,
+    )
+    return order_id
+
+
+async def _mail_send_order(conn: asyncpg.Connection, space: Space) -> None:
+    await mail_send_order(conn, space)
+
+
 # Tables only the gateway's role may insert into. They are seeded as that role.
-GATEWAY_SEEDS: dict[str, Seed] = {"agent_pauses": _agent_pause}
+GATEWAY_SEEDS: dict[str, Seed] = {
+    "agent_pauses": _agent_pause,
+    "mail_send_orders": _mail_send_order,
+}
 
 SEEDS: dict[str, Seed] = {
     "tasks": _task,

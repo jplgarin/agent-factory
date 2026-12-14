@@ -74,6 +74,7 @@ from db.gateway import (
     space_status,
     take_in_task,
 )
+from db.mail import order_send
 from db.pauses import ALL_AGENTS, is_paused
 from integrations.google.oauth import loopback_redirect
 
@@ -614,6 +615,11 @@ async def send_mail_draft(
     shown the draft under, and the worker sends nothing that does not have that seal.
     No agent can make this request: it needs the space's token, which no agent holds."""
     request = SendDraft(space=gateway.space, draft_id=draft_id, seal=body.seal, requested_by=OWNER)
+    # The owner's order, written with this gateway's own role before the worker is asked.
+    # It is what the worker goes by: a workflow that says "send" is believed by nobody,
+    # because anything that reaches Temporal can start one (docs/MAIL_SENDING.md).
+    async with gateway.engine.begin() as conn:
+        await order_send(conn, gateway.space, draft_id, seal=body.seal, asked_by=OWNER)
     try:
         sent = await gateway.runs.send_draft(request)
     except Exception:

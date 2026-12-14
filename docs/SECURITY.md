@@ -116,23 +116,45 @@ someone with full rights over the database ([AUDIT.md](AUDIT.md)).
 rewrite both. Keeping a copy of the backup folder elsewhere is what closes that
 ([AUDIT.md](AUDIT.md#what-this-does-not-protect-against)).
 
-### 6. Someone calls the gateway
+### 6. Someone reaches the stack from the same machine
 
-Whoever can call the gateway with a space's token can submit tasks, decide approvals and
-send an approved draft of that space.
+Two things on the machine take orders: the gateway, and Temporal.
 
-The gateway, the database, Redis, Temporal and its web page are published on `127.0.0.1`
-only: they answer programs on the same machine and nobody else. There is no public
-address, no webhook and no page for Google to call back: the Google authorisation uses a
-loopback address on the owner's machine ([ADR 0007](adr/0007-private-network-and-oauth.md)).
+**The gateway** asks every caller for the token of a space. Whoever has it can submit
+tasks, decide approvals and order the send of a draft of that space.
 
-**What is left.** Any program running as the owner on that machine can reach those
-ports. The gateway asks for a token; **Temporal and its web page ask for nothing**, and
-Temporal's history holds the brief of each run, which for a mail run includes the
-message, for 7 days. This is acceptable on a single-user machine and must be changed
-before anything runs on a shared or remote one. The gateway also reads a request's body
-before it knows who is calling ([GATEWAY.md](GATEWAY.md#limits)); a limit in front of it
-belongs to the first deployment.
+**Temporal asks nobody who they are.** Whoever reaches it can read the history of every
+workflow, which holds the brief of each run and so the message it read, for 7 days. And
+it can start any workflow of either space: a run of an agent, a reading of a mailbox,
+the showing of a draft with its seal, the send of a draft.
+
+A red team of this code on 2026-12-14 found that the second was open. Temporal and its
+web page were published on `127.0.0.1`, so any program on the machine could reach them,
+and so could a web page in the owner's browser that got it to call `127.0.0.1`. And a
+worker sent a draft for whoever started the workflow and named the draft's seal, which
+the worker itself hands to anyone who asks to be shown the draft. With sending switched
+on, that was a send the owner never ordered. What stands in the way now:
+
+| What | Where |
+|---|---|
+| `make up` publishes the gateway and nothing else. The database, Redis and Temporal answer the containers of the stack only, and Temporal's web page is not part of it | `infra/docker-compose.yml`, `tests/unit/test_compose_ports.py` |
+| A worker sends nothing without the owner's order, and the order is a row only the space's gateway role can write. It is for one draft under one seal, stands for five minutes and is used once. A workflow that says "send" is believed by nobody | [MAIL_SENDING.md](MAIL_SENDING.md#who-sends), migration `0018` |
+| An approval was already safe in this way: the tool activity reads the decision the gateway's role recorded, and not the signal | [ORCHESTRATION.md](ORCHESTRATION.md#approvals) |
+| A run started from outside the gateway gets no more than the agent's own budget, and no agent has a tool | [RUNTIME.md](RUNTIME.md#budgets) |
+
+There is no public address, no webhook and no page for Google to call back: the Google
+authorisation uses a loopback address on the owner's machine
+([ADR 0007](adr/0007-private-network-and-oauth.md)).
+
+**What is left.** `make up-debug` publishes Temporal again, for developing and for the
+tests against the built stack: while it is up, what is written above about reading
+histories and starting workflows holds, except for the send. Inside the stack, every
+container can reach Temporal, so a worker of one space could start a workflow of the
+other or read its histories: the two namespaces are no wall against code that runs in a
+worker, only against a mistake. Whoever can run `docker` on the machine has everything.
+The gateway reads a request's body before it knows who is calling
+([GATEWAY.md](GATEWAY.md#limits)); a limit in front of it belongs to the first
+deployment.
 
 ### 7. Data kept longer than needed
 
@@ -167,8 +189,8 @@ here scans images or dependencies for known vulnerabilities.
 ## Before this runs anywhere but the owner's machine
 
 In order: a private network and TLS in front of the gateway (ADR 0007); a limit on the
-size of a request; authentication for Temporal and its web page, or no published port
-for them; secrets from a secret manager instead of a file; backups copied off the
+size of a request; authentication for Temporal, so that the containers of one space
+cannot reach the other's workflows; secrets from a secret manager instead of a file; backups copied off the
 machine automatically; and a spending limit at the model provider.
 
 ## Reporting a problem

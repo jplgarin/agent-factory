@@ -41,6 +41,10 @@ jobs:
   stack:
     name: Docker build and stack health
     runs-on: ubuntu-latest
+    env:
+      # The tests against the built stack talk to Temporal from outside it, so this job
+      # runs the stack that publishes its inner ports. `make up` publishes the gateway only.
+      COMPOSE_FILE: compose.debug.yaml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

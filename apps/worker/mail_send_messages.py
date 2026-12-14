@@ -66,6 +66,10 @@ class SendOutcome(StrEnum):
     NO_ACCESS = "no_access"
     # The provider did not answer. Nothing had been asked of it that sends.
     NO_ANSWER = "no_answer"
+    # No order of the owner's to send this draft under this seal is on record, or the
+    # one there was is used or too old. The gateway writes an order when the owner asks;
+    # a request that did not come through the gateway has none.
+    NOT_ORDERED = "not_ordered"
 
 
 class _Message(BaseModel):

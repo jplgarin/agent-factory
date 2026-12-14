@@ -72,9 +72,7 @@ content). The schedule is called `lost-runs` and is set up by the worker when it
 It does not find a workflow that is stuck but that Temporal still counts as running.
 Nothing in this project should produce one (every activity has a time limit and every
 run a budget), but if one appears, terminate it by hand and the next pass closes its
-run. The Temporal UI does it (http://localhost:8080, the space's namespace, the
-workflow whose ID is the task's ID, Terminate). So does the command line, with the
-task's ID in place of `TASK_ID`:
+run, from the command line, with the task's ID in place of `TASK_ID`:
 
 ```
 docker compose run --rm --entrypoint temporal temporal-namespaces workflow terminate --address temporal:7233 --namespace af-personal --workflow-id TASK_ID

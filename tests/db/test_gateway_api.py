@@ -1650,3 +1650,63 @@ async def test_the_status_of_a_space_is_numbers_and_the_codes_own_words(
 async def test_the_status_looks_back_a_month_at_most(api: Api, hours: str) -> None:
     assert (await api.get(f"/status?hours={hours}")).status_code == 422
     assert (await api.get("/status?hours=720")).status_code == 200
+
+
+ORDERS = (
+    "SELECT space::text, asked_by, used_at FROM mail_send_orders"
+    " WHERE draft_key = $1 AND seal = $2 ORDER BY asked_at"
+)
+
+
+async def test_the_owners_order_to_send_is_written_down_before_the_worker_is_asked(
+    api: Api, superuser: asyncpg.Connection
+) -> None:
+    """A worker sends on what the gateway's role wrote in the database, and on nothing a
+    workflow says (docs/MAIL_SENDING.md). So a request with the space's token leaves one
+    order, in that space, and the worker is asked only after it is there."""
+    draft, seal = uuid.uuid4().hex + uuid.uuid4().hex, uuid.uuid4().hex + uuid.uuid4().hex
+    seen: list[int] = []
+    asked = api.runs[OWN].send_draft
+
+    async def looks_first(request: SendDraft) -> DraftSent:
+        seen.append(len(await superuser.fetch(ORDERS, draft, seal)))
+        return await asked(request)
+
+    api.runs[OWN].send_draft = looks_first  # type: ignore[method-assign]
+    response = await api.post(f"/mail/drafts/{draft}/send", {"seal": seal})
+    assert response.status_code == 200
+    assert seen == [1]
+    orders = [tuple(row.values()) for row in await superuser.fetch(ORDERS, draft, seal)]
+    assert orders == [(OWN.value, "owner", None)]
+
+
+@pytest.mark.parametrize(
+    ("headers", "body", "status"),
+    [
+        ({}, {"seal": "5e" * 32}, 401),
+        ({"Authorization": "Bearer " + "x" * 48}, {"seal": "5e" * 32}, 401),
+        (None, {"seal": "not a seal"}, 422),
+        (None, {}, 422),
+    ],
+)
+async def test_a_request_the_gateway_refuses_leaves_no_order(
+    api: Api,
+    superuser: asyncpg.Connection,
+    headers: dict[str, str] | None,
+    body: dict[str, str],
+    status: int,
+) -> None:
+    draft = uuid.uuid4().hex + uuid.uuid4().hex
+    response = await api.http.post(
+        f"/mail/drafts/{draft}/send",
+        json=body,
+        headers=api.headers() if headers is None else headers,
+    )
+    assert response.status_code == status
+    assert (
+        await superuser.fetchval(
+            "SELECT count(*) FROM mail_send_orders WHERE draft_key = $1", draft
+        )
+        == 0
+    )
+    assert api.runs[OWN].send_asked == []

@@ -23,6 +23,13 @@ export AF_GATEWAY_TOKEN_SYNAPTION=$(grep '^AF_GATEWAY_TOKEN_SYNAPTION=' .env | c
 | See one service's log | `docker compose logs worker-personal` |
 | Memory and CPU of each container | `make stats` |
 
+`make up` publishes one port on the machine: the gateway's, which asks for a token. The
+database, Redis and Temporal answer the stack's own containers only. `make up-debug`
+publishes them too, with Temporal's web page at http://127.0.0.1:8080. That is for
+developing. Temporal asks nobody who they are, so while it is published anything on the
+machine can read the messages of the last days out of it; go back with `make up`
+([SECURITY.md](SECURITY.md#6-someone-reaches-the-stack-from-the-same-machine)).
+
 `make up` is safe to run at any time: it builds, creates or updates the database roles,
 applies migrations and starts what is not running. Docker has to be running first.
 
