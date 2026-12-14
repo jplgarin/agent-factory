@@ -31,8 +31,9 @@ from apps.worker.assembly import (
     open_tools,
 )
 from apps.worker.health_server import HealthServer
+from apps.worker.lost_runs import LostRunActivities
 from apps.worker.mail_digest import MailDigestActivities
-from apps.worker.schedules import set_up_sync_schedules
+from apps.worker.schedules import set_up_lost_runs_schedule, set_up_sync_schedules
 from apps.worker.worker import DATA_CONVERTER, build_worker
 
 log = structlog.get_logger(__name__)
@@ -77,7 +78,9 @@ async def run(settings: WorkerSettings) -> None:
         build_mail_triage(settings, engine, mail),
         MailDigestActivities(space=space, engine=engine, sync=mail_sync),
         build_job_tracker(settings, engine, mail),
+        LostRunActivities(space=space, engine=engine, client=client),
     )
+    await set_up_lost_runs_schedule(client, space)
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))
 
     async def worker_running() -> None:

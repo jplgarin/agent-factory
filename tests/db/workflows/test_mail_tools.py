@@ -29,6 +29,7 @@ from apps.worker import catalog as worker_catalog
 from apps.worker import mail_tools
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.lost_runs import LostRunActivities
 from apps.worker.mail_messages import MailboxStatusRequest, SyncMailbox, SyncOutcome
 from apps.worker.mail_sync import ImapAccess
 from apps.worker.mail_tools import MailTools
@@ -1917,6 +1918,7 @@ async def reading(
                 mail_auth.triage,
                 mail_auth.digest,
                 mail_auth.jobs,
+                LostRunActivities(space=space, engine=bench.engine, client=env.client),
             ):
                 changed = vars(bench) | {"catalog": catalog, "activities": activities}
                 yield Harness(**changed, env=env, client=env.client)

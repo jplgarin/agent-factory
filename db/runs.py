@@ -6,19 +6,22 @@ the explicit `space` predicates are a second check.
 """
 
 import json
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 from pydantic import JsonValue
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from core.domain.approval import ApprovalStatus
 from core.domain.space import Space
-from core.domain.step import Step
+from core.domain.step import Step, StepKind
 from core.domain.task import Run, RunStatus, Task, TaskStatus
-from db.models import RunRow, StepRow, TaskRow
+from db.models import ApprovalRow, RunRow, StepRow, TaskRow
 
 TASK_STATUS_OF = {
     RunStatus.DONE: TaskStatus.SUCCEEDED,
@@ -167,3 +170,82 @@ async def record_step(conn: AsyncConnection, step: Step) -> None:
         )
         .on_conflict_do_nothing()
     )
+
+
+@dataclass(frozen=True)
+class UnderWay:
+    """A run the database still shows as running."""
+
+    run_id: UUID
+    task_id: UUID
+    transition_seq: int
+    tainted: bool
+
+
+@dataclass(frozen=True)
+class Spent:
+    """What the recorded steps of a run add up to."""
+
+    llm_calls: int
+    tool_calls: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
+
+
+async def runs_under_way(
+    conn: AsyncConnection, space: Space, *, started_before: datetime, limit: int
+) -> list[UnderWay]:
+    """The runs of the space that began before `started_before` and have not ended, the
+    oldest first."""
+    rows = await conn.execute(
+        select(RunRow.id, RunRow.task_id, RunRow.transition_seq, RunRow.tainted)
+        .where(
+            RunRow.space == space,
+            RunRow.status == RunStatus.RUNNING,
+            RunRow.started_at < started_before,
+        )
+        .order_by(RunRow.started_at, RunRow.id)
+        .limit(limit)
+    )
+    return [UnderWay(*row) for row in rows]
+
+
+async def spent_by(conn: AsyncConnection, space: Space, run_id: UUID) -> Spent:
+    """What a run spent, from its recorded steps. For a run that ended without saying."""
+
+    def count(kind: StepKind) -> Any:
+        return func.coalesce(func.sum(case((StepRow.kind == kind, 1), else_=0)), 0)
+
+    row = (
+        await conn.execute(
+            select(
+                count(StepKind.LLM),
+                count(StepKind.TOOL),
+                func.coalesce(func.sum(StepRow.input_tokens), 0),
+                func.coalesce(func.sum(StepRow.output_tokens), 0),
+                func.coalesce(func.sum(StepRow.cost_usd), 0),
+            ).where(StepRow.space == space, StepRow.run_id == run_id)
+        )
+    ).one()
+    return Spent(int(row[0]), int(row[1]), int(row[2]), int(row[3]), Decimal(row[4]))
+
+
+async def expire_approvals_of(conn: AsyncConnection, space: Space, run_id: UUID) -> int:
+    """Let every approval a run still waits for expire: nobody is left to act on the
+    owner's answer. The database's own function does it, and it can only turn pending
+    into expired."""
+    pending = (
+        await conn.execute(
+            select(ApprovalRow.id).where(
+                ApprovalRow.space == space,
+                ApprovalRow.run_id == run_id,
+                ApprovalRow.status == ApprovalStatus.PENDING,
+            )
+        )
+    ).scalars()
+    expired = 0
+    for approval_id in pending.all():
+        await conn.execute(text("SELECT approval_expire(:id)"), {"id": approval_id})
+        expired += 1
+    return expired

@@ -35,6 +35,7 @@ from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
 from apps.worker.jobs import JobTrackerActivities
+from apps.worker.lost_runs import LostRunActivities
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailReach, MailSyncActivities
@@ -612,6 +613,7 @@ async def harness(
             mail_auth.triage,
             mail_auth.digest,
             mail_auth.jobs,
+            LostRunActivities(space=bench.space, engine=bench.engine, client=env.client),
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:
