@@ -129,6 +129,14 @@ After a restore, runs that were under way when the backup was made are shown as 
 The worker closes them as `workflow_lost` within about ten minutes of starting
 ([DURABILITY.md](DURABILITY.md#runs-whose-workflow-is-gone)).
 
+## What the drill refuses
+
+- A dump whose migration is not the one the database is running. A backup made before an
+  update has the schema of before it. Make a fresh one after the update and drill that;
+  the older file still restores, with the migrations applied after it.
+- A database that cannot be copied because the Postgres image changed the library that
+  sorts text ([RUNBOOK.md](RUNBOOK.md#after-the-database-image-changes)).
+
 ## Not verified
 
 - **A restore on a new machine**, from nothing. The steps above were not walked through.

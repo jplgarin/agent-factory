@@ -35,7 +35,11 @@ created with until it is told to follow. `tests/db/test_pgvector_upgrade.py` mak
 under the image this project began with (0.8.7), opens the same data directory under the
 image of `infra/docker-compose.yml`, sets it up the way a start of the stack does, and checks
 that every stored vector and its distances are what they were. It was added for the move to
-pgvector 1.0.0 and runs on every change, so the next move is tested the same way.
+pgvector 1.0.0 and runs on every change, so the next move is tested the same way. It also
+covers what that move showed on the owner's machine: a new image can bring a new version
+of the library that sorts text, and until the indexes built under the old one are rebuilt
+Postgres copies no template, so no database can be made. `make collation-check` and
+`make collation-fix` are the remedy ([RUNBOOK.md](RUNBOOK.md#after-the-database-image-changes)).
 
 The space roles and the gateway roles get session defaults, so a stuck session cannot hold or
 wait on locks indefinitely:

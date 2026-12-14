@@ -233,7 +233,13 @@ closing runs whose workflow was ended from outside ([DURABILITY.md](DURABILITY.m
 (done) is what was left of hardening: the sweep deletes expired rows, the database image
 moves to pgvector 1.0.0 with a test of the move on an existing database
 ([DATABASE.md](DATABASE.md)), and the two documents SPEC 7 asks for,
-[RUNBOOK.md](RUNBOOK.md) and [SECURITY.md](SECURITY.md). **M7-6** (done, and less
+[RUNBOOK.md](RUNBOOK.md) and [SECURITY.md](SECURITY.md). **M7-5a** (done 2026-12-14) is what the owner's
+first run of M7-5 found: moving to pgvector 1.0.0 moved the base image to a newer Debian,
+and a database built under the older one cannot be copied until its indexes are rebuilt,
+which stopped `make backup-drill`. `scripts/collation.sh` names such databases and
+rebuilds them, the drill refuses to start while one is in that state and says what to
+run, and the upgrade test now does what the drill does, so CI meets it first next time.
+**M7-6** (done, and less
 than the plan named) is observability. What is built is `af status`: the runs of a space
 by how they ended and why, what is under way, what waits for the owner and what was
 spent, from the database and in numbers only ([RUNBOOK.md](RUNBOOK.md#how-is-it-doing)).

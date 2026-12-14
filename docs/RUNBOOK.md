@@ -232,6 +232,33 @@ Updates of the database image are tested against a database made under the first
 (`tests/db/test_pgvector_upgrade.py`). Make a backup before one all the same:
 `make backup`, then `make up`.
 
+### After the database image changes
+
+Postgres records which version of the C library's sorting rules each database was built
+with. A new image can bring a new one, and then an index built under the old rules may
+be in an order the new rules do not agree with. Until the indexes are rebuilt, Postgres
+copies no template, so no new database can be made and `make backup-drill` cannot run.
+
+```
+make collation-check
+```
+
+If it names any database, rebuild them. It stops the app, rebuilds, starts it again, and
+records the new version only for what it has just rebuilt:
+
+```
+make collation-fix
+```
+
+```
+make backup-drill
+```
+
+A backup made before the update carries the schema of before it, and the drill refuses a
+dump whose migration is not the one running. That is the drill doing its job: make a
+fresh backup after the update and drill that one. The older file still restores; the
+migrations are applied after it.
+
 ## The machine is replaced or lost
 
 1. On the new machine: Docker, the repository (`git clone`), the backup files.
