@@ -46,6 +46,7 @@ from core.mail.provider import (
     PageExpiredError,
 )
 from core.mail.reply import GONE, UNREADABLE, ReplyDraft, as_message, difference
+from core.mail.sender_check import sender_check
 from integrations.mail.content import MAX_DEPTH, MAX_PARTS, Leaf, compose, is_attached
 from integrations.mail.text import cut, cut_sender, split_addresses
 
@@ -60,7 +61,12 @@ HISTORY_PAGE_SIZE = 25
 DRAFT_PAGE_SIZE = 500
 MAX_DRAFT_PAGES = 10
 MAX_THREAD_DRAFTS = 20
-METADATA_HEADERS = ("From", "To", "Cc", "Subject", "Message-ID")
+RESULTS_HEADER = "Authentication-Results"
+METADATA_HEADERS = ("From", "To", "Cc", "Subject", "Message-ID", RESULTS_HEADER)
+# The name Gmail's receiving servers sign what they found out about a sender with. Read
+# off the header of delivered mail; Google's help page "Check if your Gmail message is
+# authenticated" shows the same one.
+RESULTS_WRITTEN_BY = ("mx.google.com",)
 # Gmail's own labels for where a message is and whether it was read.
 INBOX, SENT, UNREAD = "INBOX", "SENT", "UNREAD"
 HISTORY_TYPES = ("messageAdded", "messageDeleted", "labelAdded", "labelRemoved")
@@ -89,11 +95,16 @@ def parse_message(resource: Mapping[str, Any]) -> MessageMeta:
     """A `users.messages` resource in `metadata` format as a `MessageMeta`. Everything is
     cut to the lengths the model allows: a header is as long as its sender made it."""
     headers: dict[str, str] = {}
+    # Every server on the way may have written one of these. Gmail gives them in the
+    # order they stand in the message, its own on top.
+    results: list[str] = []
     for header in (resource.get("payload") or {}).get("headers") or []:
         name, value = header.get("name"), header.get("value")
         if isinstance(name, str) and isinstance(value, str):
             # The first of a repeated header counts, as it does for a mail client.
             headers.setdefault(name.lower(), value)
+            if name.lower() == RESULTS_HEADER.lower():
+                results.append(value)
     # Label and thread IDs are Gmail's own. Anything else in their place is left out.
     labels = [
         label
@@ -106,13 +117,14 @@ def parse_message(resource: Mapping[str, Any]) -> MessageMeta:
     if not (isinstance(thread_id, str) and _ID.fullmatch(thread_id)):
         thread_id = None
     recipients = split_addresses(headers.get("to", "")) + split_addresses(headers.get("cc", ""))
+    sender = cut_sender(headers.get("from", ""), MAX_HEADER_CHARS)
     return MessageMeta(
         provider_id=provider_id,
         thread_id=thread_id,
         message_id=cut(headers["message-id"], MAX_HEADER_CHARS)
         if "message-id" in headers
         else None,
-        sender=cut_sender(headers.get("from", ""), MAX_HEADER_CHARS),
+        sender=sender,
         recipients=tuple(cut(r, MAX_HEADER_CHARS) for r in recipients[:MAX_RECIPIENTS]),
         subject=cut(headers.get("subject", ""), MAX_SUBJECT_CHARS),
         # Gmail escapes the snippet for HTML.
@@ -123,6 +135,7 @@ def parse_message(resource: Mapping[str, Any]) -> MessageMeta:
         in_sent="SENT" in labels,
         unread="UNREAD" in labels,
         size_bytes=int(resource.get("sizeEstimate") or 0),
+        sender_check=sender_check(results, sender, written_by=RESULTS_WRITTEN_BY),
     )
 
 

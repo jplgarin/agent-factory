@@ -362,6 +362,9 @@ class MailMessageRow(Base):
         ),
         CheckConstraint("size_bytes >= 0", name="size_not_negative"),
         CheckConstraint("char_length(stamp) <= 64", name="stamp_length"),
+        CheckConstraint(
+            "sender_check IN ('passed', 'failed', 'silent')", name="sender_check_known"
+        ),
         Index(None, "space", "mailbox_id", "received_at"),
     )
 
@@ -382,6 +385,9 @@ class MailMessageRow(Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     # What the provider's listing says about the state of the message, where it does.
     stamp: Mapped[str | None] = mapped_column(Text)
+    # What the provider's own check says about the address in `sender`
+    # (core.mail.models.SenderCheck). NULL where it was not read.
+    sender_check: Mapped[str | None] = mapped_column(Text)
     first_seen_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     # When a sync last stored or refreshed the row.
     seen_at: Mapped[datetime] = mapped_column(TIMESTAMP)

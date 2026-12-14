@@ -38,6 +38,40 @@ tools.
 - **An iCloud mailbox is kept a little differently**, because IMAP offers less: a message
   has no thread and no snippet, and its labels are its IMAP flags. See
   [iCloud Mail](#icloud-mail-imap).
+- **What the provider found out about the sender**, as one word (`sender_check`). See
+  [Who really sent it](#who-really-sent-it).
+
+## Who really sent it
+
+A sender line is what the sender wrote, and anyone can write any address into it. The
+server that takes a message in checks it against what the domain of that address
+publishes (SPF, DKIM, DMARC) and writes what it found into an `Authentication-Results`
+header of its own (RFC 8601). That header is the one thing about a message its sender
+does not write. The sync reads it with the other headers and keeps one word:
+
+| `sender_check` | Meaning |
+| --- | --- |
+| `passed` | The domain of the address vouches for the message (DMARC pass, for the address that is shown). The address was not borrowed. It says nothing about whose address it is: a crook's own domain passes too |
+| `failed` | The domain publishes how its mail is recognised, and this message is not recognised (DMARC fail) |
+| `silent` | The provider wrote down its checks and none is a verdict on the address: the domain publishes nothing, or the check could not be made |
+| empty | Not read: a copy from before this, a message of sent mail, or one the provider wrote no result into |
+
+A sender can put such a header into his own message. Two rules keep his from counting
+(`core/mail/sender_check.py`):
+
+- Each header names the server that wrote it. Only the provider's own names count
+  (`mx.google.com` for Gmail, names under `icloud.com` for iCloud), and only the headers
+  at the very top: the provider's are put above what the message brought, so the first
+  header by anyone else ends the reading. A comment or a quoted value inside the
+  provider's own header, where it repeats parts of the message, reads as nothing.
+- **A pass opens nothing.** If the provider wrote no header at all, a forged one would
+  be the topmost. So nothing here treats a message better because its check passed, and
+  no agent is told of a pass. A failure is the only word that changes anything
+  ([MAIL_TRIAGE.md](MAIL_TRIAGE.md#how-one-message-is-sorted)), and a sender gains nothing
+  by forging one.
+
+Nothing of the header is kept but the word. `af mailboxes` says for how many messages
+of a mailbox the word was read, and how many of those failed.
 
 ## How a sync works
 
@@ -124,7 +158,7 @@ Checked against Google's Gmail API reference and guides on 2026-12-07.
 | --- | --- | --- |
 | The cursor for "now" | `users.getProfile`, field `historyId` | 1 |
 | List the window | `users.messages.list` with `q=(in:inbox OR in:sent) after:<seconds>`, 50 per page | 5 |
-| Fetch a message | `users.messages.get` with `format=metadata` and five headers | 20 |
+| Fetch a message | `users.messages.get` with `format=metadata` and six headers | 20 |
 | What changed | `users.history.list` from the stored `historyId`, 25 records per page | 2 |
 
 - Only `GET` requests. Nothing in this part changes a mailbox.
@@ -172,7 +206,7 @@ is `imapclient` (ADR 0006). A real iCloud mailbox was first connected on 2026-12
 | Where a folder stands in the record of changes | `STATUS <folder> (UIDVALIDITY UIDNEXT MESSAGES HIGHESTMODSEQ)` |
 | List the window of a folder | `UID SEARCH SINCE <day>`, once per connection |
 | The flags of a page of messages, 100 per page | `UID FETCH <uids> (FLAGS)` |
-| Fetch a message | `UID FETCH <uid> (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID)])` |
+| Fetch a message | `UID FETCH <uid> (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID AUTHENTICATION-RESULTS)])` |
 | What arrived since a UID | `UID SEARCH UID <uid>:*` |
 | Whose flags changed since a number of change | `UID SEARCH MODSEQ <number>` |
 | Which of the kept messages are still there | `UID SEARCH UID <uids>` |
@@ -631,6 +665,18 @@ the worker's lines `mailbox_synced`.
 - **Whether a page token can stop working.** Google does not say. One survived a suspension
   of almost two hours. The rule for a refused one has only been tried against the fake.
 
+- **How the providers write their results.** Gmail's name, `mx.google.com`, and the
+  shape of its header are as its delivered mail shows them and as Google's help page on
+  checking a message's authentication shows them. **For iCloud nothing of Apple's says
+  it**: its postmaster page says that it checks SPF, DKIM and DMARC, not how it reports
+  them. The names under `icloud.com` (`dmarc.icloud.com` and others, one header for each
+  check) are how its delivered mail has been seen to carry them, and have not been read
+  off the owner's mailbox by this code. If they are other names, an iCloud message gets
+  no word, which changes nothing about how it is handled, and `af mailboxes` shows a
+  count of 0 for that mailbox while new mail comes in. Whether either provider removes a
+  forged header in its own name from an incoming message, as RFC 8601 asks, is not
+  known, and nothing here depends on it.
+
 For iCloud, the first login, the first copy, the first passes and the first evening of
 following changes have been seen, as said above: new mail arrives, and a deleted message
 is marked as gone. Still open:
@@ -656,6 +702,9 @@ is marked as gone. Still open:
 
 | What | Where |
 | --- | --- |
+| What the provider found out about a sender: whose header counts, what a sender can get into it, a pass for another domain, limits | `tests/unit/test_sender_check.py` |
+| The word as Gmail and iCloud give it, through a sync, into the copy and the mailbox listing | `tests/unit/test_gmail_provider.py`, `tests/unit/test_imap_provider.py`, `tests/db/workflows/test_icloud_sync.py`, `tests/db/test_mail_store.py` |
+| A message that fails the check through sorting: told to the agent, left for the owner, no rule and no reply | `tests/db/workflows/test_mail_triage.py` |
 | The sync in memory: first sync, bounded runs, resuming, idempotence, following changes, the safe resync, a clock set back | `tests/unit/test_mail_sync.py` |
 | Passes: nothing fetched when nothing changed, flags, deletions, leaving the window, a new numbering | `tests/unit/test_mail_sync.py` |
 | Gmail: reading a message, the listing, the history, every refusal, the sync through the adapter, the quota | `tests/unit/test_gmail_provider.py` |

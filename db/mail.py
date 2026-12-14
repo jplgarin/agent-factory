@@ -199,6 +199,24 @@ async def message_counts(conn: AsyncConnection, space: Space) -> dict[str, int]:
     return {mailbox_id: count for mailbox_id, count in rows}
 
 
+async def sender_check_counts(conn: AsyncConnection, space: Space) -> dict[str, dict[str, int]]:
+    """For each mailbox, how many of its messages that are kept and not gone carry each
+    verdict of the provider on their sender. Messages without one are not counted."""
+    rows = await conn.execute(
+        select(MailMessageRow.mailbox_id, MailMessageRow.sender_check, func.count())
+        .where(
+            MailMessageRow.space == space,
+            MailMessageRow.gone_at.is_(None),
+            MailMessageRow.sender_check.is_not(None),
+        )
+        .group_by(MailMessageRow.mailbox_id, MailMessageRow.sender_check)
+    )
+    counts: dict[str, dict[str, int]] = {}
+    for mailbox_id, verdict, count in rows:
+        counts.setdefault(mailbox_id, {})[str(verdict)] = count
+    return counts
+
+
 async def present_ids(conn: AsyncConnection, space: Space, mailbox_id: str) -> list[str]:
     """The provider's IDs of the mailbox's messages that are kept and not gone."""
     rows = await conn.execute(
@@ -241,6 +259,7 @@ _COLUMNS = (
     MailMessageRow.in_sent,
     MailMessageRow.unread,
     MailMessageRow.size_bytes,
+    MailMessageRow.sender_check,
 )
 
 
@@ -259,6 +278,7 @@ def _meta(row: Any) -> MessageMeta:
         in_sent=row.in_sent,
         unread=row.unread,
         size_bytes=row.size_bytes,
+        sender_check=row.sender_check,
     )
 
 
@@ -754,6 +774,7 @@ async def put_message(
         "unread": message.unread,
         "size_bytes": message.size_bytes,
         "stamp": message.stamp,
+        "sender_check": None if message.sender_check is None else message.sender_check.value,
         "seen_at": now,
     }
     await conn.execute(

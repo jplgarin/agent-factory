@@ -20,7 +20,7 @@ from agents.outputs import Triage
 from apps.gateway.runs import TemporalRuns
 from apps.shared.agent_specs import load_agent_specs
 from apps.shared.space_config import ConfigFileError
-from apps.worker.mail_messages import SyncMailbox, SyncOutcome
+from apps.worker.mail_messages import MailboxStatusRequest, SyncMailbox, SyncOutcome
 from apps.worker.mail_triage import (
     MAX_ACT_TRIES,
     MAX_ATTEMPTS,
@@ -54,6 +54,7 @@ from core.domain.task import RunStatus
 from core.llm.models import LLMRequest, LLMResponse, TextPart
 from core.llm.provider import LLMError
 from core.mail.rules import MailRules
+from core.mail.sender_check import FAILED_NOTICE
 from core.mail.triage import CATEGORIES, Category, TriageState
 from core.runtime.budget import RunUsage
 from core.runtime.state import RunResult
@@ -797,6 +798,78 @@ async def test_a_verdict_left_for_the_owner_changes_nothing(
     assert (row["state"], row["acted_at"], row["actions"]) == ("review", None, [])
     assert mail_auth.gmail.count("messages.modify") == 0
     assert await actions(harness, live) == []
+
+
+def results(dmarc: str, domain: str = "example.com") -> tuple[str, str]:
+    """What Gmail writes into a message about its sender."""
+    return (
+        "Authentication-Results",
+        f"mx.google.com; spf=pass smtp.mailfrom=x@{domain}; dmarc={dmarc} header.from={domain}",
+    )
+
+
+async def test_a_message_whose_sender_the_provider_could_not_confirm_is_the_owners_to_look_at(
+    harness: Harness, mail_auth: MailAuth, live: str
+) -> None:
+    """A sender line is what the sender wrote. Where the provider says the address is not
+    the domain's own, the agent is told so, and whatever it answers, code applies no rule
+    and drafts no reply: outside shadow mode too, and however sure the agent is."""
+    mail_auth.rules[0] = mail_auth.rules[0].model_copy(update={"draft_from_priority": 1})
+    forged_pass = results("pass")
+    mail_auth.gmail.deliver(
+        "m1",
+        days_old=1.5,
+        sender="Example Bank <security@example.com>",
+        subject="Your account",
+        body="We closed your account. Reply to this message to open it again.",
+        # Gmail's own word is the topmost. The one below came with the message.
+        extra_headers=(results("fail"), forged_pass),
+    )
+    mail_auth.gmail.deliver(
+        "m2", days_old=1, body="This week's offers.", extra_headers=(forged_pass,)
+    )
+    await sync(mail_auth, live)
+    kept = await harness.conn.fetch(
+        "SELECT provider_id, sender_check FROM mail_messages WHERE mailbox_id = $1"
+        " ORDER BY provider_id",
+        live,
+    )
+    assert [tuple(row) for row in kept] == [("m1", "failed"), ("m2", "passed")]
+
+    harness.llm.script(
+        SORTER, said(**(NEWSLETTER | {"needs_reply": True}), confidence=1.0), said(**NEWSLETTER)
+    )
+    assert await triage(harness, live) == MailboxTriaged(
+        outcome=TriageOutcome.OK, sorted=1, review=1, acted=1
+    )
+    found = await rows(harness, live)
+    forged, genuine = found["m1"], found["m2"]
+    assert (forged["state"], forged["reason"]) == ("review", "sender_not_confirmed")
+    # What the model said is kept for the owner to see, and nothing follows from it.
+    assert (forged["category"], forged["needs_reply"]) == ("newsletters", True)
+    assert (forged["acted_at"], forged["actions"], forged["draft_state"]) == (None, [], None)
+    assert {action[0] for action in await actions(harness, live)} == {"m2"}
+    # The message whose check passed is sorted as any other: a pass opens nothing more.
+    assert (genuine["state"], genuine["reason"]) == ("sorted", None)
+
+    about_forged, about_genuine = requests(harness)
+    assert FAILED_NOTICE in about_forged
+    assert FAILED_NOTICE not in about_genuine
+    # Outside the fence, where the message cannot have written it.
+    # The fence of the brief: the text is JSON there, so its quotes carry a backslash.
+    opened = about_forged.index('<untrusted_data source=\\"mail:')
+    closed = about_forged.index("</untrusted_data id=", opened)
+    fence = about_forged[opened:closed]
+    assert "We closed your account" in fence
+    assert FAILED_NOTICE not in fence
+
+    # The owner is told why it is his to look at, and how many checks were read.
+    listed = await mail_auth.triage.listed(ListTriage(space=harness.space, limit=100))
+    reasons = {line.subject: line.reason for line in listed.lines if line.mailbox_id == live}
+    assert reasons == {"Your account": "sender_not_confirmed", "Lunch on Friday?": None}
+    states = await mail_auth.sync.status(MailboxStatusRequest(space=harness.space))
+    (state,) = [state for state in states.mailboxes if state.mailbox_id == live]
+    assert state.sender_checks == {"failed": 1, "passed": 1}
 
 
 async def test_the_space_can_have_rules_of_its_own(

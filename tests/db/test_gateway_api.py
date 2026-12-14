@@ -1037,6 +1037,7 @@ async def test_the_mailboxes_of_the_tokens_space_are_reported_by_its_worker(api:
         "last_outcome": "ok",
         "last_detail": None,
         "messages": 412,
+        "sender_checks": {},
         "shadow": False,
         "sending": True,
         "triage": False,

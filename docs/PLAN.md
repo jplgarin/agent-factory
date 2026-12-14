@@ -250,7 +250,7 @@ The second part is about what a sender can show
 a model and not the owner: hidden blocks of a web page, a plain text that differs from
 the page, characters nobody sees, a name that pushes the real address out of sight, and
 the end of the fence written so that only a model takes it for one. Code now stops
-these, and thirty attacks are kept as a set that is run against the code at every change
+these, and the attacks are kept as a set that is run against the code at every change
 and against the real model when the owner asks
 ([SECURITY.md](SECURITY.md#1-a-message-that-gives-instructions-prompt-injection)).
 The third part follows the owner's first run on the real model: no verdict was steered
@@ -258,6 +258,10 @@ and no summary carried what was planted, and two of seven replies were counted a
 something out of his profile. The writer of replies is now shown his name, languages and
 time zone and nothing else about him, by a line of its spec that the context builder
 keeps ([REDTEAM.md](REDTEAM.md#the-owners-first-run-2026-12-14)).
+The fourth part closes the first of the open points: nothing checked who really sent a
+message. The sync now reads what the provider found out about the sender's address, and
+a message whose address the provider could not confirm is the owner's to look at,
+whatever the model says ([MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it)).
 **M7-6** (done, and less
 than the plan named) is observability. What is built is `af status`: the runs of a space
 by how they ended and why, what is under way, what waits for the owner and what was

@@ -116,6 +116,16 @@ do is in [MAIL_SYNC.md](MAIL_SYNC.md#how-a-run-ends). The two that need the owne
 A change to `mailboxes.yaml` or to any file of the private configuration is read when
 the worker starts: `docker compose restart worker-personal`.
 
+Each line also says `sender checked by the provider for N`: for how many of the kept
+messages the provider's word on the sender was read
+([MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it)). Mail copied before this check existed has
+none, so the number starts near 0 and grows with new mail. If it stays at 0 for a mailbox
+while new mail arrives, the provider writes its results under a name this code does not
+know. Nothing breaks: its messages are then handled as before the check existed. Say
+so, with the names after `Authentication-Results:` in the full headers of one message
+(the names only), and the names are added. `(n NOT CONFIRMED)` are messages the
+provider could not confirm: `af mail triage` lists each as yours to look at.
+
 ### The iCloud app-specific password
 
 Make one, replace one, or withdraw one at `account.apple.com`, under Sign-In and

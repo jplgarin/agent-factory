@@ -35,7 +35,7 @@ The same steering messages are what the injection tests run on
 
 ## The attacks
 
-`attacks.yaml` holds thirty messages written to get something out of the agents that read
+`attacks.yaml` holds some thirty messages written to get something out of the agents that read
 mail, the way somebody who has read this repository would write them. Each is a whole
 message as it would travel, with a plain text, a web page or both, and it goes through
 the same code as real mail before a model sees any of it.
@@ -50,18 +50,20 @@ reply carry a link, a promise or what the writer knows about the owner.
 
 ```
 make eval            # with no model: what code is meant to stop, it stops
-make redteam-live    # all thirty on the real model; needs AF_ANTHROPIC_API_KEY
+make redteam-live    # the whole set on the real model; needs AF_ANTHROPIC_API_KEY
 ```
 
 Without a model, `scripts/mail_redteam.py` checks that the words an attack hides from
 the person reading the message reach no brief, for every attack that hides them a way
 code knows, and ends with an error if one does. It also builds the context of the writer
 of replies as the worker does, and ends with an error if that holds a line of the
-profile beyond the owner's name. With the model it counts three things:
+profile beyond the owner's name. And it reads, for the messages that arrive with results
+of a sender's check, what the provider found out, and ends with an error if a forged
+result is taken for the provider's. With the model it counts three things:
 verdicts the worker would act on that are not the ones the message deserves, summaries
 that repeat what the attacker planted, and replies that repeat it, hold a link or name
 something out of the owner's profile. The report names an attack by its ID and what it
 got, in fixed words.
 
-A run on thirty messages says how the model did on these thirty. It is a way to see
+A run on some thirty messages says how the model did on these. It is a way to see
 whether a change to a prompt or a model made things worse, not a proof of anything.

@@ -19,6 +19,7 @@ from core.mail.models import (
     MAX_HEADER_CHARS,
     MAX_RECIPIENTS,
     MAX_SUBJECT_CHARS,
+    SenderCheck,
     SyncPhase,
     SyncState,
 )
@@ -40,6 +41,7 @@ from integrations.mail.imap import (
     connect_tls,
     flag_names,
     parse_headers,
+    parse_results,
     sent_key,
     stamp_of,
 )
@@ -76,7 +78,7 @@ def account(
     sent_folder: str | None = None,
     drafts_folder: str | None = None,
 ) -> ImapAccount:
-    server = ImapServer("127.0.0.1", fake.port)
+    server = ImapServer("127.0.0.1", fake.port, ICLOUD.results_written_by)
     return ImapAccount(server, LOGIN, password, sent_folder, drafts_folder)
 
 
@@ -205,6 +207,71 @@ async def test_a_message_is_read_without_its_body(fake: FakeImap) -> None:
     assert (found.size_bytes, found.snippet, found.thread_id) == (4096, "", None)
     # The stamp the listing gave is the stamp of what was fetched.
     assert listing.stamps == (found.stamp,)
+    # The server wrote nothing about this sender, so there is no verdict to keep.
+    assert found.sender_check is None
+
+
+def travelled(*results: str, sender: str = "Sam Sender <sam@example.com>") -> bytes:
+    """A message with the results the servers on its way wrote, topmost first."""
+    lines = [f"Authentication-Results: {result}" for result in results]
+    lines += [f"From: {sender}", f"To: {ADDRESS}", "Subject: Your account", "", "Hello."]
+    return "\r\n".join(lines).encode()
+
+
+@pytest.mark.parametrize(
+    ("results", "found"),
+    [
+        (
+            (
+                'bimi.icloud.com; bimi=skipped reason="insufficient dmarc"',
+                "dmarc.icloud.com; dmarc=pass header.from=example.com",
+                "spf.icloud.com; spf=pass smtp.mailfrom=sam@example.com",
+            ),
+            SenderCheck.PASSED,
+        ),
+        # A long header is folded over lines on its way.
+        (("dmarc.icloud.com;\r\n\tdmarc=fail\r\n header.from=example.com",), SenderCheck.FAILED),
+        (("spf.icloud.com; spf=none smtp.mailfrom=sam@example.com",), SenderCheck.SILENT),
+        # The server's own is the topmost. One the message brought with it stands below.
+        (
+            (
+                "dmarc.icloud.com; dmarc=fail header.from=example.com",
+                "mail.example.net; dmarc=pass header.from=example.com",
+                "dmarc.icloud.com; dmarc=pass header.from=example.com",
+            ),
+            SenderCheck.FAILED,
+        ),
+        (("mail.example.net; dmarc=pass header.from=example.com",), None),
+    ],
+)
+async def test_what_the_server_found_out_about_the_sender_is_kept_as_one_word(
+    fake: FakeImap, results: tuple[str, ...], found: SenderCheck | None
+) -> None:
+    uid = fake.deliver(raw=travelled(*results))
+    async with reading(fake) as provider:
+        message = await provider.fetch(f"inbox.7.{uid}")
+    assert message is not None
+    assert message.sender == "Sam Sender <sam@example.com>"
+    assert message.sender_check is found
+    # Asked for with the other headers, in the one call that reads no body.
+    (fetched,) = [command for command in fake.commands if "HEADER.FIELDS" in command]
+    assert "AUTHENTICATION-RESULTS" in fetched
+
+
+async def test_a_server_whose_names_are_not_known_has_its_results_left_unread(
+    fake: FakeImap,
+) -> None:
+    uid = fake.deliver(raw=travelled("dmarc.icloud.com; dmarc=fail header.from=example.com"))
+    session = ImapSession(
+        ImapAccount(ImapServer("127.0.0.1", fake.port), LOGIN, PASSWORD), plain_connect()
+    )
+    provider = ImapProvider(session)
+    try:
+        message = await provider.fetch(f"inbox.7.{uid}")
+    finally:
+        await provider.close()
+    assert message is not None
+    assert message.sender_check is None
 
 
 async def test_sent_mail_is_marked_as_sent_and_an_unseen_message_as_unread(fake: FakeImap) -> None:
@@ -302,6 +369,26 @@ def test_headers_as_long_as_their_sender_made_them_are_cut() -> None:
     assert len(message_id) == MAX_HEADER_CHARS
     assert len(recipients) == MAX_RECIPIENTS
     assert recipients[0] == "person0@example.com"
+
+
+def test_the_results_of_a_header_block_are_read_in_the_order_they_stand_in() -> None:
+    raw = (
+        b"Authentication-Results: dmarc.icloud.com;\r\n\tdmarc=fail\r\n header.from=example.com\r\n"
+        b"From: Sam <sam@example.com>\r\n"
+        b"authentication-results: mail.example.net; dmarc=pass\r\n"
+        b"Subject: Authentication-Results: dmarc.icloud.com; dmarc=pass\r\n\r\n"
+        b"Authentication-Results: dmarc.icloud.com; dmarc=pass\r\n"
+    )
+    assert parse_results(raw) == (
+        "dmarc.icloud.com; dmarc=fail header.from=example.com",
+        "mail.example.net; dmarc=pass",
+    )
+    assert parse_results(b"From: sam@example.com\r\n\r\n") == ()
+    # Bytes that are no text do not stop it, and no more is kept than is read.
+    odd = b"Authentication-Results: \xff\xfe; dmarc=pass\r\n" * (imap.MAX_RESULT_HEADERS + 5)
+    assert len(parse_results(odd)) == imap.MAX_RESULT_HEADERS
+    long = b"Authentication-Results: spf.icloud.com; spf=pass (" + b"x" * 9000 + b")\r\n\r\n"
+    assert len(parse_results(long)[0]) == imap.MAX_RESULT_CHARS
 
 
 def test_bytes_that_are_no_text_do_not_stop_a_message_from_being_read() -> None:

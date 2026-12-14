@@ -38,7 +38,7 @@ from core.domain.mail import Mailbox, MailProviderKind
 from core.domain.space import Space
 from core.mail.models import SyncPhase
 from core.mail.sync import SyncLimits
-from integrations.mail.imap import ImapServer, sent_key
+from integrations.mail.imap import ICLOUD, ImapServer, sent_key
 from tests.db.workflows.conftest import Bench
 from tests.fixtures.imap_fake import (
     ADDRESS,
@@ -93,7 +93,7 @@ class Icloud:
         if password is not None:
             access = ImapAccess(
                 password,
-                server=ImapServer("127.0.0.1", self.server.port),
+                server=ImapServer("127.0.0.1", self.server.port, ICLOUD.results_written_by),
                 connect=plain_connect(read_s),
             )
         settings: dict[str, Any] = {
@@ -240,6 +240,34 @@ async def test_an_icloud_mailbox_is_copied_and_then_kept_up_to_date(icloud: Iclo
     for private in (PASSWORD, SUBJECT, "Sam Sender", "@example"):
         assert private not in written, private
     assert [entry["event"] for entry in logs] == ["mailbox_synced"]
+
+
+async def test_what_icloud_found_out_about_a_sender_is_kept_with_the_copy(icloud: Icloud) -> None:
+    def travelled(*results: str) -> bytes:
+        lines = [f"Authentication-Results: {result}" for result in results]
+        lines += ["From: Example Bank <security@example.com>", f"To: {ADDRESS}"]
+        lines += [f"Subject: {SUBJECT}", "", "Hello."]
+        return "\r\n".join(lines).encode()
+
+    server = icloud.server
+    failed = server.deliver(
+        raw=travelled(
+            "dmarc.icloud.com; dmarc=fail header.from=example.com",
+            # What the message brought with it, under the server's own.
+            "dmarc.icloud.com; dmarc=pass header.from=example.com",
+        )
+    )
+    passed = server.deliver(raw=travelled("dmarc.icloud.com; dmarc=pass header.from=example.com"))
+    unread = server.deliver(raw=travelled("mail.example.net; dmarc=pass header.from=example.com"))
+    assert (await icloud.sync()).outcome is SyncOutcome.OK
+    rows = await icloud.rows()
+    assert {uid: rows[f"inbox.7.{uid}"]["sender_check"] for uid in (failed, passed, unread)} == {
+        failed: "failed",
+        passed: "passed",
+        unread: None,
+    }
+    state = await icloud.status()
+    assert (state.messages, state.sender_checks) == (3, {"failed": 1, "passed": 1})
 
 
 async def test_a_large_mailbox_takes_several_runs_and_each_says_there_is_more(

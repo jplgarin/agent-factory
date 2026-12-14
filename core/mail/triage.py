@@ -19,8 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.domain.budget import Budget
 from core.domain.space import Space
-from core.mail.models import MessageContent, MessageMeta
+from core.mail.models import MessageContent, MessageMeta, SenderCheck
 from core.mail.sender import NAME_NOTICE, sender_of, shown_sender
+from core.mail.sender_check import FAILED_NOTICE
 from core.orchestration.brief import TaskBrief
 from core.untrusted import NOTICE, strip_unseen, wrap_untrusted
 
@@ -119,6 +120,7 @@ class Verdict(BaseModel):
 
 LOW_CONFIDENCE = "low_confidence"
 FOREIGN_CATEGORY = "foreign_category"
+SENDER_NOT_CONFIRMED = "sender_not_confirmed"
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -141,8 +143,17 @@ def shortened(summary: str) -> str:
     return " ".join(words[:MAX_SUMMARY_WORDS])
 
 
-def settle(space: Space, verdict: Verdict) -> tuple[TriageState, str | None]:
-    """What a verdict is taken for in `space`: sorted, or left for the owner, and why."""
+def settle(
+    space: Space, verdict: Verdict, sender_check: SenderCheck | None = None
+) -> tuple[TriageState, str | None]:
+    """What a verdict is taken for in `space`: sorted, or left for the owner, and why.
+
+    A message whose sender the provider could not confirm is the owner's to look at,
+    whatever the agent made of it: no rule is applied to it and no reply is drafted. A
+    check that passed changes nothing here.
+    """
+    if sender_check is SenderCheck.FAILED:
+        return TriageState.REVIEW, SENDER_NOT_CONFIRMED
     if verdict.category not in CATEGORIES[space]:
         return TriageState.REVIEW, FOREIGN_CATEGORY
     if verdict.confidence < CONFIDENCE_FLOOR:
@@ -175,9 +186,16 @@ def shown(message: MessageMeta, content: MessageContent) -> str:
 
 
 def sender_notes(message: MessageMeta) -> tuple[str, ...]:
-    """What code found out about a message's sender line, said to the agent outside the
-    fence, in fixed words. Nothing here is text of the message."""
-    return (NAME_NOTICE,) if sender_of(message.sender).names_another else ()
+    """What code found out about a message's sender, said to the agent outside the
+    fence, in fixed words. Nothing here is text of the message. A check that passed is
+    not mentioned: it says the address was not borrowed, and an address of the sender's
+    own passes it too."""
+    notes: list[str] = []
+    if sender_of(message.sender).names_another:
+        notes.append(NAME_NOTICE)
+    if message.sender_check is SenderCheck.FAILED:
+        notes.append(FAILED_NOTICE)
+    return tuple(notes)
 
 
 def brief_for(

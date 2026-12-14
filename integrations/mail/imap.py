@@ -50,6 +50,7 @@ from core.mail.provider import (
     MailUnavailableError,
     PageExpiredError,
 )
+from core.mail.sender_check import MAX_RESULT_CHARS, MAX_RESULT_HEADERS, sender_check
 from integrations.mail.content import compose, leaves_of_raw
 from integrations.mail.text import cut, cut_sender, split_addresses
 
@@ -67,7 +68,8 @@ STATUS_ITEMS = ("UIDVALIDITY", "UIDNEXT", "MESSAGES", "HIGHESTMODSEQ")
 CONDSTORE = b"CONDSTORE"
 # RFC 7162 asks a server with CONDSTORE to take command lines of 8192 octets.
 MAX_UID_SET_CHARS = 4000
-HEADER_FIELDS = "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID)]"
+RESULTS_HEADER = "Authentication-Results"
+HEADER_FIELDS = "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT MESSAGE-ID AUTHENTICATION-RESULTS)]"
 # How much of a message is read to find its text. The text comes before the files in
 # nearly every message, and a file is never needed.
 BODY_BYTES = 262_144
@@ -108,11 +110,20 @@ _FOLLOWED = re.compile(
 class ImapServer:
     host: str
     port: int = IMAPS_PORT
+    # The names the provider's receiving servers sign what they found out about a sender
+    # with (core.mail.sender_check). A name counts if it is one of these or lies under
+    # one. Empty: this provider's results are not read.
+    results_written_by: tuple[str, ...] = ()
 
 
 # Apple's support page "iCloud Mail server settings for other email client apps", read on
 # 2026-12-08: this host, SSL required, port 993.
-ICLOUD = ImapServer("imap.mail.me.com")
+# The name under which iCloud writes its results is NOT from a page of Apple's: its
+# postmaster page says that it checks SPF, DKIM and DMARC and not how it reports them.
+# Headers of delivered iCloud mail carry names under icloud.com, such as
+# dmarc.icloud.com. If that is not so for a mailbox, its messages get no verdict, which
+# changes nothing about them, and `af mailboxes` shows that none was read.
+ICLOUD = ImapServer("imap.mail.me.com", results_written_by=("icloud.com",))
 
 
 @dataclass(frozen=True)
@@ -246,6 +257,17 @@ def parse_headers(raw: bytes) -> tuple[str | None, str, tuple[str, ...], str]:
         cut_sender(_header(message, plain, "from"), MAX_HEADER_CHARS),
         tuple(cut(recipient, MAX_HEADER_CHARS) for recipient in recipients),
         cut(_header(message, plain, "subject"), MAX_SUBJECT_CHARS),
+    )
+
+
+def parse_results(raw: bytes) -> tuple[str, ...]:
+    """What the servers on a message's way wrote about its sender, out of a header
+    block: the value of every `Authentication-Results` header, topmost first. Read the
+    plain way: these are servers' words with nothing in them to decode, and the order
+    they stand in is what says which of them is the provider's."""
+    found = email.message_from_bytes(raw).get_all(RESULTS_HEADER) or []
+    return tuple(
+        " ".join(str(value).split())[:MAX_RESULT_CHARS] for value in found[:MAX_RESULT_HEADERS]
     )
 
 
@@ -713,7 +735,7 @@ class ImapSession:
             if not isinstance(item, dict):
                 return None
             try:
-                return _message(key, validity, uid, item)
+                return _message(key, validity, uid, item, self._account.server.results_written_by)
             except (KeyError, ValueError, TypeError):
                 raise MailUnavailableError("a message that cannot be read") from None
 
@@ -748,7 +770,9 @@ def _content(item: dict[bytes, Any]) -> MessageContent:
     return compose(leaves_of_raw(raw, cut_short=not whole), cut_short=not whole)
 
 
-def _message(key: str, validity: int, uid: int, item: dict[bytes, Any]) -> MessageMeta:
+def _message(
+    key: str, validity: int, uid: int, item: dict[bytes, Any], written_by: tuple[str, ...] = ()
+) -> MessageMeta:
     raw = next(
         (value for name, value in item.items() if name.upper().startswith(b"BODY[HEADER.FIELDS")),
         None,
@@ -775,6 +799,7 @@ def _message(key: str, validity: int, uid: int, item: dict[bytes, Any]) -> Messa
         unread=SEEN not in flags,
         size_bytes=int(item[b"RFC822.SIZE"]),
         stamp=stamp_of(flags),
+        sender_check=sender_check(parse_results(raw), sender, written_by=written_by),
     )
 
 

@@ -67,7 +67,7 @@ from db.mailbox_credentials import CREDENTIALS_TABLE, GOOGLE_REFRESH_TOKEN, stor
 from db.pauses import ALL_AGENTS, pause_states, set_pause
 from integrations.crypto.envelope import KeyRing
 from integrations.google.oauth import GMAIL_MODIFY, GoogleOAuth
-from integrations.mail.imap import ImapServer
+from integrations.mail.imap import ICLOUD, ImapServer
 from integrations.mail.smtp import SmtpServer
 from tests.db.conftest import Database
 from tests.fixtures import gmail_fake, imap_fake, smtp_fake
@@ -537,7 +537,7 @@ def mail_auth_for(
     gmail = FakeGmail(valid_tokens=google.live_access_tokens)
     reached = ImapAccess(
         imap_fake.PASSWORD,
-        server=ImapServer("127.0.0.1", imap.port),
+        server=ImapServer("127.0.0.1", imap.port, ICLOUD.results_written_by),
         connect=imap_fake.plain_connect(),
         smtp_server=SmtpServer("127.0.0.1", smtp.port),
         smtp_connect=smtp_fake.plain_connect(),

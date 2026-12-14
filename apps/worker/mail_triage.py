@@ -62,7 +62,7 @@ from core.domain.mail import Mailbox
 from core.domain.space import Space
 from core.domain.task import RunStatus
 from core.mail.drafting import DraftedReply, reply_brief_for
-from core.mail.models import MailAction
+from core.mail.models import MailAction, SenderCheck
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
@@ -155,10 +155,11 @@ ABOUT_THE_MESSAGE = frozenset(
 
 
 def judged(
-    space: Space, result: RunResult | None
+    space: Space, result: RunResult | None, sender_check: SenderCheck | None = None
 ) -> tuple[TriageState, Verdict | None, str | None, bool]:
     """What a run's end means for its message: the state, the verdict if there is one,
-    the reason if it is not simply sorted, and whether the try counts."""
+    the reason if it is not simply sorted, and whether the try counts. `sender_check` is
+    what the provider found out about the message's sender, from the copy."""
     if result is None:
         return TriageState.FAILED, None, RUN_NOT_CARRIED_OUT, False
     if result.status is not RunStatus.DONE:
@@ -172,7 +173,7 @@ def judged(
         # that has since changed, or an agent configured with another one.
         return TriageState.FAILED, None, UNUSABLE_ANSWER, True
     verdict = answered.model_copy(update={"summary": shortened(answered.summary)})
-    state, reason = settle(space, verdict)
+    state, reason = settle(space, verdict, sender_check)
     return state, verdict, reason, True
 
 
@@ -303,8 +304,13 @@ class MailTriageActivities:
         """Write down what the agent's run means for its message. Only the message the
         run was started for can be written to: it is named by this code, not by the run."""
         self._own(request.space)
-        state, verdict, reason, counted = judged(self._space, request.result)
         async with self._engine.begin() as conn:
+            # Read from the copy by this code. The run was told of a failed check and
+            # has no say in what follows from it.
+            message = await get_message(conn, self._space, request.mailbox_id, request.provider_id)
+            state, verdict, reason, counted = judged(
+                self._space, request.result, None if message is None else message.sender_check
+            )
             stored = await decide(
                 conn,
                 self._space,
