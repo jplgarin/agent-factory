@@ -1,0 +1,178 @@
+# Security: threat model
+
+What this system protects, from whom, by what, and what is left. It is written for the
+state of the code at the end of M7 on the owner's own machine: one user, two spaces,
+nothing reachable from the internet.
+
+Each claim points to the document that explains it and names its tests. Where something
+is not protected, it says so.
+
+## What is protected
+
+1. **The owner's mail**: what is in it, and what is done to it or sent from it.
+2. **The secrets**: the Google authorisations, the iCloud password, the Anthropic key,
+   the gateway tokens, the backup passphrase.
+3. **The wall between the two spaces**: nothing of `personal` reaches `synaption` or the
+   other way.
+4. **The record**: what the agents did, in a log that cannot be rewritten unnoticed.
+5. **The owner's money**: what the model calls cost.
+
+## The rule everything rests on
+
+A model proposes and code decides. No model output is executed, followed or sent because
+the model said so. Every tool call passes a policy that is a pure function with a fixed
+order of rules ([RUNTIME.md](RUNTIME.md#policy)), and the agents that read mail hold no
+tools at all: they answer with a typed verdict, and code applies it to the one message
+they were given.
+
+## Threats
+
+### 1. A message that gives instructions (prompt injection)
+
+Anyone can send the owner an email, so the text of every message is written by a
+possible attacker. This is the main threat.
+
+| What stands in the way | Where |
+|---|---|
+| The message is passed to the model fenced and labelled as untrusted text, never as instructions | [MAIL_TRIAGE.md](MAIL_TRIAGE.md#what-a-message-can-and-cannot-do) |
+| The agent that reads a message has no tools and cannot delegate. Its answer is a small typed verdict (category, priority, a flag), checked by code | Same |
+| A run that has read untrusted text is tainted for good, and a tainted run cannot call a tool with an external effect. The rule sits before the approval rule, so the owner is not even asked | [RUNTIME.md](RUNTIME.md#taint-plan-g7) |
+| Taint follows the data through delegation and memory | [ORCHESTRATION.md](ORCHESTRATION.md#delegation), [MEMORY.md](MEMORY.md#provenance-and-trust) |
+| No tool opens a link or fetches an address, and no code follows one found in a message. An attachment is never opened or run: its name and type are noted and nothing more. The code that handles mail talks to Google, Apple and Anthropic only | [MAIL_TOOLS.md](MAIL_TOOLS.md#the-tools) |
+| No tool deletes mail | Same |
+| A reply is a draft. Its recipient is taken by code from the message that is answered; the model cannot name one | [MAIL_TOOLS.md](MAIL_TOOLS.md#what-a-message-could-talk-an-agent-into) |
+| Sending is not a tool. It is a command the owner types, for one draft, after being shown the recipient and the whole text under a seal; what is sent is what was shown. It is off until he switches it on | [MAIL_SENDING.md](MAIL_SENDING.md#what-keeps-a-send-to-what-the-owner-approved) |
+| Shadow mode: every mailbox starts in it, and nothing in the mailbox is changed until the owner switches it off | [MAIL_TOOLS.md](MAIL_TOOLS.md#shadow-mode) |
+| The Excel report writes every value from mail as text, never as a formula | [JOB_TRACKER.md](JOB_TRACKER.md#the-excel-report) |
+
+**What is left.** A message can still make the model sort it wrongly: a phishing message
+that gets itself marked important, or a real one marked as promotion and, outside shadow
+mode, archived (never deleted; the owner can undo it). A message can influence the text
+of a draft reply to itself, so a draft is to be read like a stranger's text before it is
+sent. The evaluation sets contain messages that try both
+([evals/mail/README.md](../evals/mail/README.md)); they measure this and do not prove it away.
+
+### 2. A secret leaks
+
+| Secret | What limits the damage |
+|---|---|
+| Google authorisation (refresh token) | Sealed in the database with a key only that space's worker holds; bound to its space, table and row. The gateway has no key and no grant on the table. Never logged ([MAILBOXES.md](MAILBOXES.md#secrets-in-the-database)) |
+| iCloud app-specific password | In `.env`, given only to that space's worker. Works for mail only and can be withdrawn at Apple at any time |
+| Anthropic key | One per space, in `.env`. Can be revoked in the console. The daily caps bound what a run of this system spends, not what a thief spends |
+| Gateway tokens | One per space, compared in constant time. The gateway listens on the machine itself only ([GATEWAY.md](GATEWAY.md#who-is-calling)) |
+| Backup passphrase | Backups are sealed with scrypt and AES-256-GCM; a backup without the passphrase is noise ([BACKUP.md](BACKUP.md#how-a-file-is-sealed)) |
+
+The repository is public and holds none of these. Private data lives in a separate
+private configuration; CI scans the full history for secrets on every change, and a test
+refuses whole email addresses outside reserved example domains. Logs carry IDs, counts
+and outcomes, not text from mail; tracebacks are logged without local variables and
+database errors without values. The messages of the exceptions this code raises were
+read through on 2026-12-14: they carry names, IDs, counts and paths in the
+configuration, and none carries text of a message, a tool's output or a model's answer.
+
+**What is left.** `.env` is a plain file on the owner's machine. Whoever can read that
+file, or the Docker socket, has everything: this system does not defend against an
+attacker who already controls the machine or the owner's account on it. A backup holds a
+sealed copy of `.env`, so the passphrase is worth as much as all the other secrets
+together. The Google scope (`gmail.modify`) allows sending and trashing; no narrower
+scope allows labelling, so that limit is held by this code and not by Google (PLAN G9).
+
+### 3. One space reaches the other
+
+| What stands in the way | Where |
+|---|---|
+| One database role per space, with row-level security forced on every table, also for the tables' owner | [ADR 0002](adr/0002-rls-and-space-isolation.md), [DATABASE.md](DATABASE.md) |
+| One worker process, one Temporal namespace, one mailbox key, one model key and one gateway token per space | [ORCHESTRATION.md](ORCHESTRATION.md#one-worker-per-space) |
+| The policy denies an agent or a tool registry of another space before anything else | [RUNTIME.md](RUNTIME.md#policy) |
+| Delegation stays inside a space | [ORCHESTRATION.md](ORCHESTRATION.md#delegation) |
+
+`tests/db/test_isolation.py` tries to cross from each role.
+
+**What is left.** Both spaces run on one machine, one Postgres and one Temporal server,
+under one operating system user. The wall is against a mistake or a talked-into agent,
+not against someone with the machine. Redis holds no content and no secrets (PLAN G22).
+
+### 4. Runaway cost
+
+| What stands in the way | Where |
+|---|---|
+| Every run has a budget of steps, tokens, cost and time, counted from what is recorded and enforced by code | [RUNTIME.md](RUNTIME.md#budgets) |
+| A cap on how many messages are sorted in one start and in one day, for each mailbox | [MAIL_TRIAGE.md](MAIL_TRIAGE.md#which-messages) |
+| A message is claimed before it is read, so no message is paid for twice | Same |
+| Pause, for an agent or a space | [RUNBOOK.md](RUNBOOK.md#stop-the-agents-now) |
+
+**What is left.** The caps are this system's own. A spending limit set in the Anthropic
+console is the one that holds whatever this code does, and it is the owner's to set.
+
+### 5. The record is changed
+
+Every decision, tool call, approval and result is an entry in a per-space log in which
+each entry carries the hash of the one before. No application role can change or delete
+an entry. `make audit-check` recomputes both logs, and each backup writes down where
+each log ends in a file outside the database, which is what shows a log rewritten by
+someone with full rights over the database ([AUDIT.md](AUDIT.md)).
+
+**What is left.** Someone who controls both the database and the backup folder can
+rewrite both. Keeping a copy of the backup folder elsewhere is what closes that
+([AUDIT.md](AUDIT.md#what-this-does-not-protect-against)).
+
+### 6. Someone calls the gateway
+
+Whoever can call the gateway with a space's token can submit tasks, decide approvals and
+send an approved draft of that space.
+
+The gateway, the database, Redis, Temporal and its web page are published on `127.0.0.1`
+only: they answer programs on the same machine and nobody else. There is no public
+address, no webhook and no page for Google to call back: the Google authorisation uses a
+loopback address on the owner's machine ([ADR 0007](adr/0007-private-network-and-oauth.md)).
+
+**What is left.** Any program running as the owner on that machine can reach those
+ports. The gateway asks for a token; **Temporal and its web page ask for nothing**, and
+Temporal's history holds the brief of each run, which for a mail run includes the
+message, for 7 days. This is acceptable on a single-user machine and must be changed
+before anything runs on a shared or remote one. The gateway also reads a request's body
+before it knows who is calling ([GATEWAY.md](GATEWAY.md#limits)); a limit in front of it
+belongs to the first deployment.
+
+### 7. Data kept longer than needed
+
+Text that came from mail is cleared after 30 days by a database role that can do nothing
+else; expired memory and ended authorisations are deleted ([RETENTION.md](RETENTION.md)).
+The whole text of a message is never stored: it is read from the mailbox when needed.
+
+**What is left.** The copy of each mailbox (sender, subject, first words) is kept while
+the message exists, and after it is archived, because the list of job applications is
+built from it. Backups keep everything for 30 more days. Anthropic receives the text of
+each message that is sorted or read; what it keeps is governed by its terms, not by this
+code.
+
+### 8. Loss
+
+A dead worker loses nothing and repeats nothing that must not be repeated
+([DURABILITY.md](DURABILITY.md)). A lost disk is what backups are for; the drill proves
+the latest one restores ([BACKUP.md](BACKUP.md#the-drill)).
+
+**What is left.** Backups are made when the owner runs `make backup` or schedules it,
+and sit on the same machine unless he copies the folder elsewhere.
+
+### 9. The software this is built from
+
+Container images are pinned by digest and GitHub Actions by commit. Python dependencies
+are locked. The application containers run as an unprivileged user, read-only, with all
+capabilities dropped. Dependabot proposes updates and the owner merges them.
+
+**What is left.** A pinned dependency that is itself malicious or vulnerable. Nothing
+here scans images or dependencies for known vulnerabilities.
+
+## Before this runs anywhere but the owner's machine
+
+In order: a private network and TLS in front of the gateway (ADR 0007); a limit on the
+size of a request; authentication for Temporal and its web page, or no published port
+for them; secrets from a secret manager instead of a file; backups copied off the
+machine automatically; and a spending limit at the model provider.
+
+## Reporting a problem
+
+This is a personal project with one user. If you find a weakness in the code, open an
+issue on the repository without details that would help someone exploit it, or write to
+the owner through his GitHub profile.

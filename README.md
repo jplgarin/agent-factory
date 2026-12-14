@@ -118,6 +118,13 @@ stored secrets, authorising a Google mailbox and giving an iCloud mailbox its pa
 [docs/MAILBOXES.md](docs/MAILBOXES.md), with Google's rules in
 [docs/GOOGLE_OAUTH.md](docs/GOOGLE_OAUTH.md).
 
+Running it: [docs/RUNBOOK.md](docs/RUNBOOK.md) says what to do in each situation, from stopping
+the agents to replacing a secret or the machine. What it protects, by what, and what is left:
+[docs/SECURITY.md](docs/SECURITY.md). Retention, backups, the audit log's checks and what
+happens when a worker dies: [docs/RETENTION.md](docs/RETENTION.md),
+[docs/BACKUP.md](docs/BACKUP.md), [docs/AUDIT.md](docs/AUDIT.md),
+[docs/DURABILITY.md](docs/DURABILITY.md).
+
 Agents live in `agents/`, one folder each with a `spec.yaml`.
 
 `core/` may import only the standard library and pydantic; a unit test enforces it. Vendor code goes

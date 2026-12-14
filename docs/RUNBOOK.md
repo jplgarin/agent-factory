@@ -1,0 +1,225 @@
+# Runbook
+
+What to do, by situation. Each entry gives the commands and points to the document that
+explains why. Commands are run from the repository's folder on the machine that runs the
+stack.
+
+The `af` commands need the gateway's token of the space in the terminal. Once per
+terminal:
+
+```
+export AF_GATEWAY_TOKEN_PERSONAL=$(grep '^AF_GATEWAY_TOKEN_PERSONAL=' .env | cut -d= -f2-)
+export AF_GATEWAY_TOKEN_SYNAPTION=$(grep '^AF_GATEWAY_TOKEN_SYNAPTION=' .env | cut -d= -f2-)
+```
+
+## Start, stop, look
+
+| To | Run |
+|---|---|
+| Start or update everything | `make up` |
+| Stop everything, keeping the data | `make down` |
+| See what is running | `docker compose ps` |
+| Follow the logs | `make logs` |
+| See one service's log | `docker compose logs worker-personal` |
+| Memory and CPU of each container | `make stats` |
+
+`make up` is safe to run at any time: it builds, creates or updates the database roles,
+applies migrations and starts what is not running. Docker has to be running first.
+
+The mailboxes are only read while the stack is up and the machine is awake. A start
+that falls into a suspension is dropped, and the next one continues from where the last
+ended ([MAIL_SYNC.md](MAIL_SYNC.md#schedules)).
+
+**Never run `docker compose down -v`.** The `-v` deletes the database. `make down` does
+not.
+
+## Stop the agents now
+
+```
+uv run af --space personal pause
+uv run af --space synaption pause
+```
+
+Nothing new begins, a run under way ends at its next step, and a tool call that has not
+started does not run. There is no single command for both spaces, because no token is
+valid for both.
+
+A pause does **not** cut a call already in flight: a model call or a tool call that has
+started finishes. To cut that too, stop the space's worker:
+
+```
+docker compose stop worker-personal
+```
+
+With the worker stopped nothing of that space runs at all, the reading of its mailboxes
+included. What was interrupted is picked up when the worker starts again
+([DURABILITY.md](DURABILITY.md)), so pause first if it should not be.
+
+To go on:
+
+```
+docker compose start worker-personal
+uv run af --space personal resume
+uv run af --space personal pauses
+```
+
+A run that ended because of a pause is not brought back. Send the task again.
+More in [GATEWAY.md](GATEWAY.md#pausing-the-kill-switch).
+
+## A mailbox stopped working
+
+```
+uv run af --space personal mailboxes
+```
+
+The last word of each line is how the last reading ended. What each means and what to
+do is in [MAIL_SYNC.md](MAIL_SYNC.md#how-a-run-ends). The two that need the owner:
+
+| It says | Do |
+|---|---|
+| `not_authorised` or `credential_refused`, Gmail | `uv run af --space personal mailbox auth personal_gmail` and follow what it prints ([MAILBOXES.md](MAILBOXES.md#authorising-a-google-mailbox)) |
+| `credential_refused`, iCloud | Make a new app-specific password (below) |
+
+A change to `mailboxes.yaml` or to any file of the private configuration is read when
+the worker starts: `docker compose restart worker-personal`.
+
+### The iCloud app-specific password
+
+Make one, replace one, or withdraw one at `account.apple.com`, under Sign-In and
+Security, App-Specific Passwords. Withdrawing it there cuts this system off from the
+mailbox at once, whatever state this machine is in.
+
+To put a new one in: write it into `.env` as `AF_ICLOUD_APP_PASSWORD_PERSONAL`, then:
+
+```
+make up
+uv run af --space personal mailbox check personal_icloud
+```
+
+The check is what lifts a refusal: after a refused password the mailbox is not tried
+again until it passes ([MAILBOXES.md](MAILBOXES.md#giving-an-icloud-mailbox-its-password)).
+
+## Take a mailbox out of shadow mode, or put it back
+
+In `mailboxes.yaml` of the private configuration, `shadow: false` on that mailbox, then
+`docker compose restart worker-personal`. Back to `shadow: true` the same way. In shadow
+mode nothing in the mailbox is changed; what would have been done is recorded
+([MAIL_TOOLS.md](MAIL_TOOLS.md#shadow-mode)). Sending is a separate switch and stays off
+until it is switched on ([MAIL_SENDING.md](MAIL_SENDING.md#switching-it-on)).
+
+## A run is stuck
+
+```
+uv run af --space personal tasks show TASK_ID
+uv run af --space personal runs timeline RUN_ID
+```
+
+A run that waits for an approval is not stuck: decide it or let it expire after 24
+hours (`uv run af --space personal approvals list`).
+
+A run whose workflow no longer exists is closed by itself within ten minutes, as failed
+with the reason `workflow_lost`. A workflow that Temporal still counts as running and
+that does nothing has to be terminated by hand first
+([DURABILITY.md](DURABILITY.md#what-this-does-not-do)).
+
+## Backups
+
+| To | Run |
+|---|---|
+| Make one | `make backup` |
+| List them | `make backup-list` |
+| Prove the latest can be restored | `make backup-drill` |
+| Check both audit logs against what was written down outside the database | `make audit-check` |
+
+Restoring for real replaces the database and is described step by step in
+[BACKUP.md](BACKUP.md#getting-it-back). The passphrase (`AF_BACKUP_PASSWORD`) is in
+`.env` and in every backup's sealed copy of `.env`, so it must also be kept somewhere
+that is neither: without it no backup opens.
+
+If `make audit-check` says a log is not intact, stop the agents (above), keep the
+backups that exist, and read [AUDIT.md](AUDIT.md) before anything else.
+
+## Secrets
+
+All of them are in `.env`, which is never committed. A backup holds a sealed copy.
+
+| Secret | To replace it |
+|---|---|
+| Gateway tokens `AF_GATEWAY_TOKEN_*` | Write a new long random value into `.env`, `make up`, then export it again in the terminal |
+| Database role passwords `AF_*_DB_PASSWORD` | Write a new value into `.env`, `make up`. The roles are updated at every start |
+| Anthropic key `AF_ANTHROPIC_API_KEY_*` | Revoke the old one in the Anthropic console, write the new one into `.env`, `make up`, `make llm-smoke` |
+| Google client `AF_GOOGLE_CLIENT_*` | Replace in the Google Cloud console and in `.env`, `make up`, then authorise each Gmail mailbox again |
+| iCloud password | Above |
+| Backup passphrase `AF_BACKUP_PASSWORD` | Write a new one into `.env`. Backups made before open only with the old one, so keep it until they have aged out (30 days) |
+| Mailbox keys `AF_KEK_*` | Below |
+| `POSTGRES_PASSWORD` | Not replaced by a start: it is set when the database is first created. Nothing outside the machine can reach the database ([SECURITY.md](SECURITY.md)) |
+
+A value for a new token or password: `openssl rand -base64 36`.
+
+### The mailbox keys
+
+`AF_KEK_PERSONAL` and `AF_KEK_SYNAPTION` seal the stored Google authorisations
+([MAILBOXES.md](MAILBOXES.md#secrets-in-the-database)). Keep a copy outside the machine;
+a backup's sealed `.env` is one.
+
+If a key is lost or is to be replaced, nothing else is lost with it: put a new key into
+`.env` in the same form, `make up`, and authorise each Gmail mailbox of that space again with
+`uv run af --space personal mailbox auth personal_gmail`. The code can also re-wrap the
+stored rows under a new key without asking Google again
+(`db.mailbox_credentials.rewrap_credentials`); there is no command for it, because
+authorising again takes a minute and proves the new key works.
+
+A new key in the right form:
+
+```
+python3 -c "import base64, os; print('1:' + base64.urlsafe_b64encode(os.urandom(32)).decode())"
+```
+
+If a secret may have leaked, replace it, then look at what was done while it was valid:
+`uv run af --space personal mail triage`, the approvals list, and the worker's log.
+
+## Updating the code
+
+```
+git pull
+make up
+```
+
+Before pulling a change that touches the workflows (`apps/worker/*workflows.py`), let
+the runs under way end first:
+
+```
+uv run af --space personal pause
+git pull
+make up
+uv run af --space personal resume
+```
+
+The reason: Temporal continues a run by replaying its history through the code. If the
+code now takes different steps than the history shows, the run cannot continue and
+stays as it is. Runs here last minutes, so waiting for them is the simple way. A change
+that must take effect while runs are under way needs a version marker in the code
+(`workflow.patched`); that is for whoever writes the change, and the pull request says
+so when it applies.
+
+Updates of the database image are tested against a database made under the first image
+(`tests/db/test_pgvector_upgrade.py`). Make a backup before one all the same:
+`make backup`, then `make up`.
+
+## The machine is replaced or lost
+
+1. On the new machine: Docker, the repository (`git clone`), the backup files.
+2. `make env`, then follow [BACKUP.md](BACKUP.md#getting-it-back): it restores `.env`,
+   the private configuration and the database.
+3. `make up`, `make audit-check`, `uv run af --space personal mailboxes`.
+4. If the old machine may be in someone else's hands: withdraw the iCloud app-specific
+   password, remove the app's access in the Google account's security page, revoke the
+   Anthropic key, and replace every secret in `.env` (above).
+
+## Not covered here
+
+- A server that is always on, and what stands in front of the gateway there (TLS, a
+  private network, a limit on the size of a request). Nothing is deployed outside the
+  owner's machine yet ([ADR 0007](adr/0007-private-network-and-oauth.md)).
+- Alerts. Nothing tells the owner that something failed; he looks. Observability is the
+  last part of M7.
