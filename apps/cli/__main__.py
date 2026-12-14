@@ -252,7 +252,8 @@ def _mailbox_line(mailbox: dict[str, Any]) -> str:
         parts.append("sorting on")
     if mailbox["last_run_at"] is None:
         return "  ".join([*parts, "not synced yet"])
-    parts.append(f"{mailbox['messages']} messages")
+    days = mailbox.get("window_days")
+    parts.append(f"{mailbox['messages']} messages" + (f" of {days} days" if days else ""))
     # A gateway older than this command does not say.
     checks = mailbox.get("sender_checks")
     if checks is not None:

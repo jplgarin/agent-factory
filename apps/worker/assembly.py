@@ -9,6 +9,7 @@ import threading
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -38,6 +39,7 @@ from core.domain.space import Space
 from core.domain.tool import ToolDefinition
 from core.llm.models import LLMRequest, LLMResponse
 from core.llm.provider import LLMError, LLMProvider
+from core.mail.sync import SyncLimits
 from core.memory.embedding import EmbeddingProvider
 from core.orchestration.registry import AgentRegistry
 from core.runtime.ports import ToolExecutor
@@ -221,6 +223,7 @@ def build_mail_sync(
         access=parts.access,
         http=parts.http,
         imap=parts.imap,
+        limits=SyncLimits(window=timedelta(days=settings.mail_window_days)),
     )
 
 

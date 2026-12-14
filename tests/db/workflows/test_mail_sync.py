@@ -197,6 +197,43 @@ async def test_nothing_new_asks_for_the_changes_once_and_touches_no_message(
     assert await bench.row("SELECT * FROM mail_messages WHERE mailbox_id = $1", box) == before
 
 
+async def test_asking_to_look_further_back_copies_the_mailbox_again_from_there(
+    bench: Bench, mail_auth: MailAuth, box: str
+) -> None:
+    """The owner raises AF_MAIL_WINDOW_DAYS and starts the stack again. What is older
+    than the window was never in the copy, so the mailbox is copied again from the new
+    day on, once. Nothing already copied is lost."""
+    await mail_auth.authorise(box)
+    gmail = mail_auth.gmail
+    gmail.deliver("new", days_old=1, subject="This week")
+    gmail.deliver("spring", days_old=120, subject="Application received")
+    assert await sync(mail_auth, box) == MailboxSynced(outcome=SyncOutcome.OK, fetched=1, stored=1)
+    assert await present(bench, box) == {"new"}
+    row = await state(bench, box)
+    assert row is not None
+    assert row["window_days"] == 30
+    assert (await status_of(mail_auth, box)).window_days == 30
+
+    further = activities(mail_auth, limits=SyncLimits(window=timedelta(days=240)))
+    widened = await sync(mail_auth, box, further)
+    # A pass reads what it comes across, so the message already in the copy is read again.
+    assert (widened.outcome, widened.widened, widened.fetched) == (SyncOutcome.OK, True, 2)
+    assert await present(bench, box) == {"new", "spring"}
+    row = await state(bench, box)
+    assert row is not None
+    assert row["window_days"] == 240
+    assert (await status_of(mail_auth, box)).window_days == 240
+
+    # Once: the next run of the same worker follows changes as before.
+    again = await sync(mail_auth, box, further)
+    assert (again.widened, again.fetched) == (False, 0)
+    # And a worker started again with the old setting copies nothing again and loses
+    # nothing: what is in the copy stays.
+    back = await sync(mail_auth, box)
+    assert (back.widened, back.fetched, back.gone) == (False, 0, 0)
+    assert await present(bench, box) == {"new", "spring"}
+
+
 async def test_a_large_mailbox_takes_several_runs_and_each_says_there_is_more(
     bench: Bench, mail_auth: MailAuth, box: str
 ) -> None:

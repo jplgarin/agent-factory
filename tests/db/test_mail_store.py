@@ -653,6 +653,11 @@ async def test_a_message_row_stays_small_whatever_its_sender_wrote(
         " VALUES ('personal', $1, 'full', repeat('o', 101))",
         "INSERT INTO mail_sync_state (space, mailbox_id, phase, last_detail)"
         " VALUES ('personal', $1, 'full', repeat('d', 101))",
+        # How far back the copy reaches is a number of days, and a sensible one.
+        "INSERT INTO mail_sync_state (space, mailbox_id, phase, window_days)"
+        " VALUES ('personal', $1, 'full', 0)",
+        "INSERT INTO mail_sync_state (space, mailbox_id, phase, window_days)"
+        " VALUES ('personal', $1, 'full', 3651)",
     ],
 )
 async def test_a_sync_state_that_makes_no_sense_does_not_fit_the_table(
@@ -674,6 +679,7 @@ async def test_a_mailbox_never_synced_starts_with_a_full_sync(store: MailStore) 
         SyncState(phase=SyncPhase.FULL, cursor="5000", page="50", full_started_at=NOW),
         SyncState(phase=SyncPhase.INCREMENTAL, cursor="5100"),
         SyncState(phase=SyncPhase.INCREMENTAL, cursor="5100", page="next"),
+        SyncState(phase=SyncPhase.INCREMENTAL, cursor="5100", window_days=240),
         SyncState(),
     ],
 )
@@ -681,6 +687,23 @@ async def test_a_state_is_read_back_as_it_was_stored(store: MailStore, state: Sy
     await store.save_state(SyncState(phase=SyncPhase.FULL, cursor="1", page="old"))
     await store.save_state(state)
     assert await store.load_state() == state
+
+
+async def test_a_state_stored_before_the_window_was_a_setting_says_thirty_days(
+    worker: asyncpg.Connection, engine: AsyncEngine, store: MailStore, box: str
+) -> None:
+    """Every mailbox copied before this was copied from 30 days back. A row written
+    without the column carries that, so raising the window copies it again, once."""
+    await worker.execute(
+        "INSERT INTO mail_sync_state (space, mailbox_id, phase, cursor)"
+        " VALUES ('personal', $1, 'incremental', '5100')",
+        box,
+    )
+    assert await store.load_state() == SyncState(phase=SyncPhase.INCREMENTAL, cursor="5100")
+    assert (await store.load_state()).window_days == 30
+    await store.save_state(SyncState(phase=SyncPhase.INCREMENTAL, cursor="5100", window_days=240))
+    async with engine.connect() as conn:
+        assert (await sync_summaries(conn, OWN))[box].window_days == 240
 
 
 async def test_how_a_run_ended_and_where_the_sync_stands_are_kept_apart(

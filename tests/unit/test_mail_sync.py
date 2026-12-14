@@ -68,6 +68,14 @@ async def until_caught_up(
         assert runs < 50
 
 
+async def until_caught_up_with(box: FakeMailbox, store: MemoryStore, *, window: timedelta) -> None:
+    """The same, for a window the owner chose."""
+    for _ in range(50):
+        if not (await run(box, store, window=window)).more:
+            return
+    raise AssertionError("a sync that never ends")
+
+
 # The first sync
 
 
@@ -100,6 +108,80 @@ async def test_an_empty_mailbox_is_synced_at_once() -> None:
     report = await run(box, store)
     assert (report.fetched, report.more, report.state.phase) == (0, False, SyncPhase.INCREMENTAL)
     assert report.state.cursor == "100"
+
+
+# Looking further back
+
+
+async def test_asking_to_look_further_back_copies_the_mailbox_again_from_there() -> None:
+    """What is older than the window was never in the copy, so nothing has ever looked at
+    it. The owner raises the window, and the mailbox is copied again from the new day."""
+    box, store = mailbox(6), MemoryStore()
+    narrow, wide = timedelta(days=3, hours=1), timedelta(days=10)
+    await until_caught_up(box, store)
+    assert store.present() == {"m0", "m1", "m2", "m3", "m4", "m5"}
+
+    # Narrower first: only the newest three are copied, and the state says three days.
+    box, store = mailbox(6), MemoryStore()
+    await until_caught_up_with(box, store, window=narrow)
+    assert store.present() == {"m0", "m1", "m2"}
+    assert store.states[-1].window_days == 3
+    box.fetched.clear()
+
+    report = await run(box, store, window=wide)
+    assert report.widened is True
+    assert report.state.window_days == 10
+    while report.more:
+        report = await run(box, store, window=wide)
+    # The older mail is in the copy now, and what was there stays.
+    assert store.present() == {f"m{n}" for n in range(6)}
+    assert store.gone() == set()
+    assert sorted(box.fetched) == ["m3", "m4", "m5"]
+
+    # And it happens once: the next run follows changes as usual.
+    box.fetched.clear()
+    again = await run(box, store, window=wide)
+    assert (again.widened, again.fetched, again.state.phase) == (
+        False,
+        0,
+        SyncPhase.INCREMENTAL,
+    )
+
+
+@pytest.mark.parametrize("window", [timedelta(days=10), timedelta(days=3), timedelta(hours=1)])
+async def test_the_same_window_or_a_narrower_one_copies_nothing_again(window: timedelta) -> None:
+    """Lowering it is not a reason to look at anything: what is copied stays, and the
+    sync goes on following changes."""
+    box, store = mailbox(6), MemoryStore()
+    await until_caught_up_with(box, store, window=timedelta(days=10))
+    present = store.present()
+    box.fetched.clear()
+    report = await run(box, store, window=window)
+    assert (report.widened, report.fetched, report.gone) == (False, 0, 0)
+    assert store.present() == present
+
+
+async def test_a_mailbox_without_a_record_of_changes_is_passed_over_from_the_new_day() -> None:
+    box, store = plain_mailbox(6), MemoryStore()
+    await until_caught_up_with(box, store, window=timedelta(days=3, hours=1))
+    assert store.present() == {"m0", "m1", "m2"}
+    report = await run(box, store, window=timedelta(days=10))
+    assert report.widened is True
+    while report.more:
+        report = await run(box, store, window=timedelta(days=10))
+    assert store.present() == {f"m{n}" for n in range(6)}
+    assert store.gone() == set()
+
+
+async def test_a_state_from_before_this_was_a_setting_says_thirty_days() -> None:
+    """A mailbox copied before the window could be changed was copied from 30 days back,
+    and its stored state is read as saying so."""
+    assert SyncState().window_days == 30
+    assert SyncState.model_validate({"phase": "incremental", "cursor": "1"}).window_days == 30
+    with pytest.raises(ValidationError):
+        SyncState(window_days=0)
+    with pytest.raises(ValidationError):
+        SyncState(window_days=3651)
 
 
 # One run does a bounded amount of work

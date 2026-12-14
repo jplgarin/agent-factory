@@ -348,6 +348,12 @@ NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outco
             "personal_gmail  gmail  authorised  shadow mode  not synced yet",
         ),
         (
+            # How far back the mailbox is copied from, where the gateway says.
+            _mailbox(window_days=240),
+            "personal_gmail  gmail  authorised  shadow mode  412 messages of 240 days"
+            "  last run 2026-12-07T12:05:00Z: ok",
+        ),
+        (
             # For how many of the messages the provider's word on the sender was read.
             # None read while mail comes in means its header is not being recognised.
             _mailbox(sender_checks={"passed": 300, "silent": 40}),

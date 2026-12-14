@@ -25,8 +25,9 @@ header, sender, recipients, subject, a snippet of at most 500 characters, the da
 and the size. **No body.** A body is fetched when a tool needs it, which comes with the mail
 tools.
 
-- **Inbox and sent mail**, of the last 30 days when a mailbox is first synced. Drafts, spam
-  and the bin are not copied.
+- **Inbox and sent mail**, of the last 30 days when a mailbox is first synced, or of as
+  far back as the owner asks ([How far back](#how-far-back)). Drafts, spam and the bin
+  are not copied.
 - Sender, subject and snippet are text written by other people. They are stored and shown,
   and never followed as instructions (SPEC 2.5). Each is cut to a fixed length, and the
   database refuses a longer one.
@@ -40,6 +41,29 @@ tools.
   [iCloud Mail](#icloud-mail-imap).
 - **What the provider found out about the sender**, as one word (`sender_check`). See
   [Who really sent it](#who-really-sent-it).
+
+## How far back
+
+`AF_MAIL_WINDOW_DAYS_PERSONAL` and `AF_MAIL_WINDOW_DAYS_SYNAPTION` in `.env`, 30 days
+unless the owner says otherwise, at most ten years. The window is the one thing that
+decides what exists for the rest of the system: **what is older than it was never copied,
+so no tool, no digest and no job tracker can find it.**
+
+| He does | What happens |
+|---|---|
+| Raises it and starts the stack again | The mailbox is copied again, once, from the new day on. The rows already there are kept and refreshed, nothing is marked gone, and no message is sorted again: sorting only looks at the last 48 hours ([MAIL_TRIAGE.md](MAIL_TRIAGE.md#which-messages)). The job tracker then goes through what is new to the copy, which costs what it costs ([JOB_TRACKER.md](JOB_TRACKER.md#looking-back)) |
+| Lowers it | Nothing. What is copied stays, and nothing is deleted. The next time a mailbox is copied in full it reaches back that far |
+| Leaves it | Nothing |
+
+How far back a mailbox has been copied is stored with its sync state
+(`mail_sync_state.window_days`, migration `0020`), and `af mailboxes` says it next to the
+message count. A state stored before this was a setting carries 30, the only value it
+could have had, so raising the window reaches those mailboxes too.
+
+Copying costs nothing in money: no model reads anything here, and no body is stored.
+It costs time. One run fetches at most 100 messages and the schedule starts a run every
+five minutes, so about 1200 messages an hour for each mailbox, in the background. A year
+of a busy mailbox is a night's work.
 
 ## Who really sent it
 

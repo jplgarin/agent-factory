@@ -116,6 +116,12 @@ do is in [MAIL_SYNC.md](MAIL_SYNC.md#how-a-run-ends). The two that need the owne
 A change to `mailboxes.yaml` or to any file of the private configuration is read when
 the worker starts: `docker compose restart worker-personal`.
 
+Each line says `N messages of M days`: how many are in the copy and how far back it
+reaches. To reach further back, raise `AF_MAIL_WINDOW_DAYS_PERSONAL` in `.env` and run
+`make up`; the mailbox is then copied again from that day on, over some hours, and the
+number of days on the line changes once the worker has begun
+([MAIL_SYNC.md](MAIL_SYNC.md#how-far-back)).
+
 Each line also says `sender checked by the provider for N`: for how many of the kept
 messages the provider's word on the sender was read
 ([MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it)). Mail copied before this check existed has
