@@ -83,7 +83,9 @@ confirmation is not an answer.
 
 **Nothing is guessed.** A message that could belong to several applications gets one of
 its own, marked `CHECK THIS ONE`. So is an application whose reading the model was unsure
-of, or that names no employer. An approach from a recruiter about a job the owner did not
+of, or that names no employer. And so is one that got an answer out of nowhere, or mail
+from a sender the mailbox's provider could not confirm
+([below](#what-a-message-can-and-cannot-do)). An approach from a recruiter about a job the owner did not
 apply for is recorded and is no application.
 
 ## The Excel report
@@ -194,6 +196,24 @@ can, by naming the same company and role as a real application, attach itself to
 one, and so change how that one stands until the owner notices: a forged "rejection" that
 names the right employer and job would show the application as rejected. The Timeline of
 the report lists every message an application is made of, which is how he would see it.
+
+Two things are held against such a message by code (`core/jobs/track.py`, `doubtful`).
+Neither stops it from counting: the application stands as the message says, and is
+marked `CHECK THIS ONE`.
+
+- **An answer out of nowhere.** A rejection, an assessment, an invitation or an offer
+  for an application on record, from a domain that none of its earlier messages came
+  from, that the owner did not write to about it, and that does not carry the company's
+  name. An answer through the service the application went through, or from somebody at
+  `acme.example` for an application at Acme, is not out of nowhere.
+- **A sender the provider could not confirm**
+  ([MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it)), whatever the message says and
+  whichever application it belongs to or begins.
+
+This lowers the chance and does not remove it. A domain made to carry the company's
+name passes, and so does a message sent through the same service the employer uses. A
+mark is not taken away again: it says where to look, in the Timeline, before believing
+what the list shows.
 
 A company name or a link is the model's words about mail, and may be anything, including
 text made to look like a spreadsheet formula. They are stored as the text they are, and

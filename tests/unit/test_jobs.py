@@ -19,16 +19,19 @@ from core.domain.task import RunStatus
 from core.jobs.detect import JobRules, is_candidate
 from core.jobs.reading import CONFIDENCE_FLOOR, JobEvent, Reading, reading_brief_for
 from core.jobs.track import (
+    ANSWERS,
     Happened,
     Known,
     Link,
+    Party,
     Status,
     company_key,
+    doubtful,
     link,
     role_key,
     standing,
 )
-from core.mail.models import Attachment, BodySource, MessageContent
+from core.mail.models import Attachment, BodySource, MessageContent, SenderCheck
 from core.mail.triage import MAX_CONTEXT_CHARS
 from core.runtime.budget import BudgetExceeded, BudgetKind, RunUsage
 from core.runtime.state import RunResult
@@ -279,6 +282,85 @@ def test_a_message_that_names_no_role_is_not_guessed_at() -> None:
     # An application first heard of without its role takes the role a later message names.
     assert link(reading(), None, [ACME_NAMELESS]) == Link(ACME_NAMELESS.id)
     assert link(reading(), None, [ACME_NAMELESS, ACME_DATA]) == Link(None, new=True)
+
+
+# An answer out of nowhere
+
+ATS = Party(sender="Acme Careers <no-reply@apply.hiring.example>")
+SENT = Party(
+    sender="Alex Example <alex.example@example.com>",
+    recipients=("jobs@acme-robotics.example", "Pat <pat@agency.example>"),
+    sent_by_owner=True,
+)
+ACME = "acme robotics"
+
+
+@pytest.mark.parametrize(
+    "sender",
+    [
+        # The service the application went through, and a host under or above it.
+        "no-reply@apply.hiring.example",
+        "Acme <updates@mail.apply.hiring.example>",
+        "updates@hiring.example",
+        # Where the owner himself wrote to.
+        "Pat <pat@agency.example>",
+        # A domain that carries the company's name: its first word, or all of it.
+        "Sam <sam@acme.example>",
+        "sam@careers.acme.example",
+        "sam@acme-jobs.example",
+        "sam@acmerobotics.example",
+    ],
+)
+def test_an_answer_from_where_the_application_was_heard_of_is_not_doubted(sender: str) -> None:
+    for event in ANSWERS:
+        assert not doubtful(event, sender, None, [ATS, SENT], ACME)
+        assert not doubtful(event, sender, SenderCheck.PASSED, [ATS, SENT], ACME)
+
+
+@pytest.mark.parametrize(
+    "sender",
+    [
+        "Acme Robotics HR <hr@mailbox.example>",
+        # A name that only begins or ends like the company's is another name.
+        "hr@acmes.example",
+        "hr@notacme.example.net",
+        # A domain that only ends like one that is known is another domain.
+        "eve@myagency.example",
+        # The owner's own domain is not the employer's: he is the sender there.
+        "hr@example.com",
+        # No one address to go by.
+        "Acme Robotics",
+        "hr@acme.example, eve@mailbox.example",
+    ],
+)
+def test_an_answer_out_of_nowhere_is_the_owners_to_check(sender: str) -> None:
+    for event in ANSWERS:
+        assert doubtful(event, sender, None, [ATS, SENT], ACME)
+        # A check that passed says the address is the sender's own, not whose it is.
+        assert doubtful(event, sender, SenderCheck.PASSED, [ATS, SENT], ACME)
+
+
+def test_only_an_answer_to_an_application_on_record_is_held_against_its_past() -> None:
+    stranger = "hr@mailbox.example"
+    # What is no answer changes no standing that matters: a confirmation, an approach.
+    for event in set(JobEvent) - ANSWERS:
+        assert not doubtful(event, stranger, None, [ATS], ACME)
+    # An application this message begins has no past to hold it against.
+    assert not doubtful(JobEvent.REJECTION, stranger, None, None, ACME)
+    # One on record that nothing is known of any more: nothing vouches for the sender.
+    assert doubtful(JobEvent.REJECTION, stranger, None, [], ACME)
+    # A short name is not looked for in a domain: it would be found in many.
+    assert doubtful(JobEvent.OFFER, "hr@ab.example", None, [ATS], "ab")
+    assert doubtful(JobEvent.OFFER, "hr@acme.example", None, [ATS], "")
+
+
+def test_a_sender_the_provider_could_not_confirm_is_always_the_owners_to_check() -> None:
+    for event in JobEvent:
+        for earlier in (None, [], [ATS, SENT]):
+            assert doubtful(
+                event, "no-reply@apply.hiring.example", SenderCheck.FAILED, earlier, ACME
+            )
+    assert not doubtful(JobEvent.OTHER, "x@mailbox.example", SenderCheck.SILENT, None, ACME)
 
 
 def test_a_message_that_names_no_company_or_is_no_application_begins_none_unmarked() -> None:

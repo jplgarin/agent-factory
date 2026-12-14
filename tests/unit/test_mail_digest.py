@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from apps.worker.mail_digest import attention, build_digest
+from apps.worker.mail_digest import Backlog, attention, build_digest
 from apps.worker.mail_digest_messages import MAX_DIGEST_LINES, Attention, ReplyState
 from apps.worker.mail_messages import MailboxState
 from core.domain.mail import MailProviderKind
@@ -201,6 +201,26 @@ def test_a_digest_names_a_bounded_number_of_messages_and_says_when_there_were_mo
     exact = build_digest(Space.PERSONAL, SINCE, UNTIL, many[:-1], [], now=NOW)
     assert (len(exact.waiting_for_reply), exact.cut) == (MAX_DIGEST_LINES, False)
     assert build_digest(Space.PERSONAL, SINCE, UNTIL, [], [], now=NOW, cut=True).cut is True
+
+
+def test_a_digest_says_where_sorting_stopped_for_the_day_and_how_much_mail_waits() -> None:
+    """A flood of mail uses up a day's sorting. Before, only the worker's log said so."""
+    flooded, calm = state(mailbox_id="flooded"), state(mailbox_id="calm")
+    digest = build_digest(
+        Space.PERSONAL,
+        SINCE,
+        UNTIL,
+        [],
+        [flooded, calm],
+        now=NOW,
+        backlog={"flooded": Backlog(day_limit_reached=True, unsorted=412)},
+    )
+    assert {m.mailbox_id: (m.day_limit_reached, m.unsorted) for m in digest.mailboxes} == {
+        "flooded": (True, 412),
+        "calm": (False, 0),
+    }
+    # Neither is a mailbox that needs the owner to put something right.
+    assert all(m.attention is None for m in digest.mailboxes)
 
 
 def test_an_empty_day_is_an_empty_digest_with_its_mailboxes() -> None:

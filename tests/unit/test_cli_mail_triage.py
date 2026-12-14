@@ -158,6 +158,11 @@ def test_a_worker_that_does_not_answer_about_the_triage_is_an_error() -> None:
             "shadow mode, nothing changed. Would be: nothing"
             " (then the message was gone from the mailbox)",
         ),
+        (
+            {"actions": ["apply_labels"], "applied": True, "act_note": "kept_in_sight"},
+            "done: labelled AF/personal"
+            " (it reads like a security notice: left unread in the inbox)",
+        ),
         ({"actions": ["something_new"], "applied": True}, "done: ?"),
     ],
 )

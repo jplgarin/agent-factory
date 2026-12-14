@@ -126,6 +126,19 @@ Mail sorted as `important` is never marked as read or taken out of the inbox: a 
 file that says so is refused. No rule deletes, forwards or sends. All three changes can
 be undone by the owner.
 
+**A message that reads like a notice about an account's security gets its label and
+nothing else**, whatever the agent made of it and whatever the space's rules say. A
+sign-in from a new device, a changed password, a code to sign in with: such a notice is
+how the owner learns that somebody else is in one of his accounts. Sorted as an advert
+or as a routine notification, by a model's mistake or because whoever is in the account
+had a hand in what the notice says, a rule would take it out of his sight. So code
+decides it before the rules, from the subject and the first words of the message
+(`core/mail/notices.py`), by a list of phrases in English and Spanish. `af mail triage`
+says where that was why less was done than the rules say. A sender can make any message
+read like such a notice, and all he gets by it is that his message stays in the inbox.
+A notice in other words, or in another language, is not recognised and is handled by
+the rules like any other message.
+
 The rules a space has unless it says otherwise:
 
 | Space | Out of the inbox, up to priority 2 | Marked as read, up to priority 3 |
@@ -235,6 +248,12 @@ What needs the owner comes first:
 - **Mailboxes that need you**: one that has to be authorised again, whose password was
   refused, that was never authorised or never synced, or whose last good sync is more
   than a day old. Each with the command that puts it right.
+- **Sorting stopped for today**: a mailbox for which as many messages were sorted in the
+  last 24 hours as a day allows (300), with the number of new messages that wait
+  unsorted. A flood of mail does that. Nothing is done to a message that waits: it is
+  in the inbox as it came. Sorting goes on by itself as the day moves on, the oldest
+  first. A message that has waited more than 48 hours is no longer sorted at all and
+  stays in the inbox for the owner.
 - **Waiting for your reply**: sorted mail whose sender expects one, the most urgent
   first, with whether a reply was drafted.
 - **Urgent**: other mail of priority 4 or 5.
@@ -295,6 +314,13 @@ would see and knows who wrote it ([MAIL_TOOLS.md](MAIL_TOOLS.md#from-a-message-t
   the end of the fence does not carry it.
 - The summary the owner is shown holds no address of a link: code takes it out of
   whatever the model wrote. He opens the message for its links.
+
+And what code decides by itself, whatever the model answers:
+
+- A message whose sender the mailbox's provider could not confirm is left for the
+  owner: no rule, no reply ([MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it)).
+- A message that reads like a notice about an account's security is labelled and left
+  in the inbox, unread ([above](#what-is-done-with-a-sorted-message)).
 
 So the most a message can do is get a wrong verdict **for itself**, and with it the
 changes the rules make for that verdict: a spam message that talks its way to

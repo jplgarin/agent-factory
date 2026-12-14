@@ -17,6 +17,8 @@ from apps.worker.mail_digest_messages import (
     ShadowRequest,
 )
 from apps.worker.mail_sync import MailSyncActivities
+from apps.worker.mail_triage import MailTriageActivities
+from apps.worker.mail_triage_messages import TriageMailbox, TriageOutcome
 from core.domain.agent import AgentSpec
 from core.domain.mail import Mailbox, MailProviderKind
 from core.domain.space import Space
@@ -26,6 +28,7 @@ from tests.db import seeds
 from tests.db.workflows.conftest import Harness, MailAuth
 from tests.db.workflows.test_mail_drafting import TEXT, WRITER, wrote
 from tests.db.workflows.test_mail_triage import SORTER, said, sync, triage
+from tests.fixtures import gmail_fake
 
 
 @pytest.fixture
@@ -123,6 +126,71 @@ async def test_the_digest_of_today_says_what_needs_the_owner_and_what_was_filed(
     other = next(space for space in Space if space is not harness.space)
     with pytest.raises(ValueError, match="space"):
         await runs.mail_digest(DigestRequest(space=other))
+
+
+async def test_the_digest_says_when_the_days_sorting_is_used_up_and_what_waits(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    """A flood of mail uses up the day's sorting, and what comes after it is not sorted
+    that day. The digest says so, and how many messages are waiting as they came."""
+    gmail = mail_auth.gmail
+    for n in range(5):
+        gmail.deliver(f"m{n}", days_old=1 + n / 100, body="Hello.")
+    # Not what sorting takes: too old, already out of the inbox, the owner's own.
+    gmail.deliver("old", days_old=5, body="Hello.")
+    gmail.deliver("filed", days_old=1, body="Hello.")
+    gmail.deliver("mine", days_old=1, labels=("INBOX", "SENT"), body="Hello.")
+    await sync(mail_auth, box)
+    await harness.conn.execute(
+        "UPDATE mail_messages SET in_inbox = false WHERE mailbox_id = $1 AND provider_id = 'filed'",
+        box,
+    )
+    # Another mailbox of the space holds the same mail, and is counted for itself.
+    other = mail_auth.add_mailbox()
+    await mail_auth.authorise(other)
+    mail_auth.change(other, triage=True)
+    await sync(mail_auth, other)
+
+    def digests(max_per_day: int) -> MailDigestActivities:
+        return MailDigestActivities(
+            space=harness.space,
+            engine=harness.engine,
+            sync=mail_auth.sync,
+            max_per_day=max_per_day,
+            now=lambda: gmail_fake.NOW,
+        )
+
+    async def of_box(max_per_day: int) -> tuple[bool, int]:
+        made = await digests(max_per_day).digest(DigestRequest(space=harness.space))
+        (mailbox,) = [m for m in made.mailboxes if m.mailbox_id == box]
+        return mailbox.day_limit_reached, mailbox.unsorted
+
+    # Nothing sorted yet: five wait, and the day has room.
+    assert await of_box(2) == (False, 5)
+    harness.llm.script(SORTER, said(needs_reply=False), said(needs_reply=False))
+    sorting = MailTriageActivities(
+        space=harness.space,
+        engine=harness.engine,
+        reach=mail_auth.reach(),
+        max_per_day=2,
+        now=lambda: gmail_fake.NOW,
+    )
+    wanted = TriageMailbox(space=harness.space, mailbox_id=box, max_messages=10)
+    assert len((await sorting.pending(wanted)).items) == 2
+    assert (await sorting.pending(wanted)).outcome is TriageOutcome.DAILY_LIMIT
+    # The day's two are used up. Three wait, untouched.
+    assert await of_box(2) == (True, 3)
+    assert await of_box(3) == (False, 3)
+    # What was sorted more than a day ago is no part of today's.
+    await harness.conn.execute(
+        "UPDATE mail_triage SET asked_at = $2 WHERE mailbox_id = $1 AND provider_id = 'm4'",
+        box,
+        gmail_fake.NOW - timedelta(days=2),
+    )
+    assert await of_box(2) == (False, 3)
+    # A mailbox that is not sorted has nothing waiting to be sorted.
+    mail_auth.change(box, triage=False)
+    assert await of_box(2) == (False, 0)
 
 
 async def test_a_reply_in_the_mailbox_and_a_mailbox_that_needs_the_owner_are_named_as_that(

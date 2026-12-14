@@ -63,6 +63,12 @@ class DigestMailbox(_Message):
     sorting: bool
     shadow: bool
     attention: Attention | None = None
+    # As many messages were sorted in the last 24 hours as a day allows, so sorting has
+    # stopped for now. A flood of mail does that.
+    day_limit_reached: bool = False
+    # New messages of the inbox the agent was never asked about. Nothing was done to
+    # them: they are in the inbox as they came.
+    unsorted: int = Field(default=0, ge=0)
 
 
 class DigestLine(_Message):

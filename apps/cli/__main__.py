@@ -489,6 +489,16 @@ def _digest_lines(digest: dict[str, Any]) -> list[str]:
         for m in needing:
             words = _ATTENTION.get(m["attention"]) or str(m["attention"])
             lines.append(f"  {m['mailbox_id']}: {words.format(id=m['mailbox_id'])}")
+    full = [m for m in digest["mailboxes"] if m.get("day_limit_reached")]
+    if full:
+        # Said where it is seen first. Before, only the worker's log knew.
+        lines += ["", "SORTING STOPPED FOR TODAY"]
+        for m in full:
+            lines.append(
+                f"  {m['mailbox_id']}: as much mail was sorted in the last 24 hours as one day"
+                f" allows. {m.get('unsorted', 0)} new message(s) wait unsorted, untouched in"
+                " the inbox. Sorting goes on by itself as the day moves on."
+            )
     if not any(m["sorting"] for m in digest["mailboxes"]):
         lines += ["", "No mailbox is sorted. Add `triage: true` for one in mailboxes.yaml."]
     for title, key in (
@@ -573,6 +583,9 @@ def _rules_line(line: dict[str, Any], category: str) -> str:
     did = ", ".join(words) or "nothing"
     if line.get("act_note") == "gone":
         did += " (then the message was gone from the mailbox)"
+    if line.get("act_note") == "kept_in_sight":
+        # Code's own decision, whatever the rules say for the category.
+        did += " (it reads like a security notice: left unread in the inbox)"
     if line["applied"]:
         return f"done: {did}"
     return f"shadow mode, nothing changed. Would be: {did}"

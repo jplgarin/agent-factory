@@ -4,7 +4,8 @@ how each mailbox is doing. Nothing here asks a provider or a model anything.
 """
 
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,13 +33,22 @@ from apps.worker.mail_digest_messages import (
 )
 from apps.worker.mail_messages import MailboxState, MailboxStatusRequest
 from apps.worker.mail_sync import MailSyncActivities
+from apps.worker.mail_triage import DAY, MAX_PER_DAY, NEW_FOR
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from core.mail.digest import digest_window
 from core.mail.sender import shown_sender
 from core.mail.triage import TriageState
 from db.digest import shadow_entries
-from db.triage import DRAFT_ASKED, DRAFTED, TriageRecord, drafted_texts, records
+from db.triage import (
+    DRAFT_ASKED,
+    DRAFTED,
+    TriageRecord,
+    asked_since,
+    drafted_texts,
+    records,
+    unsorted_count,
+)
 
 # A sync that has not done its work for this long is something for the owner to see.
 STALE_AFTER = timedelta(days=1)
@@ -58,6 +68,15 @@ def attention(state: MailboxState, now: datetime) -> Attention | None:
     if now - state.last_ok_at > STALE_AFTER:
         return Attention.SYNC_STALE
     return None
+
+
+@dataclass(frozen=True)
+class Backlog:
+    """What of a mailbox's new mail the agent has not been asked about, and whether that
+    is because the day's sorting is used up."""
+
+    day_limit_reached: bool = False
+    unsorted: int = 0
 
 
 def _reply(record: TriageRecord, in_mailbox: Collection[tuple[str, str]]) -> ReplyState | None:
@@ -98,6 +117,7 @@ def build_digest(
     now: datetime,
     in_mailbox: Collection[tuple[str, str]] = (),
     cut: bool = False,
+    backlog: Mapping[str, Backlog] | None = None,
 ) -> MailDigest:
     """One day of a space's mail as the record has it. What needs the owner comes first
     in each list: the higher priority, and of two the same, the one that came earlier."""
@@ -143,8 +163,11 @@ def build_digest(
                 sorting=state.triage,
                 shadow=state.shadow,
                 attention=attention(state, now),
+                day_limit_reached=waits.day_limit_reached,
+                unsorted=waits.unsorted,
             )
             for state in states
+            for waits in [(backlog or {}).get(state.mailbox_id, Backlog())]
         ),
         waiting_for_reply=first(waiting),
         urgent=first(urgent),
@@ -171,12 +194,15 @@ class MailDigestActivities:
         space: Space,
         engine: AsyncEngine,
         sync: MailSyncActivities,
+        max_per_day: int = MAX_PER_DAY,
         now: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._space = space
         self._engine = engine
         # How each mailbox is doing is asked of the sync, as `af mailboxes` asks it.
         self._sync = sync
+        # The same number the sorting stops at (MailTriageActivities).
+        self._max_per_day = max_per_day
         self._now = now
 
     def all(self) -> Sequence[Callable[..., Any]]:
@@ -202,6 +228,21 @@ class MailDigestActivities:
                 self._space,
                 [(r.mailbox_id, r.draft_key) for r in found if r.draft_key is not None],
             )
+            # As the sorting itself counts them, at this moment: what it asked about in
+            # the last 24 hours, and what of the mail it still takes it has not asked about.
+            backlog = {
+                state.mailbox_id: Backlog(
+                    day_limit_reached=await asked_since(
+                        conn, self._space, state.mailbox_id, now - DAY
+                    )
+                    >= self._max_per_day,
+                    unsorted=await unsorted_count(
+                        conn, self._space, state.mailbox_id, received_after=now - NEW_FOR
+                    ),
+                )
+                for state in states.mailboxes
+                if state.triage
+            }
         made = build_digest(
             self._space,
             since,
@@ -211,6 +252,7 @@ class MailDigestActivities:
             now=now,
             in_mailbox={key for key, draft in drafts.items() if draft.in_mailbox},
             cut=len(found) > MAX_DIGEST_MESSAGES,
+            backlog=backlog,
         )
         return made.model_copy(update={"configured": states.configured})
 

@@ -51,7 +51,7 @@ from core.domain.space import Space
 from core.domain.task import RunStatus
 from core.jobs.detect import is_candidate
 from core.jobs.reading import Reading, reading_brief_for
-from core.jobs.track import Happened, company_key, link, role_key, standing
+from core.jobs.track import Happened, company_key, doubtful, link, role_key, standing
 from core.mail.models import MessageContent
 from core.mail.provider import (
     MailAuthError,
@@ -70,6 +70,7 @@ from db.jobs import (
     lock_linking,
     not_yet_scanned,
     note_scanned,
+    parties_of,
     read_since,
     scanned_until,
     store_reading,
@@ -324,7 +325,7 @@ class JobTrackerActivities:
                 return ReadingStored()
             application_id, needs_review = None, False
             if reading.is_job_related:
-                thread_id, _ = waits
+                thread_id, sent_by_owner = waits
                 same_thread = await thread_application(
                     conn, self._space, request.mailbox_id, thread_id
                 )
@@ -332,6 +333,21 @@ class JobTrackerActivities:
                 known = await applications_of(conn, self._space, company) if company else []
                 linked = link(reading, same_thread, known)
                 application_id, needs_review = linked.application, linked.needs_review
+                if not sent_by_owner and (linked.new or application_id is not None):
+                    # Read from the copy by this code. The reading says what the message
+                    # claims, and anyone can write a message that names a company.
+                    message = await get_message(
+                        conn, self._space, request.mailbox_id, request.provider_id
+                    )
+                    if message is not None:
+                        earlier = (
+                            None
+                            if application_id is None
+                            else await parties_of(conn, self._space, application_id)
+                        )
+                        needs_review = needs_review or doubtful(
+                            reading.event, message.sender, message.sender_check, earlier, company
+                        )
                 if linked.new:
                     application_id = uuid4()
                     await add_application(
