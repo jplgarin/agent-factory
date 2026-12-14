@@ -42,9 +42,12 @@ backup-drill: ## Restore the latest backup into a scratch database, check it and
 backup-list: ## The backups in AF_BACKUP_DIR_HOST
 	bash scripts/backup.sh list
 
+# Each space's gateway token, read out of .env for one command and given to nothing else.
+token = $$(grep -E '^AF_GATEWAY_TOKEN_$(1)=' .env | head -n 1 | cut -d= -f2-)
+
 audit-check: ## Recompute both audit logs and compare them with what was written down outside the database
-	uv run af --space personal audit verify
-	uv run af --space synaption audit verify
+	AF_GATEWAY_TOKEN_PERSONAL="$(call token,PERSONAL)" uv run af --space personal audit verify
+	AF_GATEWAY_TOKEN_SYNAPTION="$(call token,SYNAPTION)" uv run af --space synaption audit verify
 	bash scripts/backup.sh anchors
 
 llm-smoke: ## One live model call through the runtime (needs AF_ANTHROPIC_API_KEY, costs under a cent)
