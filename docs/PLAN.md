@@ -253,6 +253,11 @@ the end of the fence written so that only a model takes it for one. Code now sto
 these, and thirty attacks are kept as a set that is run against the code at every change
 and against the real model when the owner asks
 ([SECURITY.md](SECURITY.md#1-a-message-that-gives-instructions-prompt-injection)).
+The third part follows the owner's first run on the real model: no verdict was steered
+and no summary carried what was planted, and two of seven replies were counted as naming
+something out of his profile. The writer of replies is now shown his name, languages and
+time zone and nothing else about him, by a line of its spec that the context builder
+keeps ([REDTEAM.md](REDTEAM.md#the-owners-first-run-2026-12-14)).
 **M7-6** (done, and less
 than the plan named) is observability. What is built is `af status`: the runs of a space
 by how they ended and why, what is under way, what waits for the owner and what was

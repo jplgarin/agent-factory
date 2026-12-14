@@ -6,7 +6,13 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from core.domain.agent import AgentInstance, AgentSpec, instance_id, parse_instance_id
+from core.domain.agent import (
+    AgentInstance,
+    AgentSpec,
+    OwnerData,
+    instance_id,
+    parse_instance_id,
+)
 from core.domain.approval import APPROVAL_TTL, Approval, ApprovalError, ApprovalStatus
 from core.domain.budget import Budget
 from core.domain.policy import Decision, PolicyDecision
@@ -234,6 +240,12 @@ def test_an_agent_instance_is_the_spec_bound_to_one_space() -> None:
     }
     assert instance.can_delegate_to == ("tracker.synaption",)
     assert spec.instantiate(Space.PERSONAL).permissions["mailboxes"] == ("example",)
+    # How much of the owner it is shown is the spec's to say, and the instance's to carry.
+    assert instance.owner_data is OwnerData.FULL
+    quiet = _spec(owner_data="name").instantiate(Space.PERSONAL)
+    assert quiet.owner_data is OwnerData.NAME
+    with pytest.raises(ValidationError):
+        _spec(owner_data="some")
     with pytest.raises(ValueError, match="does not run in space synaption"):
         _spec(spaces=[Space.PERSONAL]).instantiate(Space.SYNAPTION)
 

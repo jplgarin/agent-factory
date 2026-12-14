@@ -22,7 +22,7 @@ from apps.worker.messages import (
     ToolCall,
 )
 from core.audit.chain import AuditEventDraft, AuditEventType
-from core.domain.agent import AgentSpec
+from core.domain.agent import AgentSpec, OwnerData
 from core.domain.approval import ApprovalStatus
 from core.domain.space import Space
 from core.domain.task import RunStatus
@@ -34,6 +34,7 @@ from core.memory.embedding import FakeEmbeddingProvider
 from core.memory.models import MemoryDraft, MemoryKind, MemorySource, SourceKind, Trust
 from core.memory.service import MemoryWriter
 from core.orchestration.brief import TaskBrief
+from core.orchestration.registry import AgentRegistry
 from core.runtime.budget import RunUsage
 from core.runtime.ports import ToolUnavailableError
 from core.runtime.state import CallTool, LLMPurpose, RequestApproval, RunResult
@@ -240,6 +241,49 @@ async def test_a_clean_run_is_not_shown_untrusted_memory_and_a_tainted_one_is(
     assert tainted.context is not None
     assert "unpaid" in tainted.context.blocks[3].text
     assert tainted.context.contains_untrusted is True
+
+
+async def test_an_agent_shown_only_the_owners_name_is_given_nothing_else_about_him(
+    bench: Bench,
+) -> None:
+    """The writer of a reply is such an agent (agents/email_writer/spec.yaml). Whatever a
+    message gets out of it, the profile's facts and the space's memory are not in it."""
+    marker = uuid.uuid4().hex
+    folder = bench.config_dir / "spaces" / bench.space.value
+    (folder / "profile.yaml").write_text(
+        "name: Alex Example\nrole: Founder of Example Works\nlanguages: [en]\n"
+        "timezone: Europe/Madrid\nfacts:\n  - Lives on Calle de Ejemplo in Madrid.\n"
+    )
+    await _remember(bench, f"zebra {marker} the owner banks with Example Bank", Trust.TRUSTED)
+    await _remember(bench, f"zebra {marker} an email said he moved", Trust.UNTRUSTED)
+    brief = TaskBrief(objective=f"zebra {marker} bank", topic="mail")
+    whole = _text(await begun(bench, brief=brief, tainted_brief=True))
+    assert "Founder of Example Works" in whole
+    assert "Calle de Ejemplo" in whole
+    assert "Example Bank" in whole
+
+    quiet = AgentSpec.model_validate(EMAIL.model_dump() | {"owner_data": OwnerData.NAME})
+    _swap(bench, agents=AgentRegistry(bench.space, (quiet,), {}))
+    request, run_id, plan = await begun(bench, brief=brief, tainted_brief=True)
+    shown = _text((request, run_id, plan))
+    assert "Name: Alex Example" in shown
+    assert "Timezone: Europe/Madrid" in shown
+    for private in ("Founder", "Example Works", "Calle", "Example Bank", "he moved"):
+        assert private not in shown
+    assert plan.context is not None
+    assert (plan.context.memories, plan.context.episodes) == ((), ())
+    event = await bench.row(
+        "SELECT payload::jsonb ->> 'owner_data' AS owner_data FROM audit_events"
+        " WHERE run_id = $1 AND event_type = 'context_assembled'",
+        run_id,
+    )
+    assert event["owner_data"] == "name"
+
+
+def _text(begun_run: tuple[RunRequest, uuid.UUID, RunPlan]) -> str:
+    context = begun_run[2].context
+    assert context is not None
+    return "\n".join(block.text for block in context.blocks)
 
 
 # Recording transitions

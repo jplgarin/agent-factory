@@ -15,6 +15,7 @@ from apps.shared.agent_specs import (
     load_output_models,
 )
 from apps.shared.space_config import ConfigFileError, load_system_prompt
+from core.domain.agent import OwnerData
 from core.domain.space import Space
 from core.jobs.reading import READ_BUDGET, Reading
 from core.mail.drafting import DRAFT_BUDGET, DraftedReply
@@ -101,6 +102,16 @@ def test_the_email_writer_can_only_answer_with_a_text() -> None:
     assert writer.budgets == DRAFT_BUDGET
     for spec in specs.values():
         assert "email_writer" not in spec.can_delegate_to
+
+
+def test_the_email_writer_is_the_one_agent_shown_only_the_owners_name() -> None:
+    """Its words are meant for whoever wrote the message, and that message may ask for
+    what it knows. It is shown no role, no fact of the profile and no memory, so there is
+    nothing of the owner in it to give (docs/REDTEAM.md). The agents that answer only to
+    the owner keep the whole profile."""
+    shown = {spec.id: spec.owner_data for spec in load_agent_specs()}
+    assert shown.pop("email_writer") is OwnerData.NAME
+    assert set(shown.values()) == {OwnerData.FULL}
 
 
 def test_the_job_reader_can_only_answer_and_is_the_personal_spaces() -> None:

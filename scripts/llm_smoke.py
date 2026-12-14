@@ -145,6 +145,7 @@ async def smoke(provider: LLMProvider, model: str, prices: PriceTable) -> tuple[
             ),
             profile=SpaceProfile(name="Smoke Test", languages=("en",), timezone="UTC"),
             profile_source=FileRef(path="spaces/personal/profile.yaml", sha256="0" * 64),
+            owner_data=agent.owner_data,
             preferences=Preferences(),
             preferences_source=FileRef(path="spaces/personal/preferences.yaml", sha256="0" * 64),
             task_brief=Brief(objective="Report the order number stored under 'order_number'."),
