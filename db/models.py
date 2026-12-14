@@ -321,6 +321,7 @@ class MailSyncStateRow(Base):
         CheckConstraint(MAILBOX_ID_CHECK, name="mailbox_id_shape"),
         CheckConstraint("phase IN ('full', 'incremental')", name="phase_known"),
         CheckConstraint("phase = 'full' OR cursor IS NOT NULL", name="incremental_has_cursor"),
+        CheckConstraint("window_days BETWEEN 1 AND 3650", name="window_days_range"),
         CheckConstraint(
             "char_length(cursor) <= 200 AND char_length(page) <= 2000"
             " AND char_length(last_outcome) <= 100 AND char_length(last_detail) <= 100",
@@ -334,6 +335,8 @@ class MailSyncStateRow(Base):
     cursor: Mapped[str | None] = mapped_column(Text)
     page: Mapped[str | None] = mapped_column(Text)
     full_started_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    # How far back, in days, the full pass that led to this state looked.
+    window_days: Mapped[int] = mapped_column(Integer, server_default=text("30"))
     last_run_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     # The last run that ended without an error.
     last_ok_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)

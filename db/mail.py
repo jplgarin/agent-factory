@@ -18,7 +18,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from core.domain.space import Space
-from core.mail.models import MailAction, MessageMeta, SyncPhase, SyncState
+from core.mail.models import DEFAULT_WINDOW_DAYS, MailAction, MessageMeta, SyncPhase, SyncState
 from db.models import (
     MailActionRow,
     MailDraftRow,
@@ -45,6 +45,8 @@ class SyncSummary:
     last_detail: str | None
     # The server refused the credential, and the sync leaves the mailbox alone.
     refused: bool = False
+    # How far back, in days, the mailbox has been copied from.
+    window_days: int = DEFAULT_WINDOW_DAYS
 
 
 def _own(space: Space, mailbox_id: str) -> ColumnElement[bool]:
@@ -64,6 +66,7 @@ async def load_state(conn: AsyncConnection, space: Space, mailbox_id: str) -> Sy
                 MailSyncStateRow.cursor,
                 MailSyncStateRow.page,
                 MailSyncStateRow.full_started_at,
+                MailSyncStateRow.window_days,
             ).where(MailSyncStateRow.space == space, MailSyncStateRow.mailbox_id == mailbox_id)
         )
     ).one_or_none()
@@ -74,6 +77,7 @@ async def load_state(conn: AsyncConnection, space: Space, mailbox_id: str) -> Sy
         cursor=row.cursor,
         page=row.page,
         full_started_at=row.full_started_at,
+        window_days=row.window_days,
     )
 
 
@@ -85,6 +89,7 @@ async def save_state(
         "cursor": state.cursor,
         "page": state.page,
         "full_started_at": state.full_started_at,
+        "window_days": state.window_days,
     }
     await conn.execute(
         insert(MailSyncStateRow)
@@ -132,6 +137,7 @@ async def sync_summaries(conn: AsyncConnection, space: Space) -> dict[str, SyncS
             MailSyncStateRow.last_outcome,
             MailSyncStateRow.last_detail,
             MailSyncStateRow.refused_at,
+            MailSyncStateRow.window_days,
         ).where(MailSyncStateRow.space == space)
     )
     return {
@@ -142,6 +148,7 @@ async def sync_summaries(conn: AsyncConnection, space: Space) -> dict[str, SyncS
             last_outcome=row.last_outcome,
             last_detail=row.last_detail,
             refused=row.refused_at is not None,
+            window_days=row.window_days,
         )
         for row in rows
     }

@@ -10,7 +10,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from core.domain.mail import MAILBOX_ID_PATTERN, MailProviderKind
 from core.domain.space import Space
-from core.mail.models import SyncPhase
+from core.mail.models import DEFAULT_WINDOW_DAYS, SyncPhase
 
 SYNC_WORKFLOW = "MailSync"
 STATUS_WORKFLOW = "MailboxStatus"
@@ -86,6 +86,8 @@ class MailboxSynced(_Message):
     gone: int = 0
     # The provider had lost track of changes, and a full sync was started again.
     resynced: bool = False
+    # The owner asked to look further back, and the copy was begun again from there.
+    widened: bool = False
     # The provider's own word for what went wrong, where it gave one.
     detail: str | None = Field(default=None, max_length=80)
 
@@ -139,6 +141,8 @@ class MailboxState(_Message):
     last_detail: str | None = None
     # Messages kept and not gone.
     messages: int = 0
+    # How far back, in days, the mailbox has been copied from (AF_MAIL_WINDOW_DAYS).
+    window_days: int = DEFAULT_WINDOW_DAYS
     # Of those, how many carry each verdict of the provider on their sender
     # (core.mail.models.SenderCheck). The rest carry none: it was not read for them.
     sender_checks: dict[str, int] = Field(default_factory=dict[str, int])

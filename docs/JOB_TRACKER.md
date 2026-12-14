@@ -169,8 +169,10 @@ record. The `CV` column of the report is there for him to fill in for those.
 
 ## Looking back
 
-The first time, the tracker goes through all the mail the copy holds from `since` on, or
-all of it. It looks at 5000 messages a start, which costs nothing, and has the reader
+The first time, the tracker goes through all the mail **the copy holds** from `since` on,
+or all of it. The copy is the limit: mail older than the sync's window was never copied,
+so `since` alone reaches nothing. To look further back, raise the window first
+([MAIL_SYNC.md](MAIL_SYNC.md#how-far-back)) and set `since` to the same day or later. It looks at 5000 messages a start, which costs nothing, and has the reader
 read 10 a start and at most 300 a day for one mailbox, the oldest first. `af jobs` says
 how many still wait. A message costs at most 0.10 USD by the reader's budget and in
 practice about a cent.

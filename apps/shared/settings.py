@@ -5,6 +5,7 @@ from pydantic import DirectoryPath, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.domain.space import Space
+from core.mail.models import DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
@@ -71,6 +72,10 @@ class WorkerSettings(Settings):
     # A folder of the owner's computer that reports are written into (the job
     # applications, SPEC 5.4). Without one no report is written.
     reports_dir: Path | None = None
+    # How far back a mailbox is copied, in days (docs/MAIL_SYNC.md). What is older than
+    # this was never copied, so no tool, no digest and no job tracker can find it.
+    # Raising it has the mailbox copied again from the new day on, once.
+    mail_window_days: int = Field(default=DEFAULT_WINDOW_DAYS, ge=1, le=MAX_WINDOW_DAYS)
 
     @field_validator(
         "anthropic_api_key",

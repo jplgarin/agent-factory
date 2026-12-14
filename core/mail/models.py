@@ -18,6 +18,11 @@ MAX_LABELS = 100
 MAX_CURSOR_CHARS = 200
 MAX_PAGE_CHARS = 2000
 MAX_STAMP_CHARS = 64
+# How far back a mailbox is copied, unless the owner says further (AF_MAIL_WINDOW_DAYS).
+DEFAULT_WINDOW_DAYS = 30
+# As far back as he may ask for. Ten years of one mailbox is already more than this
+# system is built to hold.
+MAX_WINDOW_DAYS = 3650
 # The text of one message, as it is handed to a tool. Longer mail is cut.
 MAX_BODY_CHARS = 100_000
 MAX_ATTACHMENTS = 50
@@ -184,3 +189,8 @@ class SyncState(BaseModel):
     # Where the listing under way continues.
     page: str | None = Field(default=None, max_length=MAX_PAGE_CHARS)
     full_started_at: AwareDatetime | None = None
+    # How far back, in days, the full pass that led to this state looked. A state stored
+    # before this field existed carries the only value it could have had, 30. When the
+    # owner asks for further back than this, the mailbox is copied again from there
+    # (core.mail.sync.sync_mailbox).
+    window_days: int = Field(default=DEFAULT_WINDOW_DAYS, ge=1, le=MAX_WINDOW_DAYS)

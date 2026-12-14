@@ -576,6 +576,7 @@ class MailSyncActivities:
                 stored=report.stored,
                 gone=report.gone,
                 resynced=report.resynced,
+                widened=report.widened,
             )
         finally:
             if imap is not None:
@@ -620,6 +621,7 @@ class MailSyncActivities:
             stored=synced.stored,
             gone=synced.gone,
             resynced=synced.resynced,
+            widened=synced.widened,
         )
         return synced
 
@@ -657,6 +659,7 @@ class MailSyncActivities:
                     last_outcome=summary.last_outcome if summary else None,
                     last_detail=summary.last_detail if summary else None,
                     messages=counts.get(mailbox.id, 0),
+                    window_days=summary.window_days if summary else self._limits.window.days,
                     sender_checks=checks.get(mailbox.id, {}),
                     shadow=mailbox.shadow,
                     sending=mailbox.sending,

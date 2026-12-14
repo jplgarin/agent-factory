@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from core.mail.models import MessageMeta, SyncPhase, SyncState
+from core.mail.models import DEFAULT_WINDOW_DAYS, MessageMeta, SyncPhase, SyncState
 from core.mail.provider import (
     CursorExpiredError,
     MailProvider,
@@ -30,8 +30,9 @@ from core.mail.provider import (
 
 @dataclass(frozen=True)
 class SyncLimits:
-    # How far back a full sync looks.
-    window: timedelta = timedelta(days=30)
+    # How far back a full sync looks. The owner's own setting (AF_MAIL_WINDOW_DAYS):
+    # what is older than this was never copied, so nothing can find it.
+    window: timedelta = timedelta(days=DEFAULT_WINDOW_DAYS)
     # Messages fetched in one run before it stops at the end of the page it is on.
     max_fetches: int = 100
     # Pages of an incremental sync in one run. A page with nothing to fetch still counts.
@@ -81,6 +82,8 @@ class SyncReport:
     gone: int = 0
     # The provider had lost track of changes, and a full sync was started again.
     resynced: bool = False
+    # The copy was begun again because the owner asked to look further back.
+    widened: bool = False
     # Times a listing was started again because the provider no longer took its page token.
     relisted: int = 0
     # There is more to do than one run may do. The next run continues.
@@ -133,7 +136,12 @@ async def _full_page(
             # Every one of them is new to the copy, and the old ones will not be found.
             # (With a record of changes a full sync always begins without a cursor.)
             report.resynced = True
-        state = SyncState(phase=SyncPhase.FULL, cursor=cursor, full_started_at=now)
+        state = SyncState(
+            phase=SyncPhase.FULL,
+            cursor=cursor,
+            full_started_at=now,
+            window_days=limits.window.days,
+        )
         await store.save_state(state)
     started = state.full_started_at or now
     # What this sync has seen is told apart by time. A clock that was set back between two
@@ -164,9 +172,9 @@ async def _full_page(
     )
     # With a record of changes, the run goes on to follow it. Without one, the mailbox
     # is up to date until the next pass.
-    return SyncState(phase=SyncPhase.INCREMENTAL, cursor=state.cursor), (
-        not provider.follows_changes
-    )
+    return SyncState(
+        phase=SyncPhase.INCREMENTAL, cursor=state.cursor, window_days=state.window_days
+    ), (not provider.follows_changes)
 
 
 async def _incremental_page(
@@ -180,7 +188,11 @@ async def _incremental_page(
     report.gone += await store.mark_gone(changes.removed, now=now)
     if changes.next_page is not None:
         return state.model_copy(update={"page": changes.next_page}), False
-    return SyncState(phase=SyncPhase.INCREMENTAL, cursor=changes.cursor or state.cursor), True
+    return SyncState(
+        phase=SyncPhase.INCREMENTAL,
+        cursor=changes.cursor or state.cursor,
+        window_days=state.window_days,
+    ), True
 
 
 async def sync_mailbox(
@@ -197,6 +209,13 @@ async def sync_mailbox(
     the state stored last says where the next run continues."""
     report = SyncReport(state=state)
     pages = 0
+    if state.window_days < limits.window.days:
+        # The owner asks for further back than this mailbox was copied from. What is
+        # older was never in the copy, so nothing has ever looked at it: the mailbox is
+        # copied again from the new day on. The rows already there are kept and
+        # refreshed. Narrowing the window changes nothing and deletes nothing.
+        state = SyncState()
+        report.widened = True
     if (
         not provider.follows_changes
         and state.full_started_at is not None

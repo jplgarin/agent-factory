@@ -43,7 +43,7 @@ class MailSyncWorkflow:
     @workflow.run
     async def run(self, request: SyncMailbox) -> MailboxSynced:
         fetched = stored = gone = 0
-        resynced = False
+        resynced = widened = False
         outcome, detail = SyncOutcome.MORE, None
         started = workflow.time()
         # A sync that was started before runs were bounded by time goes on as it began.
@@ -70,6 +70,7 @@ class MailSyncWorkflow:
                 gone + synced.gone,
             )
             resynced = resynced or synced.resynced
+            widened = widened or synced.widened
             outcome, detail = synced.outcome, synced.detail
             if outcome is not SyncOutcome.MORE:
                 break
@@ -79,6 +80,7 @@ class MailSyncWorkflow:
             stored=stored,
             gone=gone,
             resynced=resynced,
+            widened=widened,
             detail=detail,
         )
 

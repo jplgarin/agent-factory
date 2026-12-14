@@ -1,12 +1,13 @@
 """What a worker process is built from (apps/worker/assembly.py)."""
 
 from contextlib import AsyncExitStack
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 import structlog
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from apps.shared.job_tracker import OFF
 from apps.shared.mailboxes import load_mailboxes
@@ -171,6 +172,24 @@ async def test_a_workers_tools_are_the_mail_tools_served_inside_it(space: Space)
             )
         finally:
             await engine.dispose()
+
+
+async def test_how_far_back_a_mailbox_is_copied_is_the_owners_setting() -> None:
+    """`AF_MAIL_WINDOW_DAYS`. Thirty days unless he says further back."""
+    engine = build_engine(_settings())
+    async with httpx.AsyncClient() as http:
+        try:
+            sync = build_mail_sync(_settings(), engine, http)
+            assert sync._limits.window == timedelta(days=30)  # pyright: ignore[reportPrivateUsage]
+            further = build_mail_sync(_settings(mail_window_days=240), engine, http)
+            window = further._limits.window  # pyright: ignore[reportPrivateUsage]
+            assert window == timedelta(days=240)
+        finally:
+            await engine.dispose()
+    with pytest.raises(ValidationError):
+        _settings(mail_window_days=0)
+    with pytest.raises(ValidationError):
+        _settings(mail_window_days=3651)
 
 
 async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailboxes() -> None:
