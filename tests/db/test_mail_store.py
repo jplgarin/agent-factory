@@ -227,7 +227,7 @@ async def test_what_differs_is_recorded_apart(
     engine: AsyncEngine, worker: asyncpg.Connection, box: str
 ) -> None:
     async with engine.begin() as conn:
-        for action, labels, shadow, message in (
+        for action, labels, shadow, message_id in (
             (MailAction.ARCHIVE, (), True, "m1"),
             # The same on another message, and for real where it was only recorded.
             (MailAction.ARCHIVE, (), True, "m2"),
@@ -239,7 +239,7 @@ async def test_what_differs_is_recorded_apart(
             # Other labels: another row.
             (MailAction.APPLY_LABELS, ("AF/finance",), True, "m1"),
         ):
-            await record_action(conn, OWN, box, message, action, labels=labels, shadow=shadow)
+            await record_action(conn, OWN, box, message_id, action, labels=labels, shadow=shadow)
     rows = await _actions(worker, box)
     assert [(r["provider_id"], r["action"], r["labels"], r["shadow"]) for r in rows] == [
         ("m1", "apply_labels", ["AF/finance"], True),
