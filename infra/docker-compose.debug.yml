@@ -1,0 +1,33 @@
+# Added to the stack by `make up-debug` (compose.debug.yaml), and by CI for the tests that
+# run against the built stack. It publishes, on the machine itself only, what the ordinary
+# stack keeps to its own network: the database, Redis, Temporal and Temporal's web page.
+#
+# Temporal and its web page ask nobody who they are. While this is up, any program on
+# the machine, and a web page that gets a browser to call 127.0.0.1, can read the briefs
+# of the last days and start workflows. Not for a machine that runs the owner's mail
+# day to day (docs/SECURITY.md, docs/RUNBOOK.md).
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${AF_POSTGRES_PORT:-5432}:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:${AF_REDIS_PORT:-6379}:6379"
+
+  temporal:
+    ports:
+      - "127.0.0.1:${AF_TEMPORAL_PORT:-7233}:7233"
+
+  temporal-ui:
+    image: temporalio/ui:2.60.1@sha256:f062bec6eee6cda24a485ebeb36ae89f0927370f92b4c9df84b3c15be9fc338e
+    restart: unless-stopped
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      # For looking. What changes a workflow is done from the command line.
+      TEMPORAL_DISABLE_WRITE_ACTIONS: "true"
+    ports:
+      - "127.0.0.1:${AF_TEMPORAL_UI_PORT:-8080}:8080"

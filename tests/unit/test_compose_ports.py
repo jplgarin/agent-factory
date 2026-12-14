@@ -6,7 +6,12 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPOSE_FILES = [ROOT / "compose.yaml", ROOT / "infra" / "docker-compose.yml"]
+COMPOSE_FILES = [
+    ROOT / "compose.yaml",
+    ROOT / "compose.debug.yaml",
+    ROOT / "infra" / "docker-compose.yml",
+    ROOT / "infra" / "docker-compose.debug.yml",
+]
 IPV4_PREFIX = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){3}):")
 LOOPBACK = {"127.0.0.1"}
 
@@ -37,10 +42,27 @@ def test_every_published_port_binds_loopback(path: Path) -> None:
     assert port_violations(compose) == []
 
 
-def test_main_compose_publishes_ports() -> None:
+def test_the_stack_publishes_the_gateway_and_nothing_else() -> None:
+    """The gateway asks every caller for a token. Temporal asks nobody: whoever reaches it
+    reads the briefs of the last days and starts workflows. So the gateway is the one
+    port of the stack the machine can reach (docs/SECURITY.md)."""
     compose = yaml.safe_load((ROOT / "infra" / "docker-compose.yml").read_text())
-    published = [s for s in compose["services"].values() if s.get("ports")]
-    assert published, "the check above would pass vacuously"
+    published = {name for name, s in compose["services"].items() if s.get("ports")}
+    assert published == {"gateway"}
+    # Temporal's web page is no part of the ordinary stack at all.
+    assert "temporal-ui" not in compose["services"]
+    assert yaml.safe_load((ROOT / "compose.yaml").read_text())["include"] == [
+        {"path": "infra/docker-compose.yml", "project_directory": "."}
+    ]
+
+
+def test_the_debug_stack_is_the_one_that_publishes_the_rest() -> None:
+    debug = yaml.safe_load((ROOT / "infra" / "docker-compose.debug.yml").read_text())
+    published = {name for name, s in debug["services"].items() if s.get("ports")}
+    assert published == {"postgres", "redis", "temporal", "temporal-ui"}
+    # Looking only: the page offers no way to change a workflow.
+    ui = debug["services"]["temporal-ui"]["environment"]
+    assert ui["TEMPORAL_DISABLE_WRITE_ACTIONS"] == "true"
 
 
 @pytest.mark.parametrize(

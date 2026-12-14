@@ -642,6 +642,10 @@ _SEND_SENTENCES = {
         " See `af mailboxes`."
     ),
     "no_answer": "NOT SENT: the provider did not answer{detail}. Try again later.",
+    "not_ordered": (
+        "NOT SENT: the worker found no order of yours for this draft. Ask again:"
+        " an order stands for a few minutes and is used once."
+    ),
 }
 
 

@@ -239,6 +239,13 @@ and a database built under the older one cannot be copied until its indexes are 
 which stopped `make backup-drill`. `scripts/collation.sh` names such databases and
 rebuilds them, the drill refuses to start while one is in that state and says what to
 run, and the upgrade test now does what the drill does, so CI meets it first next time.
+**Red team, 2026-12-14.** The owner asked for the mail
+agent to be attacked before it leaves shadow mode. The first part closes what was open
+at the edge of the stack: Temporal and its web page were published on the machine and
+ask nobody who they are, and a worker sent a draft for whoever started the workflow and
+named its seal. Now only the gateway is published, and a worker sends nothing without an
+order that only the gateway's role can write
+([SECURITY.md](SECURITY.md#6-someone-reaches-the-stack-from-the-same-machine)).
 **M7-6** (done, and less
 than the plan named) is observability. What is built is `af status`: the runs of a space
 by how they ended and why, what is under way, what waits for the owner and what was
@@ -295,7 +302,7 @@ in the milestone named.
 | M7-1 (done) | Retention: clear `tool_effects.output` and `runs.result` after 30 days, like message bodies. Both can hold text that came from email. Done, and wider than asked: the brief of a task (`tasks.input`) holds the whole message a triage or a job reading was given, and nothing cleared it. One function clears those three, the drafted texts, decided approvals' arguments and the episodes of tainted runs, and the retention role can do nothing but call it ([RETENTION.md](RETENTION.md)). | M4a |
 | M7-4 (done) | Close runs whose workflow was ended from outside Temporal's normal path (terminated), which today stay as `running`. Done: each worker asks Temporal about its space's open runs every ten minutes and closes the ones whose workflow is over or unknown ([DURABILITY.md](DURABILITY.md#runs-whose-workflow-is-gone)). | M4a |
 | Later | Pin the Temporal test servers the tests download, or build them into a test image. Not done in M7: which version is downloaded could not be checked where this was built. | M4a |
-| First deployment | Cap the size of a request body at Caddy, in front of the gateway. The gateway reads a body before it knows who is calling ([GATEWAY.md](GATEWAY.md#limits)). There is no Caddy until something is deployed; the gateway answers the machine itself only ([SECURITY.md](SECURITY.md#6-someone-calls-the-gateway)). | M4b |
+| First deployment | Cap the size of a request body at Caddy, in front of the gateway. The gateway reads a body before it knows who is calling ([GATEWAY.md](GATEWAY.md#limits)). There is no Caddy until something is deployed; the gateway answers the machine itself only ([SECURITY.md](SECURITY.md#6-someone-reaches-the-stack-from-the-same-machine)). | M4b |
 | M7-5 (done) | RUNBOOK: how to pause, what a pause does not stop, and stopping a worker container to cut a call in flight ([RUNBOOK.md](RUNBOOK.md#stop-the-agents-now)). | M4b |
 | M7-5 (written down) | From the first deploy on, a change to the workflow's code needs a version marker (`workflow.patched`) so that runs under way replay. Until then no run exists anywhere and the workflow is changed freely, as M4b did. The system now runs on the owner's machine, so this applies: [RUNBOOK.md](RUNBOOK.md#updating-the-code) says to let runs end before such an update, and a change that cannot wait carries the marker. | M4b |
 | M5a-2 (done) | When Google refuses a stored token, set `mailbox_credentials.refused_at`, stop syncing that mailbox and say so. Never retry a refused token in a loop ([MAIL_SYNC.md](MAIL_SYNC.md#when-google-refuses-the-stored-token)). | M5a-1 |

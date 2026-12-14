@@ -30,6 +30,11 @@ x-app-env: &app-env
   AF_REDIS_URL: redis://:${REDIS_PASSWORD:?run make setup}@redis:6379/0
   AF_TEMPORAL_ADDRESS: temporal:7233
 
+# The gateway is the one door: the only port published on the machine, and it asks for a
+# token. The database, Redis and Temporal answer the containers of this file and nobody
+# else. Temporal asks nobody who they are, and whoever reaches it can read the briefs of
+# the last days and start workflows, so it is not published (docs/SECURITY.md).
+# `make up-debug` publishes them on the machine itself, for the tests and for looking.
 services:
   postgres:
     image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
@@ -38,8 +43,6 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: agent_factory
-    ports:
-      - "127.0.0.1:${AF_POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -56,8 +59,6 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       REDISCLI_AUTH: ${REDIS_PASSWORD}
-    ports:
-      - "127.0.0.1:${AF_REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -87,8 +88,6 @@ services:
       <<: *postgres-env
       BIND_ON_IP: 0.0.0.0
       DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
-    ports:
-      - "127.0.0.1:${AF_TEMPORAL_PORT:-7233}:7233"
     volumes:
       - ./infra/temporal/dynamicconfig:/etc/temporal/config/dynamicconfig:ro
     healthcheck:
@@ -110,17 +109,6 @@ services:
     volumes:
       - ./infra/temporal:/af:ro
     entrypoint: ["/bin/sh", "/af/create-namespaces.sh"]
-
-  temporal-ui:
-    image: temporalio/ui:2.60.1@sha256:f062bec6eee6cda24a485ebeb36ae89f0927370f92b4c9df84b3c15be9fc338e
-    restart: unless-stopped
-    depends_on:
-      temporal:
-        condition: service_healthy
-    environment:
-      TEMPORAL_ADDRESS: temporal:7233
-    ports:
-      - "127.0.0.1:${AF_TEMPORAL_UI_PORT:-8080}:8080"
 
   db-roles:
     image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30

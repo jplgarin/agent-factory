@@ -27,6 +27,7 @@ What keeps a message from going out twice:
 
 import asyncio
 from collections.abc import Callable, Sequence
+from datetime import timedelta
 from typing import Any
 
 import structlog
@@ -72,6 +73,8 @@ from db.mail import (
     drafts_made,
     get_message,
     note_send,
+    send_ordered,
+    use_order,
 )
 
 log = structlog.get_logger(__name__)
@@ -82,6 +85,9 @@ log = structlog.get_logger(__name__)
 PROVIDER_BUDGET_S = 20.0
 # How much of a draft's ID a log line carries: enough to find it, and no key to anything.
 LOGGED_ID_CHARS = 12
+# How long an order of the owner's to send stands. The gateway writes it and asks the
+# worker in the same breath, so this is generous.
+ORDER_OPEN_FOR = timedelta(minutes=5)
 MAX_DETAIL_CHARS = 80
 
 
@@ -268,6 +274,14 @@ class MailSendActivities:
         return sent
 
     async def _send(self, request: SendDraft) -> DraftSent:
+        # Before anything else: whoever started this workflow is believed nothing. The
+        # owner's order is what the gateway's role wrote in the database.
+        async with self._engine.connect() as conn:
+            ordered = await send_ordered(
+                conn, self._space, request.draft_id, seal=request.seal, open_for=ORDER_OPEN_FOR
+            )
+        if not ordered:
+            return DraftSent(outcome=SendOutcome.NOT_ORDERED)
         mailboxes = self._reach.configured()
         if mailboxes is None:
             return DraftSent(outcome=SendOutcome.NOT_CONFIGURED)
@@ -304,14 +318,21 @@ class MailSendActivities:
             # entry in the audit log. Of two requests for the same draft only one gets
             # past this.
             async with self._engine.begin() as conn:
-                mine = await claim_send(
+                # The order is used in the same step. Who gave it is what the gateway
+                # wrote, not what this request says of itself.
+                asked_by = await use_order(
+                    conn, self._space, draft.key, seal=request.seal, open_for=ORDER_OPEN_FOR
+                )
+                mine = asked_by is not None and await claim_send(
                     conn,
                     self._space,
                     mailbox.id,
                     draft.key,
                     seal=request.seal,
-                    asked_by=request.requested_by,
+                    asked_by=asked_by,
                 )
+                if mine and asked_by is not None:
+                    request = request.model_copy(update={"requested_by": asked_by})
                 if mine:
                     await append_event(
                         conn,
@@ -329,6 +350,9 @@ class MailSendActivities:
                             },
                         ),
                     )
+            if asked_by is None:
+                # Used by another request in the moment since it was looked for.
+                return ended(SendOutcome.NOT_ORDERED)
             if not mine:
                 return ended(SendOutcome.EARLIER_UNKNOWN)
             try:

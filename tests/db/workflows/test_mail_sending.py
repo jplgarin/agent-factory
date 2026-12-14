@@ -9,11 +9,14 @@ and text is synthetic."""
 
 import asyncio
 import json
+import uuid
+from datetime import timedelta
 from email import message_from_bytes
 from email.message import EmailMessage
 from email.policy import default
 from typing import Any
 
+import asyncpg
 import httpx
 import pytest
 from structlog.testing import capture_logs
@@ -22,16 +25,21 @@ from temporalio.exceptions import ApplicationError
 
 from apps.gateway.runs import TemporalRuns
 from apps.shared.space_config import ConfigFileError
+from apps.worker import mail_sending
 from apps.worker.mail_messages import MailboxStatusRequest, SyncMailbox, SyncOutcome
 from apps.worker.mail_send_messages import (
+    DRAFTS_WORKFLOW,
+    SEND_WORKFLOW,
+    SHOW_WORKFLOW,
     DraftSent,
     DraftShown,
+    DraftsListed,
     ListDrafts,
     SendDraft,
     SendOutcome,
     ShowDraft,
 )
-from apps.worker.mail_sending import MailSendActivities
+from apps.worker.mail_sending import ORDER_OPEN_FOR, MailSendActivities
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from core.mail.reply import draft_key
@@ -87,13 +95,18 @@ async def send(
     seal: str | None = None,
     *,
     sending: MailSendActivities | None = None,
+    ordered: bool = True,
 ) -> DraftSent:
-    """What `af mail send` does once the owner has typed the word: ask for the send under
-    the seal the draft was shown under."""
+    """What `af mail send` does once the owner has typed the word: the gateway writes his
+    order down and asks the worker for the send, under the seal the draft was shown
+    under. With `ordered=False` only the worker is asked, as by somebody who reached
+    Temporal without going through the gateway."""
     if seal is None:
         shown = await show(mail, draft_id)
         assert shown.seal is not None, shown
         seal = shown.seal
+    if ordered:
+        await mail.order_send(draft_id, seal)
     request = SendDraft(space=mail.space, draft_id=draft_id, seal=seal, requested_by=OWNER)
     return await (sending or mail.sending).send(request)
 
@@ -988,6 +1001,149 @@ async def test_the_status_of_a_mailbox_says_whether_it_may_send(
     assert (by_id[quiet].shadow, by_id[quiet].sending) == (True, False)
 
 
+# Somebody who reaches the worker without going through the gateway
+#
+# Temporal asks nobody who they are. Whoever reaches it can start any workflow of a
+# space, and the worker hands a draft's seal to whoever asks to be shown the draft. So
+# the seal proves nothing about who is asking. These are that somebody.
+
+
+async def test_a_send_the_owner_did_not_order_through_the_gateway_sends_nothing(
+    bench: Bench, mail_auth: MailAuth, sends: str
+) -> None:
+    draft_id = await a_draft(mail_auth, sends)
+    # Everything the worker will tell: the draft, who it goes to, and its seal.
+    shown = await show(mail_auth, draft_id)
+    assert shown.seal is not None
+    refused = await send(mail_auth, draft_id, shown.seal, ordered=False)
+    assert refused == DraftSent(outcome=SendOutcome.NOT_ORDERED)
+    assert went_out(mail_auth) == []
+    # Nothing was begun, and the mailbox was not even asked whether it holds the draft.
+    assert await on_record(bench, sends) == []
+    assert await audited(bench, sends) == []
+    # The draft is as sendable as before, for the owner.
+    assert (await send(mail_auth, draft_id)).outcome is SendOutcome.SENT
+    assert went_out(mail_auth) == [("sam@example.com", REPLY)]
+
+
+async def test_who_asked_is_what_the_gateway_wrote_and_not_what_the_request_says(
+    bench: Bench, mail_auth: MailAuth, sends: str
+) -> None:
+    draft_id = await a_draft(mail_auth, sends)
+    seal = (await show(mail_auth, draft_id)).seal
+    assert seal is not None
+    await mail_auth.order_send(draft_id, seal, asked_by="owner")
+    request = SendDraft(
+        space=mail_auth.space, draft_id=draft_id, seal=seal, requested_by="somebody else"
+    )
+    assert (await mail_auth.sending.send(request)).outcome is SendOutcome.SENT
+    row = await bench.conn.fetchrow(
+        "SELECT asked_by FROM mail_sends WHERE mailbox_id = $1 AND draft_key = $2", sends, draft_id
+    )
+    assert row is not None
+    assert row["asked_by"] == "owner"
+    actors = await bench.conn.fetch(
+        "SELECT DISTINCT actor FROM audit_events WHERE event_type = 'mail_send'"
+        " AND payload::jsonb ->> 'draft_id' = $1",
+        draft_id,
+    )
+    assert [r["actor"] for r in actors] == ["owner"]
+
+
+async def test_an_order_is_for_one_draft_under_one_seal_and_is_used_once(
+    mail_auth: MailAuth, sends: str
+) -> None:
+    first = await a_draft(mail_auth, sends)
+    second = await a_draft(mail_auth, sends, body="Thursday is better for me.", message_id="m2")
+    seals = [(await show(mail_auth, one)).seal for one in (first, second)]
+    assert seals[0] is not None
+    assert seals[1] is not None
+    # The owner orders the first. That is no order for the second, under either seal.
+    await mail_auth.order_send(first, seals[0])
+    for seal in seals:
+        got = await send(mail_auth, second, seal, ordered=False)
+        assert got.outcome is SendOutcome.NOT_ORDERED
+    assert went_out(mail_auth) == []
+    assert (await send(mail_auth, first, seals[0], ordered=False)).outcome is SendOutcome.SENT
+    # Used. Whatever asks next is told there is no order, before anything else.
+    again = await send(mail_auth, first, seals[0], ordered=False)
+    assert again.outcome is SendOutcome.NOT_ORDERED
+    assert went_out(mail_auth) == [("sam@example.com", REPLY)]
+
+
+async def test_an_order_that_was_left_lying_is_no_order_any_more(
+    bench: Bench, mail_auth: MailAuth, sends: str, superuser: asyncpg.Connection
+) -> None:
+    draft_id = await a_draft(mail_auth, sends)
+    seal = (await show(mail_auth, draft_id)).seal
+    await superuser.execute(
+        "INSERT INTO mail_send_orders (id, space, draft_key, seal, asked_by, asked_at)"
+        " VALUES (gen_random_uuid(), $1::space, $2, $3, 'owner', now() - $4::interval)",
+        mail_auth.space.value,
+        draft_id,
+        seal,
+        ORDER_OPEN_FOR + timedelta(seconds=30),
+    )
+    got = await send(mail_auth, draft_id, seal, ordered=False)
+    assert got.outcome is SendOutcome.NOT_ORDERED
+    assert went_out(mail_auth) == []
+
+
+async def test_an_order_another_request_used_in_the_same_moment_sends_nothing(
+    bench: Bench, mail_auth: MailAuth, sends: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order is looked for first and used later, in one step with the note that the
+    send has begun. Between the two another request can have used it. Then this one has
+    no order, and begins nothing."""
+    draft_id = await a_draft(mail_auth, sends)
+
+    async def taken(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mail_sending, "use_order", taken)
+    got = await send(mail_auth, draft_id)
+    assert got == DraftSent(outcome=SendOutcome.NOT_ORDERED, mailbox_id=sends)
+    assert went_out(mail_auth) == []
+    assert await on_record(bench, sends) == []
+
+
+async def test_a_workflow_started_by_anyone_who_reaches_temporal_sends_nothing(
+    harness: Harness, mail_auth: MailAuth, sends: str
+) -> None:
+    """The whole attack, with nothing but a connection to Temporal: list the drafts, be
+    shown one with its seal, and ask for the send. The first two still answer, which is
+    why the seal is no secret. The third is what must not work."""
+    draft_id = await a_draft(mail_auth, sends)
+    client = harness.client
+    queue = harness.space.task_queue
+    listed = await client.execute_workflow(
+        DRAFTS_WORKFLOW,
+        ListDrafts(space=harness.space),
+        id=f"intruder-{uuid.uuid4()}",
+        task_queue=queue,
+        result_type=DraftsListed,
+    )
+    found = [draft.draft_id for draft in listed.drafts]
+    assert draft_id in found
+    shown = await client.execute_workflow(
+        SHOW_WORKFLOW,
+        ShowDraft(space=harness.space, draft_id=found[0]),
+        id=f"intruder-{uuid.uuid4()}",
+        task_queue=queue,
+        result_type=DraftShown,
+    )
+    assert shown.seal is not None
+    sent = await client.execute_workflow(
+        SEND_WORKFLOW,
+        SendDraft(space=harness.space, draft_id=found[0], seal=shown.seal, requested_by="owner"),
+        id=f"intruder-{uuid.uuid4()}",
+        task_queue=queue,
+        result_type=DraftSent,
+    )
+    assert sent == DraftSent(outcome=SendOutcome.NOT_ORDERED)
+    assert went_out(mail_auth) == []
+
+
 # Through the workflows, the way the gateway asks
 
 
@@ -1002,11 +1158,14 @@ async def test_the_gateway_lists_shows_and_sends_through_the_spaces_worker(
     assert (shown.outcome, shown.to, shown.body) == (SendOutcome.OK, "sam@example.com", REPLY)
     assert shown.seal is not None
     request = SendDraft(space=harness.space, draft_id=draft_id, seal=shown.seal, requested_by=OWNER)
+    # The gateway writes the owner's order down, and then asks.
+    await mail_auth.order_send(draft_id, shown.seal)
     assert await runs.send_draft(request) == DraftSent(
         outcome=SendOutcome.SENT, mailbox_id=sends, filed=True
     )
     assert went_out(mail_auth) == [("sam@example.com", REPLY)]
     # Asked again through the same door: nothing more goes out.
+    await mail_auth.order_send(draft_id, shown.seal)
     assert (await runs.send_draft(request)).outcome is SendOutcome.ALREADY_SENT
     assert went_out(mail_auth) == [("sam@example.com", REPLY)]
     other = next(space for space in Space if space is not harness.space)

@@ -8,8 +8,9 @@ an upsert or a mark, so a step that runs twice leaves the same rows.
 import hashlib
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
+from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, Text, and_, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
@@ -22,6 +23,7 @@ from db.models import (
     MailActionRow,
     MailDraftRow,
     MailMessageRow,
+    MailSendOrderRow,
     MailSendRow,
     MailSyncStateRow,
     MessageContentRow,
@@ -589,6 +591,66 @@ async def draft_text(conn: AsyncConnection, space: Space, body_hash: bytes) -> s
         )
     )
     return None if content is None else bytes(content).decode()
+
+
+async def order_send(
+    conn: AsyncConnection, space: Space, key: str, *, seal: str, asked_by: str
+) -> UUID:
+    """Write down that the owner orders this draft sent, under the word for what he was
+    shown. Only a connection of the space's gateway role can: it is how a worker knows
+    that a request for a send came through the gateway, with the space's token."""
+    order_id = uuid4()
+    await conn.execute(
+        insert(MailSendOrderRow).values(
+            id=order_id, space=space, draft_key=key, seal=seal, asked_by=asked_by
+        )
+    )
+    return order_id
+
+
+def _open_orders(space: Space, key: str, seal: str, open_for: timedelta) -> Any:
+    return (
+        select(MailSendOrderRow.id, MailSendOrderRow.asked_by)
+        .where(
+            MailSendOrderRow.space == space,
+            MailSendOrderRow.draft_key == key,
+            MailSendOrderRow.seal == seal,
+            MailSendOrderRow.used_at.is_(None),
+            # By the database's own clock, which is the one that wrote `asked_at`.
+            MailSendOrderRow.asked_at >= func.now() - open_for,
+        )
+        .order_by(MailSendOrderRow.asked_at.desc(), MailSendOrderRow.id)
+        .limit(1)
+    )
+
+
+async def send_ordered(
+    conn: AsyncConnection, space: Space, key: str, *, seal: str, open_for: timedelta
+) -> bool:
+    """Whether the owner ordered this draft sent under this seal no longer than `open_for`
+    ago, in an order nothing has used yet."""
+    return (await conn.execute(_open_orders(space, key, seal, open_for))).first() is not None
+
+
+async def use_order(
+    conn: AsyncConnection, space: Space, key: str, *, seal: str, open_for: timedelta
+) -> str | None:
+    """Use the owner's latest open order for this draft and seal, and say who gave it.
+    None if there is none: then nothing may be sent. An order is used once, and of two
+    callers at the same moment one gets it."""
+    found = (
+        await conn.execute(
+            _open_orders(space, key, seal, open_for).with_for_update(skip_locked=True)
+        )
+    ).first()
+    if found is None:
+        return None
+    used = await conn.execute(
+        update(MailSendOrderRow)
+        .where(MailSendOrderRow.id == found.id, MailSendOrderRow.used_at.is_(None))
+        .values(used_at=func.now())
+    )
+    return str(found.asked_by) if _changed(used) else None
 
 
 async def claim_send(

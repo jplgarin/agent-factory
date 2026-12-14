@@ -76,11 +76,14 @@ can go wrong and how each thing shows itself.
 make setup   # dependencies, git hooks, .env with random local passwords
 make up      # build and start the stack, wait until every service is healthy
 curl -s http://127.0.0.1:8000/readyz
-make test-integration
 make down
 ```
 
-Temporal UI: http://127.0.0.1:8080.
+`make up` publishes one port on the machine, the gateway's, and the gateway asks for a token.
+The database, Redis and Temporal answer the stack's own containers only. `make up-debug`
+publishes those too, with Temporal's web page at http://127.0.0.1:8080, and is what
+`make test-integration` needs. It is for developing, not for a machine that runs your mail
+day to day ([docs/SECURITY.md](docs/SECURITY.md#6-someone-reaches-the-stack-from-the-same-machine)).
 
 With the stack up, `af` talks to the gateway. `make env` wrote a token per space into `.env`:
 

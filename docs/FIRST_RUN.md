@@ -55,9 +55,16 @@ folder. Before this check existed, the worker started as if the space had no mai
 
 ## A port that is taken
 
-The stack publishes five ports on `127.0.0.1`. If one is in use, `make up` ends with
-`ports are not available: exposing port TCP 127.0.0.1:5432`. Give the stack another one in
-`.env`:
+The stack publishes one port on `127.0.0.1`, the gateway's. If it is in use, `make up` ends
+with `ports are not available: exposing port TCP 127.0.0.1:8000`. Give the stack another one
+in `.env`:
+
+| Port | What | Setting |
+| --- | --- | --- |
+| 8000 | The gateway | `AF_GATEWAY_PORT` |
+
+`make up-debug`, which is for developing and for the tests against the built stack, publishes
+four more:
 
 | Port | What | Setting |
 | --- | --- | --- |
@@ -65,7 +72,6 @@ The stack publishes five ports on `127.0.0.1`. If one is in use, `make up` ends 
 | 6379 | Redis | `AF_REDIS_PORT` |
 | 7233 | Temporal | `AF_TEMPORAL_PORT` |
 | 8080 | Temporal's web page | `AF_TEMPORAL_UI_PORT` |
-| 8000 | The gateway | `AF_GATEWAY_PORT` |
 
 This only changes where a service can be reached from your machine. Inside the stack nothing
 changes. If you move the gateway, tell `af` with `AF_GATEWAY_URL=http://127.0.0.1:<port>`.

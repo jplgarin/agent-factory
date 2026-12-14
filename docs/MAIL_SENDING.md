@@ -30,6 +30,19 @@ The owner, and nobody else.
   can set one off.
 - **A send is one request to the gateway**, which needs the token of the space. No agent
   holds that token.
+- **The worker sends on the gateway's word, written in the database, and on nothing
+  else.** For a request with the space's token the gateway first writes the owner's
+  order into `mail_send_orders`: this draft, under this seal. Only the gateway's role
+  of the space can write there. The worker looks for that order before anything else,
+  uses it in the same step in which it notes that the send has begun, and sends nothing
+  without one. An order stands for five minutes and is used once. Who asked, in the
+  record and in the audit log, is who the order names.
+
+  Why: a worker is asked through Temporal, and Temporal asks nobody who they are.
+  Anything that reaches it can start the workflow that sends, and can have the worker
+  show it the draft with its seal first. So the seal says what is sent, and proves
+  nothing about who asks. Until 2026-12-14 the worker went by the seal alone
+  ([SECURITY.md](SECURITY.md#6-someone-reaches-the-stack-from-the-same-machine)).
 - **The owner decides for each draft**, after reading it. There is no setting that sends
   drafts by themselves.
 
@@ -215,6 +228,7 @@ password the worker already holds for reading
 | --- | --- | --- |
 | `sent` | `sent` | The provider took the message |
 | `sent`, not filed | The message went out, but the mailbox could not be tidied. Do not send the draft again. | The provider took the message. The draft may still be among the drafts. The command succeeds. |
+| `not_ordered` | The worker found no order of yours for this draft | Nothing. Seen only by a request that did not come through the gateway, or one that waited more than five minutes for the worker. |
 | `shadow_mode` | The mailbox is in shadow mode | Nothing. The mailbox was not asked. |
 | `sending_off` | Sending is switched off for the mailbox | Nothing. The mailbox was not asked. |
 | `not_as_shown` | What would be sent is no longer what you were shown | Nothing. The mailbox was not asked. |

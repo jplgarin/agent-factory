@@ -433,6 +433,26 @@ class MailAuth:
     tracking: list[JobTracking]
     # Where the tracker writes its report. The folder is not there until a test makes it.
     reports_dir: Path | None = None
+    # The database, where a test has it, to log in to as the space's gateway role: the
+    # only role that can write the owner's order to send a draft.
+    database: Database | None = None
+
+    async def order_send(self, draft_id: str, seal: str, asked_by: str = "owner") -> None:
+        """What the gateway does when the owner asks for a send, before it asks the
+        worker: write his order down, with its own role."""
+        assert self.database is not None, "this bench has no database to log in to"
+        gateway = await self.database.connect(self.space.gateway_db_role)
+        try:
+            await gateway.execute(
+                "INSERT INTO mail_send_orders (id, space, draft_key, seal, asked_by)"
+                " VALUES (gen_random_uuid(), $1::space, $2, $3, $4)",
+                self.space.value,
+                draft_id,
+                seal,
+                asked_by,
+            )
+        finally:
+            await gateway.close()
 
     def reach(self, **changes: Any) -> MailReach:
         """How the worker reaches its mailboxes, with something about it changed."""
@@ -591,6 +611,7 @@ def mail_auth_for(
 async def mail_auth(bench: Bench, tmp_path: Path) -> AsyncIterator[MailAuth]:
     with FakeImap() as imap, FakeSmtp() as smtp:
         auth = mail_auth_for(bench.space, bench.engine, imap, smtp, tmp_path / "reports")
+        auth.database = bench.database
         yield auth
         await auth.http.aclose()
         await auth.gmail_http.aclose()

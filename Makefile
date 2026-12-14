@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup env lint typecheck test test-integration eval eval-live llm-smoke migrate up down logs stats collation-check collation-fix
+.PHONY: help setup env lint typecheck test test-integration eval eval-live llm-smoke migrate up up-debug down logs stats collation-check collation-fix
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -22,7 +22,7 @@ test: ## Unit, database and workflow tests with coverage (needs Docker; download
 	uv run pytest --cov --cov-report=term
 	uv run coverage report --include='core/*' --fail-under=90
 
-test-integration: ## Tests against the running stack (make up first)
+test-integration: ## Tests against the running stack (make up-debug first: they talk to Temporal)
 	uv run pytest -m integration
 
 eval: ## Check the evaluation sets and measure what is code (asks no model)
@@ -64,11 +64,16 @@ migrate: env ## Create or update database roles and apply migrations to the loca
 	docker compose run --rm --build db-roles
 	docker compose run --rm --build db-migrate
 
-up: env ## Build and start the full stack, wait until healthy
-	docker compose up -d --build --wait
+up: env ## Build and start the full stack, wait until healthy. Only the gateway is published
+	# Whatever an earlier start left running that is no longer part of the stack goes:
+	# Temporal's web page was part of it once, with a port of its own.
+	docker compose up -d --build --wait --remove-orphans
+
+up-debug: env ## The same, with the database, Redis, Temporal and its web page published on this machine
+	docker compose -f compose.debug.yaml up -d --build --wait
 
 down: env ## Stop the stack (keeps volumes)
-	docker compose down
+	docker compose down --remove-orphans
 
 logs: env ## Follow logs
 	docker compose logs -f
