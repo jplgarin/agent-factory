@@ -14,8 +14,12 @@ from uuid import UUID
 
 from core.jobs.detect import plain
 from core.jobs.reading import CONFIDENCE_FLOOR, JobEvent, Reading
+from core.mail.models import SenderCheck
+from core.mail.reply import reply_address
 
 NO_RESPONSE_DAYS = 21
+# A company's name has to be this long to be looked for in a domain.
+MIN_NAME_CHARS = 3
 # Words that are no part of what a company or a job is called.
 _COMPANY_NOISE = {"ltd", "limited", "inc", "llc", "plc", "gmbh", "sl", "sa", "the", "group", "co"}
 _ROLE_NOISE = {"the", "a", "an", "role", "position", "job", "puesto", "de", "m", "f", "d", "x"}
@@ -114,6 +118,76 @@ def link(reading: Reading, same_thread: UUID | None, known: Sequence[Known]) -> 
         # An approach, or something else: recorded, and no application of its own.
         return Link(None)
     return Link(None, new=True, needs_review=unsure)
+
+
+@dataclass(frozen=True)
+class Party:
+    """Who one message of an application was from and to, as its header says."""
+
+    sender: str
+    recipients: tuple[str, ...] = ()
+    sent_by_owner: bool = False
+
+
+def _domain(line: str) -> str | None:
+    """The domain of the one address a sender or recipient line holds, in lower case."""
+    address = reply_address(line)
+    return None if address is None else address.rpartition("@")[2].lower().strip(".")
+
+
+def _one_house(one: str, other: str) -> bool:
+    """Whether two domains are the same or one lies under the other."""
+    return one == other or one.endswith(f".{other}") or other.endswith(f".{one}")
+
+
+def _carries(domain: str, company: str) -> bool:
+    """Whether a domain carries a company's name: the first word of the name is one of
+    the domain's parts, or the whole name is written in it without its spaces."""
+    words = company.split()
+    if not words:
+        return False
+    parts = set(re.split(r"[.-]", domain))
+    whole = "".join(words)
+    return (len(words[0]) >= MIN_NAME_CHARS and words[0] in parts) or (
+        len(whole) >= MIN_NAME_CHARS and whole in re.sub(r"[^a-z0-9]", "", domain)
+    )
+
+
+def doubtful(
+    event: JobEvent,
+    sender: str,
+    sender_check: SenderCheck | None,
+    earlier: Sequence[Party] | None,
+    company: str = "",
+) -> bool:
+    """Whether a message somebody else sent should be checked by the owner before he
+    believes what it does to an application. The list goes by what a message says, and
+    anyone can write a message that names a company and a role.
+
+    It should if the mailbox's provider could not confirm its sender. And it should if
+    it is an employer's answer to an application on record that comes out of nowhere:
+    from a domain that nothing of the application came from or went to before, and
+    that does not carry the company's name either. `earlier` are the application's other
+    messages, or None for an application this message begins. `company` is the
+    company's name as it is compared (`company_key`).
+
+    This lowers the chance and does not remove it. A domain made to carry the company's
+    name passes, and so does the service the employer answers through.
+    """
+    if sender_check is SenderCheck.FAILED:
+        return True
+    if event not in ANSWERS or earlier is None:
+        return False
+    domain = _domain(sender)
+    if domain is None:
+        return True
+    familiar = {
+        known
+        for party in earlier
+        for line in (party.recipients if party.sent_by_owner else (party.sender,))
+        if (known := _domain(line)) is not None
+    }
+    return not (any(_one_house(domain, known) for known in familiar) or _carries(domain, company))
 
 
 @dataclass(frozen=True)

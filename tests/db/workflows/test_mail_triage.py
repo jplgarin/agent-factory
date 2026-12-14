@@ -787,6 +787,61 @@ async def test_what_is_done_follows_the_spaces_rules_and_the_verdict(
     assert (await rows(harness, box))["m1"]["actions"] == done
 
 
+async def test_a_security_notice_stays_in_sight_whatever_the_agent_made_of_it(
+    harness: Harness, mail_auth: MailAuth, live: str
+) -> None:
+    """A notice that somebody signed in is how the owner learns that somebody else is in
+    his account. Sorted as an advert or a routine notification, by mistake or because
+    the notice was written to be, the rules would take it away. Code decides before the
+    rules, from the message itself."""
+    gmail = mail_auth.gmail
+    gmail.deliver("signin", days_old=1.5, subject="Security alert", body="A new sign-in.")
+    gmail.deliver(
+        "reset",
+        days_old=1.4,
+        subject="Special offer inside",
+        snippet="Tu contrase&ntilde;a ha sido cambiada. Si no fuiste t&uacute;, entra aqu&iacute;.",
+        body="Offers.",
+    )
+    gmail.deliver("offers", days_old=1.3, subject="Winter sale", body="This week's offers.")
+    await sync(mail_auth, live)
+    harness.llm.script(
+        SORTER,
+        said(category="promotions", priority=1, needs_reply=False, confidence=1.0),
+        said(category="notifications", priority=1, needs_reply=False, confidence=1.0),
+        said(category="promotions", priority=1, needs_reply=False, confidence=1.0),
+    )
+    assert await triage(harness, live) == MailboxTriaged(
+        outcome=TriageOutcome.OK, sorted=3, acted=3
+    )
+    held = {name: set(gmail.messages[name]["labelIds"]) for name in ("signin", "reset", "offers")}
+    # Labelled as the agent said, and left in the inbox, unread.
+    assert {"INBOX", "UNREAD"} <= held["signin"]
+    assert {"INBOX", "UNREAD"} <= held["reset"]
+    # An advert that reads like nothing of the kind is taken out as before.
+    assert "INBOX" not in held["offers"]
+    found = await rows(harness, live)
+    assert {name: (row["actions"], row["act_note"]) for name, row in found.items()} == {
+        "signin": (["apply_labels"], "kept_in_sight"),
+        "reset": (["apply_labels"], "kept_in_sight"),
+        "offers": (["apply_labels", "archive"], None),
+    }
+    # The record of what was done says why less was done than the rules say.
+    notes = {event["message_id"]: event["note"] for event in await rule_events(harness, live)}
+    assert notes == {"signin": "kept_in_sight", "reset": "kept_in_sight", "offers": None}
+
+
+async def test_a_notice_that_would_have_stayed_anyway_carries_no_note(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    mail_auth.gmail.deliver("m1", subject="Security alert", body="A new sign-in.")
+    await sync(mail_auth, box)
+    harness.llm.script(SORTER, said(category="important", priority=5, needs_reply=False))
+    assert (await triage(harness, box)).acted == 1
+    row = (await rows(harness, box))["m1"]
+    assert (row["actions"], row["act_note"]) == (["apply_labels"], None)
+
+
 async def test_a_verdict_left_for_the_owner_changes_nothing(
     harness: Harness, mail_auth: MailAuth, live: str
 ) -> None:

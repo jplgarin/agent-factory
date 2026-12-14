@@ -46,6 +46,7 @@ from core.domain.task import RunStatus
 from core.jobs.track import Status
 from core.llm.models import LLMResponse, TextPart
 from core.llm.provider import LLMError
+from core.mail.sender_check import FAILED_NOTICE
 from core.runtime.budget import RunUsage
 from core.runtime.state import RunResult
 from core.untrusted import NOTICE
@@ -299,6 +300,9 @@ async def test_news_of_an_application_changes_how_it_stands_across_both_mailboxe
         "Pick a time",
     )
     assert application["company"] == company
+    # Nothing of this application came from that address before. Its domain carries
+    # the company's name, so it is not an answer out of nowhere.
+    assert (line.needs_review, application["needs_review"]) == (False, False)
 
     # Then the rejection, which names the company and no role.
     mail_auth.gmail.deliver(
@@ -310,6 +314,154 @@ async def test_news_of_an_application_changes_how_it_stands_across_both_mailboxe
     (line,) = await listed(mail_auth, harness, company)
     assert (line.status, line.messages) == (Status.REJECTED, 3)
     assert len(await applications(harness, box, icloud)) == 1
+
+
+async def test_an_answer_out_of_nowhere_marks_the_application_for_the_owner(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    """The list goes by what a message says, and anyone can write one that names a
+    company and a role. An answer from where the application was never heard of, in a
+    domain that does not carry the company's name either, still counts, and the owner
+    is told to check it."""
+    gmail = mail_auth.gmail
+    company = f"Hooli {uuid.uuid4().hex[:8]}"
+    gmail.deliver(
+        "confirm", days_old=1.9, sender=WORKDAY, subject="Application received", body="Thanks."
+    )
+    await sync(mail_auth, box)
+    harness.llm.script(READER, read(company=company))
+    assert (await track(harness, box)).read == 1
+    (line,) = await listed(mail_auth, harness, company)
+    assert (line.status, line.needs_review) == (Status.ACKNOWLEDGED, False)
+
+    # More from the service the application went through changes nothing about that.
+    gmail.deliver(
+        "test", days_old=1.5, sender=WORKDAY, subject="Your next step", body="A short test."
+    )
+    await sync(mail_auth, box)
+    harness.llm.script(READER, read(event="assessment", company=company, link=""))
+    assert (await track(harness, box)).read == 1
+    (line,) = await listed(mail_auth, harness, company)
+    assert (line.status, line.needs_review) == (Status.ASSESSMENT, False)
+
+    # A stranger writes that the application is rejected, and names it exactly.
+    gmail.deliver(
+        "forged",
+        days_old=1,
+        sender=f"{company} Talent <hr@mailbox.example>",
+        subject="Your application",
+        body="Unfortunately we will not go on with your application.",
+    )
+    await sync(mail_auth, box)
+    harness.llm.script(READER, read(event="rejection", company=company, link="", confidence=1.0))
+    assert (await track(harness, box)).read == 1
+    found = await rows(harness, box)
+    assert found["forged"]["application_id"] == found["confirm"]["application_id"]
+    assert (found["forged"]["needs_review"], found["test"]["needs_review"]) == (True, False)
+    (line,) = await listed(mail_auth, harness, company)
+    assert (line.status, line.messages, line.needs_review) == (Status.REJECTED, 3, True)
+    (application,) = await applications(harness, box)
+    assert application["needs_review"] is True
+
+
+async def test_what_the_owner_wrote_himself_is_never_an_answer_out_of_nowhere(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    """His own message about an application, such as one that takes up an invitation, is
+    from his own address. That address is nowhere among the application's senders, and
+    it is not doubted for that. An answer from where he wrote to is not either."""
+    gmail = mail_auth.gmail
+    company = f"Stark {uuid.uuid4().hex[:8]}"
+    gmail.deliver(
+        "confirm", days_old=1.9, sender=WORKDAY, subject="Application received", body="Thanks."
+    )
+    gmail.deliver(
+        "mine",
+        days_old=1.5,
+        labels=SENT,
+        sender=f"Alex Example <{gmail_fake.ADDRESS}>",
+        to="Pat <pat@agency.example>",
+        subject="Interview on Thursday",
+        body="Thursday at ten suits me for the interview.",
+    )
+    gmail.deliver(
+        "answer",
+        days_old=1,
+        sender="Pat <pat@agency.example>",
+        subject="Re: Interview on Thursday",
+        body="Confirmed for Thursday at ten.",
+    )
+    await sync(mail_auth, box)
+    harness.llm.script(
+        READER,
+        read(company=company),
+        read(event="interview_invite", company=company, link=""),
+        read(event="interview_invite", company=company, link=""),
+    )
+    assert (await track(harness, box)).read == 3
+    found = await rows(harness, box)
+    assert {name: row["needs_review"] for name, row in found.items()} == {
+        "confirm": False,
+        "mine": False,
+        "answer": False,
+    }
+    (line,) = await listed(mail_auth, harness, company)
+    assert (line.status, line.messages, line.needs_review) == (Status.INTERVIEW, 3, False)
+
+
+async def test_job_mail_from_a_sender_the_provider_could_not_confirm_is_marked(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    """Whatever it says and wherever it claims to be from: the one address the
+    application was heard from, borrowed, or a new application it begins itself."""
+    gmail = mail_auth.gmail
+    company = f"Umbrella {uuid.uuid4().hex[:8]}"
+    failed = (
+        "Authentication-Results",
+        "mx.google.com; spf=fail smtp.mailfrom=x@mailbox.example;"
+        " dmarc=fail header.from=acme." + "myworkdayjobs.com",
+    )
+    gmail.deliver(
+        "confirm", days_old=1.9, sender=WORKDAY, subject="Application received", body="Thanks."
+    )
+    gmail.deliver(
+        "borrowed",
+        days_old=1.5,
+        sender=WORKDAY,
+        subject="An offer for you",
+        body="We would like to offer you the job.",
+        extra_headers=(failed,),
+    )
+    other = f"Vandelay {uuid.uuid4().hex[:8]}"
+    gmail.deliver(
+        "begun",
+        days_old=1.4,
+        sender=WORKDAY,
+        subject="Application received",
+        body="Thanks.",
+        extra_headers=(failed,),
+    )
+    await sync(mail_auth, box)
+    harness.llm.script(
+        READER,
+        read(company=company),
+        read(event="offer", company=company, link=""),
+        read(company=other),
+    )
+    assert (await track(harness, box)).read == 3
+    found = await rows(harness, box)
+    assert {name: row["needs_review"] for name, row in found.items()} == {
+        "confirm": False,
+        "borrowed": True,
+        "begun": True,
+    }
+    (line,) = await listed(mail_auth, harness, company)
+    assert (line.status, line.needs_review) == (Status.OFFER, True)
+    (begun,) = await listed(mail_auth, harness, other)
+    assert begun.needs_review is True
+    # The reader was told, outside the fence, of the two it could not go by.
+    told = [FAILED_NOTICE in request.model_dump_json() for request in harness.llm.of(READER)]
+    assert told == [False, True, True]
 
 
 async def test_a_reply_in_the_same_thread_belongs_to_the_threads_application(

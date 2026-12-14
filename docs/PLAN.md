@@ -262,6 +262,11 @@ The fourth part closes the first of the open points: nothing checked who really 
 message. The sync now reads what the provider found out about the sender's address, and
 a message whose address the provider could not confirm is the owner's to look at,
 whatever the model says ([MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it)).
+The fifth part closes the other three: a message that reads like a security notice is
+never taken out of the owner's sight by a rule, the digest says when a flood used up the
+day's sorting, and an employer's answer out of nowhere marks its application for him to
+check ([REDTEAM.md](REDTEAM.md#what-worked-and-is-now-closed)). What is left there is the
+owner's to decide or belongs to the first deployment on a server.
 **M7-6** (done, and less
 than the plan named) is observability. What is built is `af status`: the runs of a space
 by how they ended and why, what is under way, what waits for the owner and what was

@@ -117,6 +117,35 @@ async def waiting(
     return [row.provider_id for row in rows]
 
 
+async def unsorted_count(
+    conn: AsyncConnection, space: Space, mailbox_id: str, *, received_after: datetime
+) -> int:
+    """How many messages of the inbox received after `received_after` the agent was
+    never asked about. Nothing was done to any of them."""
+    count = await conn.scalar(
+        select(func.count())
+        .select_from(MailMessageRow)
+        .outerjoin(
+            MailTriageRow,
+            and_(
+                MailTriageRow.space == MailMessageRow.space,
+                MailTriageRow.mailbox_id == MailMessageRow.mailbox_id,
+                MailTriageRow.provider_id == MailMessageRow.provider_id,
+            ),
+        )
+        .where(
+            MailMessageRow.space == space,
+            MailMessageRow.mailbox_id == mailbox_id,
+            MailMessageRow.gone_at.is_(None),
+            MailMessageRow.in_inbox.is_(True),
+            MailMessageRow.in_sent.is_(False),
+            MailMessageRow.received_at > received_after,
+            MailTriageRow.provider_id.is_(None),
+        )
+    )
+    return int(count or 0)
+
+
 async def asked_since(conn: AsyncConnection, space: Space, mailbox_id: str, since: datetime) -> int:
     """How many messages of the mailbox the agent was asked about since `since`."""
     count = await conn.scalar(

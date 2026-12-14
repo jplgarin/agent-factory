@@ -62,13 +62,21 @@ def label_of(category: Category) -> str:
     return f"{LABEL_PREFIX}{category.value}"
 
 
-def planned(rules: MailRules, verdict: Verdict) -> tuple[MailAction, ...]:
+def planned(
+    rules: MailRules, verdict: Verdict, *, stays_in_sight: bool = False
+) -> tuple[MailAction, ...]:
     """What is done to a sorted message, in the order it is done. The label comes first:
     an iCloud mailbox files a message under it. Taking out of the inbox comes last: after
-    it the copy of an iCloud mailbox no longer holds the message."""
+    it the copy of an iCloud mailbox no longer holds the message.
+
+    `stays_in_sight` is code's own finding about the message, such as that it reads like
+    a notice about an account's security (core.mail.notices). Such a message is labelled
+    and nothing else, whatever its verdict and whatever the space's rules.
+    """
     actions = [MailAction.APPLY_LABELS]
-    if verdict.needs_reply:
-        # Somebody is waiting. The message stays where the owner sees it, unread.
+    if verdict.needs_reply or stays_in_sight:
+        # Somebody is waiting, or it is not the model's to take away. The message stays
+        # where the owner sees it, unread.
         return tuple(actions)
     if verdict.category in rules.mark_read and verdict.priority <= rules.mark_read_up_to_priority:
         actions.append(MailAction.MARK_READ)

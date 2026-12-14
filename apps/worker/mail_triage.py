@@ -63,6 +63,7 @@ from core.domain.space import Space
 from core.domain.task import RunStatus
 from core.mail.drafting import DraftedReply, reply_brief_for
 from core.mail.models import MailAction, SenderCheck
+from core.mail.notices import security_notice
 from core.mail.provider import (
     MailAuthError,
     MailCredentialRefusedError,
@@ -138,6 +139,8 @@ SUPERSEDED = "superseded"
 DRAFT_NOT_MADE = "draft_not_made"
 
 RUN_NOT_CARRIED_OUT = "run_not_carried_out"
+# Why less was done to a message than the rules say: code kept it in the owner's sight.
+KEPT_IN_SIGHT = "kept_in_sight"
 UNUSABLE_ANSWER = "unusable_answer"
 # The ways a run ends that say something about the message or the model's answer to it.
 # Every other failure (no key, the agent paused, the provider away) is no try of the
@@ -551,8 +554,15 @@ class MailTriageActivities:
             )
         acted = failed = 0
         for provider_id, verdict in waiting_for_rules:
-            plan = planned(rules, verdict)
+            async with self._engine.connect() as conn:
+                message = await get_message(conn, self._space, mailbox.id, provider_id)
+            # Decided by code from the message itself, before the rules: a notice about
+            # an account's security is not a model's to take out of the owner's sight.
+            notice = message is not None and security_notice(message.subject, message.snippet)
+            plan = planned(rules, verdict, stays_in_sight=notice)
             done, applied, note = await self._apply(mailbox.id, provider_id, plan, verdict)
+            if note is None and plan != planned(rules, verdict):
+                note = KEPT_IN_SIGHT
             async with self._engine.begin() as conn:
                 if note == CHANGE_FAILED:
                     # Each change is one that can be made twice. The whole plan is

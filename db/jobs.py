@@ -20,12 +20,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from core.domain.space import Space
 from core.jobs.reading import JobEvent, Reading
-from core.jobs.track import Known
+from core.jobs.track import Known, Party
 from core.mail.models import MessageMeta
 from db.mail import MESSAGE_COLUMNS, as_meta
 from db.models import JobApplicationRow, JobMailRow, JobScanRow, MailMessageRow
 
 WAITING, ASKED, READ, FAILED = "waiting", "asked", "read", "failed"
+# How many messages of one application are looked at for who they were from and to.
+MAX_PARTIES = 200
 # One number per space for the lock that linking holds.
 _LOCKS = {Space.PERSONAL: 5_400_001, Space.SYNAPTION: 5_400_002}
 
@@ -293,6 +295,31 @@ async def applications_of(conn: AsyncConnection, space: Space, company_key: str)
         .order_by(JobApplicationRow.created_at, JobApplicationRow.id)
     )
     return [Known(id=row.id, company_key=row.company_key, role_key=row.role_key) for row in rows]
+
+
+async def parties_of(
+    conn: AsyncConnection, space: Space, application_id: UUID, *, limit: int = MAX_PARTIES
+) -> list[Party]:
+    """Who the messages of an application were from and to, the earliest first. A
+    message the copy no longer holds is left out."""
+    rows = await conn.execute(
+        select(MailMessageRow.sender, MailMessageRow.recipients, JobMailRow.sent_by_owner)
+        .join(
+            MailMessageRow,
+            and_(
+                MailMessageRow.space == JobMailRow.space,
+                MailMessageRow.mailbox_id == JobMailRow.mailbox_id,
+                MailMessageRow.provider_id == JobMailRow.provider_id,
+            ),
+        )
+        .where(JobMailRow.space == space, JobMailRow.application_id == application_id)
+        .order_by(JobMailRow.occurred_at, JobMailRow.provider_id)
+        .limit(limit)
+    )
+    return [
+        Party(sender=row.sender, recipients=tuple(row.recipients), sent_by_owner=row.sent_by_owner)
+        for row in rows
+    ]
 
 
 async def add_application(

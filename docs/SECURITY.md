@@ -49,9 +49,11 @@ possible attacker. This is the main threat.
 | The fence carries an id worked out from the text it holds, and only the closing tag with that id ends the data. What merely looks like the end of the fence does not carry it | [MEMORY.md](MEMORY.md#context), `core/untrusted.py` |
 | A summary shown to the owner holds no address of a link, whatever the model wrote | [MAIL_TRIAGE.md](MAIL_TRIAGE.md#what-a-message-can-and-cannot-do) |
 | The agent that writes replies is shown the owner's name, languages and time zone, and nothing else about him: no role, no fact of the profile, no memory. What it is not shown, no message can get out of it | Same, [REDTEAM.md](REDTEAM.md) |
+| A message that reads like a notice about an account's security is labelled and left in the inbox, unread, whatever the model made of it and whatever the space's rules say | [MAIL_TRIAGE.md](MAIL_TRIAGE.md#what-is-done-with-a-sorted-message) |
+| An employer's answer from where an application was never heard of marks the application for the owner to check, and so does job mail from a sender the provider could not confirm | [JOB_TRACKER.md](JOB_TRACKER.md#what-a-message-can-and-cannot-do) |
 | What the mailbox's provider found out about a sender's address is read at the sync. A message whose address the provider could not confirm is left for the owner whatever the model answers: no rule is applied and no reply is drafted. A result the sender forged is not read, and a check that passed opens nothing | [MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it) |
 
-The last six came out of a red team on 2026-12-14. Before it, a message could show the
+The last eight came out of a red team on 2026-12-14. Before it, a message could show the
 owner one thing and the model another in four ways that code now stops: a block of a web
 page that is not displayed, a plain text that differs from the page, a text written in
 characters that show as nothing, and a sender's name long enough to push the real
@@ -73,7 +75,9 @@ not recognised as hidden. A borrowed address is caught only where its domain pub
 how its mail is recognised: for a domain that publishes nothing the provider has no
 verdict, and the sender line is what the sender wrote. The list of job applications goes by what a message says, so a
 message that claims to be an employer's answer can change how an application stands
-until the owner looks ([JOB_TRACKER.md](JOB_TRACKER.md#what-a-message-can-and-cannot-do)).
+until the owner looks. Where it comes out of nowhere the application is marked for him,
+and a message made to come from the right place is not
+([JOB_TRACKER.md](JOB_TRACKER.md#what-a-message-can-and-cannot-do)).
 The evaluation sets measure all of this and do not prove it away.
 
 ### 2. A secret leaks

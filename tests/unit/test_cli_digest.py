@@ -67,6 +67,29 @@ def test_a_quiet_day_is_three_lines() -> None:
     assert request.headers["authorization"] == f"Bearer {TOKEN}"
 
 
+def test_a_mailbox_whose_sorting_stopped_for_the_day_is_said_before_the_mail() -> None:
+    flooded = {
+        "mailbox_id": "personal_gmail",
+        "sorting": True,
+        "shadow": True,
+        "attention": None,
+        "day_limit_reached": True,
+        "unsorted": 412,
+    }
+    # Mail that waits for a moment, with the day's sorting not used up, is not news.
+    busy = flooded | {"mailbox_id": "personal_icloud", "day_limit_reached": False, "unsorted": 3}
+    out = run(Gateway({"GET /mail/digest": (200, digest(mailboxes=[flooded, busy]))}), "digest")[1]
+    assert out[1:5] == [
+        "",
+        "SORTING STOPPED FOR TODAY",
+        "  personal_gmail: as much mail was sorted in the last 24 hours as one day allows."
+        " 412 new message(s) wait unsorted, untouched in the inbox. Sorting goes on by itself"
+        " as the day moves on.",
+        "",
+    ]
+    assert not any("personal_icloud" in line for line in out)
+
+
 def test_today_so_far_is_asked_for_in_so_many_words() -> None:
     gateway = Gateway({"GET /mail/digest?now=true": (200, digest())})
     assert run(gateway, "digest", "--now")[0] == 0
