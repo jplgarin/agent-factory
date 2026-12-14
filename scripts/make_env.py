@@ -22,6 +22,8 @@ GENERATED = (
     "AF_RETENTION_DB_PASSWORD",
     "AF_GATEWAY_TOKEN_PERSONAL",
     "AF_GATEWAY_TOKEN_SYNAPTION",
+    # The passphrase that seals backups (docs/BACKUP.md). Without it no backup opens.
+    "AF_BACKUP_PASSWORD",
 )
 # One 256-bit key per space for secrets stored in the database, written as
 # `<version>:<base64 key>` (ADR 0005). Losing it makes that space's stored tokens unreadable.

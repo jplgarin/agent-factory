@@ -575,6 +575,54 @@ def test_the_retention_job_has_swept_and_its_role_can_do_nothing_else() -> None:
     assert tried.stdout.strip() == "denied", tried.stderr
 
 
+def test_a_backup_is_made_and_restored_into_a_scratch_database(tmp_path: Path) -> None:
+    """docs/BACKUP.md, against the built stack with real Docker: the dump leaves the
+    Postgres container, is sealed by the app's image with no network, and the drill
+    restores it into a scratch database and checks it against the running one."""
+    env = os.environ | {"AF_BACKUP_DIR_HOST": str(tmp_path)}
+
+    def script(*arguments: str, **changes: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603
+            ["bash", "scripts/backup.sh", *arguments],  # noqa: S607
+            cwd=ROOT,
+            env=env | changes,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    made = script("run")
+    assert made.returncode == 0, made.stderr
+    config, dump = sorted(path.name for path in tmp_path.iterdir())
+    assert (config.endswith("-config.afbk"), dump.endswith("-db.afbk")) == (True, True)
+    for name in (config, dump):
+        data = (tmp_path / name).read_bytes()
+        assert data.startswith(b"AFBK1\n")
+        assert b"PGDMP" not in data
+        assert b"AF_KEK_PERSONAL" not in data
+
+    drilled = script("drill")
+    assert drilled.returncode == 0, drilled.stdout + drilled.stderr
+    assert drilled.stdout.rstrip().endswith("drill passed")
+    assert "drill: rows restored" in drilled.stdout
+
+    # Another passphrase opens nothing, and the drill stops before it restores anything.
+    wrong = script("drill", AF_BACKUP_PASSWORD="another passphrase, long enough")
+    assert wrong.returncode == 1
+    assert "refused: wrong passphrase, or the file was changed" in wrong.stderr
+    databases = 'psql -X -At -U "$POSTGRES_USER" -d postgres -c "SELECT datname FROM pg_database"'
+    listed = subprocess.run(  # noqa: S603
+        ["docker", "compose", "exec", "-T", "postgres", "sh", "-c", databases],  # noqa: S607
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "agent_factory" in listed.stdout
+    assert "af_restore_drill" not in listed.stdout
+
+
 def test_no_app_container_receives_the_superuser_password() -> None:
     """ADR 0002: checked against the rendered config, so .env and override files count too."""
     rendered = subprocess.run(

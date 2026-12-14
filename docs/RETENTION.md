@@ -35,6 +35,8 @@ Two things outside the database:
 - **Temporal** keeps the history of each workflow, which includes the brief, for 7 days
   (`infra/temporal/create-namespaces.sh`).
 - **The Excel report** is a file in the owner's folder. Nothing here deletes it.
+- **Backups** are kept for 30 days ([BACKUP.md](BACKUP.md)). So what the database cleared
+  is still in a backup for at most 30 days more.
 
 The audit log records the hash of each brief. Once a brief is cleared, that hash can no
 longer be compared with anything. The chain of the log itself is not touched.
