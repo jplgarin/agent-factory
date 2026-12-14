@@ -594,7 +594,7 @@ def test_a_backup_is_made_and_restored_into_a_scratch_database(tmp_path: Path) -
 
     made = script("run")
     assert made.returncode == 0, made.stderr
-    config, dump = sorted(path.name for path in tmp_path.iterdir())
+    config, dump = sorted(path.name for path in tmp_path.iterdir() if path.suffix == ".afbk")
     assert (config.endswith("-config.afbk"), dump.endswith("-db.afbk")) == (True, True)
     for name in (config, dump):
         data = (tmp_path / name).read_bytes()
@@ -606,6 +606,13 @@ def test_a_backup_is_made_and_restored_into_a_scratch_database(tmp_path: Path) -
     assert drilled.returncode == 0, drilled.stdout + drilled.stderr
     assert drilled.stdout.rstrip().endswith("drill passed")
     assert "drill: rows restored" in drilled.stdout
+
+    # The backup wrote down where each audit log ends, and the logs still hold that.
+    anchors = (tmp_path / "audit-anchors.log").read_text().splitlines()
+    assert [line.split()[1] for line in anchors] == ["personal", "synaption"]
+    held = script("anchors")
+    assert held.returncode == 0, held.stderr
+    assert "anchors: 2 written down" in held.stdout
 
     # Another passphrase opens nothing, and the drill stops before it restores anything.
     wrong = script("drill", AF_BACKUP_PASSWORD="another passphrase, long enough")
@@ -621,6 +628,16 @@ def test_a_backup_is_made_and_restored_into_a_scratch_database(tmp_path: Path) -
     )
     assert "agent_factory" in listed.stdout
     assert "af_restore_drill" not in listed.stdout
+
+
+async def test_the_owner_has_each_audit_log_recomputed() -> None:
+    for space in Space:
+        async with _owner(space) as owner:
+            owner.timeout = httpx.Timeout(60)
+            answer = (await owner.get("/audit/verify")).json()
+        assert (answer["valid"], answer["first_invalid_seq"]) == (True, None)
+        assert answer["entries"] == answer["head_seq"]
+        assert len(answer["head_hash"]) == 64
 
 
 def test_no_app_container_receives_the_superuser_password() -> None:

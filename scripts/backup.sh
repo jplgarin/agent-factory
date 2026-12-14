@@ -8,6 +8,8 @@
 #                               and drop it again. Changes nothing of the system
 #   scripts/backup.sh restore FILE --replace-the-database
 #                               put a dump back in place of the database
+#   scripts/backup.sh anchors   check that every end of the audit log that was written
+#                               down outside the database is still in the log
 #
 # It runs on the owner's machine, next to Docker, and not in a container: what makes a
 # dump is the Postgres superuser, and no container of the app is given that.
@@ -26,6 +28,8 @@ DRILL_DATABASE="af_restore_drill"
 # database has cleared for long.
 KEEP_DAYS=30
 APP_SERVICES=(gateway worker-personal worker-synaption retention)
+# Where the ends of the audit log are written down, outside the database (docs/AUDIT.md).
+ANCHORS="audit-anchors.log"
 
 die() {
   echo "backup: $*" >&2
@@ -108,9 +112,40 @@ run() {
     tool seal >"$config.part"
   keep "$config"
 
+  anchor
   find "$BACKUP_DIR" -maxdepth 1 -type f -name 'agent-factory-*.afbk' -mtime "+$KEEP_DAYS" -delete
   find "$BACKUP_DIR" -maxdepth 1 -type f -name 'agent-factory-*.afbk.part' -mtime +1 -delete
   echo "backup written: agent-factory-$stamp-db.afbk and agent-factory-$stamp-config.afbk"
+}
+
+# Write down where the audit log of each space ends now: a line is added, and no line is
+# ever changed. Whoever rewrites the log in the database afterwards cannot make it end,
+# at that entry, with the hash that stands here.
+anchor() {
+  local heads
+  heads="$(query "$DATABASE" \
+    "SELECT space, seq, encode(hash, 'hex') FROM audit_chain_heads ORDER BY space")"
+  while IFS='|' read -r space seq hash; do
+    [ -n "$space" ] || continue
+    echo "$stamp $space $seq $hash" >>"$BACKUP_DIR/$ANCHORS"
+  done <<<"$heads"
+}
+
+anchors() {
+  local file="$BACKUP_DIR/$ANCHORS" checked=0 at space seq hash live
+  [ -f "$file" ] || die "no anchor was written yet. Run: make backup"
+  while read -r at space seq hash; do
+    [ -n "$at" ] || continue
+    [[ "$space" =~ ^[a-z]+$ && "$seq" =~ ^[0-9]+$ && "$hash" =~ ^[0-9a-f]{64}$ ]] ||
+      die "the anchor file has a line that is not an anchor: it was changed"
+    checked=$((checked + 1))
+    [ "$seq" = "0" ] && continue
+    live="$(query "$DATABASE" \
+      "SELECT encode(hash, 'hex') FROM audit_events WHERE space = '$space' AND seq = $seq")"
+    [ "$live" = "$hash" ] ||
+      die "THE AUDIT LOG WAS CHANGED: entry $seq of $space is not what was written down on $at"
+  done <"$file"
+  echo "anchors: $checked written down, and the audit log still holds every one of them"
 }
 
 list() {
@@ -185,5 +220,6 @@ case "${1:-}" in
   list) list ;;
   drill) drill "${2:-}" ;;
   restore) restore "${2:-}" "${3:-}" ;;
-  *) die "usage: scripts/backup.sh run | list | drill [FILE] | restore FILE --replace-the-database" ;;
+  anchors) anchors ;;
+  *) die "usage: scripts/backup.sh run | list | drill [FILE] | anchors | restore FILE --replace-the-database" ;;
 esac

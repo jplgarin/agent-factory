@@ -16,6 +16,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
 from pydantic import SecretStr
 
+from apps.gateway import api as gateway_api
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
@@ -60,6 +61,7 @@ from apps.worker.mailbox_messages import (
     MailboxAuthResult,
 )
 from apps.worker.messages import ApprovalDecision, RunRequest
+from core.audit.chain import ChainHead
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from core.jobs.reading import JobEvent
@@ -356,6 +358,7 @@ ROUTES = [
     ("GET", "/mail/triage"),
     ("GET", "/mail/digest"),
     ("GET", "/jobs"),
+    ("GET", "/audit/verify"),
     ("POST", "/jobs/export"),
     ("GET", "/mail/shadow"),
     ("GET", "/mail/drafts/{draft_id}"),
@@ -1486,3 +1489,39 @@ async def test_the_report_of_the_job_applications_is_written_by_the_personal_spa
         503,
         {"detail": "the space's worker did not answer"},
     )
+
+
+async def test_the_owner_has_the_audit_log_of_his_space_recomputed(api: Api) -> None:
+    await api.post("/tasks", {"agent_id": "email.personal", "brief": BRIEF})
+    checked = (await api.get("/audit/verify", space=Space.PERSONAL)).json()
+    assert (checked["valid"], checked["first_invalid_seq"], checked["reason"]) == (True, None, None)
+    # Every entry was recomputed, and the log ends where the database says it ends.
+    assert checked["entries"] == checked["head_seq"] >= 1
+    assert len(checked["head_hash"]) == 64
+    # Each space has a log of its own, and a token reads its own space's.
+    other = (await api.get("/audit/verify", space=Space.SYNAPTION)).json()
+    assert other["valid"] is True
+    assert other["head_hash"] != checked["head_hash"]
+    again = (await api.get("/audit/verify", space=Space.PERSONAL)).json()
+    assert again == checked
+
+
+async def test_a_log_that_does_not_end_where_the_database_says_is_reported_as_not_intact(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entries may all follow each other and the end still be missing: the log has to
+    end with the entry the database names as its last."""
+
+    async def cut_short(conn: object, space: Space) -> tuple[list[object], ChainHead]:
+        return [], ChainHead(space=space, seq=3, hash=bytes(range(32)))
+
+    monkeypatch.setattr(gateway_api, "load_chain", cut_short)
+    checked = (await api.get("/audit/verify", space=Space.PERSONAL)).json()
+    assert checked == {
+        "valid": False,
+        "entries": 0,
+        "first_invalid_seq": 1,
+        "reason": "chain head does not match the last event",
+        "head_seq": 3,
+        "head_hash": bytes(range(32)).hex(),
+    }

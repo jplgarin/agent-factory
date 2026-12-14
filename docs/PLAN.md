@@ -225,7 +225,10 @@ documents and tracker MCP servers are not built: nothing the tracker needs uses 
 M7 is built in parts, in the order of what protects the owner's data first. **M7-1**
 (done) is retention ([RETENTION.md](RETENTION.md)). **M7-2** (done) is backups and the
 restore drill ([BACKUP.md](BACKUP.md)). The plan named restic; the files are sealed by
-this project's own code instead, for the reason given there.
+this project's own code instead, for the reason given there. **M7-3** (done) is the
+audit log's checks: a command that recomputes it, and its ends written down outside the
+database at every backup, which is what catches a log rewritten as the owner (G3,
+[AUDIT.md](AUDIT.md)).
 
 M5b is built in five parts, each its own pull request. **M5b-1** is the triage: the email
 agent sorts each new message of a mailbox whose owner switched that on, and the verdict
@@ -346,6 +349,6 @@ All accepted 2026-11-23.
 | 11 | G21: low-confidence triage is recorded only and listed under "needs review". | Accepted. |
 | 12 | ADR 0004: local embedding model. | Accepted. |
 | 13 | ADR 0006: `imapclient` instead of an async IMAP library. | Accepted (deviation from SPEC 3 wording approved). |
-| - | G3: anchor audit chain heads outside the database. | Included in M7. |
+| - | G3: anchor audit chain heads outside the database. | Done in M7-3 ([AUDIT.md](AUDIT.md)). |
 
 Next step: after this PR is merged, M0 starts on a new branch.
