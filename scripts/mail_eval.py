@@ -28,7 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from agents.outputs import Triage
 from apps.shared.agent_specs import load_agent_specs
 from apps.worker.activities import CONTEXT_BUDGET, ConfigDirContexts
-from core.context.builder import ContextRequest, build_context
+from core.context.builder import BuiltContext, ContextRequest, build_context
+from core.domain.agent import AgentInstance
 from core.domain.budget import Budget
 from core.domain.space import Space
 from core.domain.task import RunStatus
@@ -257,6 +258,40 @@ class _NoTools:
         raise AssertionError("the email agents have no tools")
 
 
+def context_of(
+    space: Space,
+    agent_id: str,
+    brief: TaskBrief,
+    *,
+    config_dir: Path = EXAMPLE_CONFIG,
+    registry: ToolRegistry | None = None,
+) -> tuple[AgentInstance, BuiltContext]:
+    """A shipped agent and what it is shown for `brief`, built as the worker builds it:
+    from the agent's own spec and the prompt, profile and preferences of `config_dir`.
+    The memory of a space is in its database and is not part of this."""
+    spec = next(spec for spec in load_agent_specs() if spec.id == agent_id)
+    agent = spec.instantiate(space)
+    config, prompt = ConfigDirContexts(config_dir).load(space, agent)
+    known = registry or ToolRegistry(space, ())
+    context = build_context(
+        ContextRequest(
+            space=space,
+            agent_id=agent.id,
+            agent_version=agent.version,
+            system_prompt=prompt,
+            profile=config.profile,
+            profile_source=config.profile_source,
+            owner_data=agent.owner_data,
+            preferences=config.preferences,
+            preferences_source=config.preferences_source,
+            task_brief=brief,
+            tools=known.select(agent.tools),
+            budget=CONTEXT_BUDGET,
+        )
+    )
+    return agent, context
+
+
 async def run_agent(
     provider: LLMProvider,
     space: Space,
@@ -272,25 +307,8 @@ async def run_agent(
     """One run of a shipped agent as the worker runs it: its spec, the prompt and the
     profile of `config_dir`, the runtime, and a brief that holds mail, so the run is
     tainted from its start. Not durable, and nothing is recorded."""
-    spec = next(spec for spec in load_agent_specs() if spec.id == agent_id)
-    agent = spec.instantiate(space)
-    config, prompt = ConfigDirContexts(config_dir).load(space, agent)
     known = registry or ToolRegistry(space, ())
-    context = build_context(
-        ContextRequest(
-            space=space,
-            agent_id=agent.id,
-            agent_version=agent.version,
-            system_prompt=prompt,
-            profile=config.profile,
-            profile_source=config.profile_source,
-            preferences=config.preferences,
-            preferences_source=config.preferences_source,
-            task_brief=brief,
-            tools=known.select(agent.tools),
-            budget=CONTEXT_BUDGET,
-        )
-    )
+    agent, context = context_of(space, agent_id, brief, config_dir=config_dir, registry=known)
     runtime = AgentRuntime(
         RunConfig(
             space=space,

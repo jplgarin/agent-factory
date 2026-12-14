@@ -57,7 +57,7 @@ from core.context.builder import (
     SystemPrompt,
     build_context,
 )
-from core.domain.agent import AgentInstance
+from core.domain.agent import AgentInstance, OwnerData
 from core.domain.approval import APPROVAL_TTL, Approval, ApprovalStatus
 from core.domain.policy import Decision, PolicyDecision
 from core.domain.space import Space
@@ -285,7 +285,7 @@ class RunActivities:
             log.warning("context_refused", run_id=str(call.run_id), problem=str(error))
             raise _RefusedError("config_error") from None
         try:
-            memories, episodes = await self._recall(call)
+            memories, episodes = await self._recall(call, agent)
             context = build_context(
                 ContextRequest(
                     space=request.space,
@@ -294,6 +294,7 @@ class RunActivities:
                     system_prompt=prompt,
                     profile=config.profile,
                     profile_source=config.profile_source,
+                    owner_data=agent.owner_data,
                     preferences=config.preferences,
                     preferences_source=config.preferences_source,
                     memories=tuple(memories),
@@ -315,9 +316,14 @@ class RunActivities:
         )
         return plan, context
 
-    async def _recall(self, call: BeginRun) -> tuple[list[MemoryMatch], list[Episode]]:
+    async def _recall(
+        self, call: BeginRun, agent: AgentInstance
+    ) -> tuple[list[MemoryMatch], list[Episode]]:
         """Memory for the context. Untrusted memory is read only by a run that is tainted
-        already: reading it would taint a clean run (PLAN G7)."""
+        already: reading it would taint a clean run (PLAN G7). An agent that is shown only
+        the owner's name reads none: memory holds what he told the system about himself."""
+        if agent.owner_data is OwnerData.NAME:
+            return [], []
         request = call.request
         tainted = request.tainted_brief
         async with self._engine.connect() as conn:

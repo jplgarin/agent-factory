@@ -290,6 +290,7 @@ def context(
             ),
             profile=SpaceProfile(name="Alex Example", languages=("en",), timezone="Europe/Madrid"),
             profile_source=FileRef(path=f"spaces/{space.value}/profile.yaml", sha256="a" * 64),
+            owner_data=instance.owner_data,
             preferences=Preferences(rules=("Be brief.",)),
             preferences_source=FileRef(
                 path=f"spaces/{space.value}/preferences.yaml", sha256="b" * 64

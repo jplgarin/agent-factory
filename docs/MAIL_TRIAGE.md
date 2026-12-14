@@ -174,6 +174,13 @@ The writer is told to decide nothing for the owner: where a reply needs his deci
 leaves the choice in square brackets for him to fill in. That is an instruction to a
 model, not a guarantee. The guarantee is that he reads it before it goes anywhere.
 
+The writer is shown less about the owner than any other agent: his name, to sign with,
+his languages and his time zone. It is not shown his role or the facts of the profile,
+and it recalls nothing from the space's memory. Its spec says so (`owner_data: name`) and
+the code that builds a context keeps to it. A reply that needs something else about him,
+such as a telephone number, gets square brackets, and he fills it in. The prompt and the
+preferences are shown to it whole, so neither is the place for anything private.
+
 `af mail triage` shows the drafted text under the message, each line after a `|`:
 
 ```
@@ -285,10 +292,13 @@ that is simply wrong. It is why the rules keep to changes that can be undone, an
 sending stays the owner's own command ([MAIL_SENDING.md](MAIL_SENDING.md)).
 
 For the writer, the most a message can do is put words into a draft addressed to its own
-sender. Those words could be anything the writer was talked into, including something
-out of the owner's profile, which the writer is shown like every agent of the space. The
-draft goes nowhere unless the owner reads it and types `send`. **Read a drafted reply
-before sending it, as you would read one somebody else wrote for you.**
+sender. Those words could be anything the writer was talked into. They cannot be the
+owner's role, a fact of his profile or anything out of the space's memory: the writer is
+shown none of these, since a red team found that a message could ask for them
+([REDTEAM.md](REDTEAM.md)). What it could still repeat is what it is shown: his name,
+his languages and time zone, its prompt and the preferences. The draft goes nowhere
+unless the owner reads it and types `send`. **Read a drafted reply before sending it, as
+you would read one somebody else wrote for you.**
 
 This decides the question [MAIL_TOOLS.md](MAIL_TOOLS.md#what-a-message-could-talk-an-agent-into)
 left open: a triage's verdict is applied by code to the one message the agent was given,

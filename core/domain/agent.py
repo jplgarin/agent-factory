@@ -1,5 +1,6 @@
 import re
 from collections.abc import Mapping
+from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Self
 
@@ -24,6 +25,19 @@ def parse_instance_id(value: str) -> tuple[str, Space]:
     return match["agent"], Space(match["space"])
 
 
+class OwnerData(StrEnum):
+    """How much an agent is shown about the owner it works for.
+
+    What an agent is never shown it cannot repeat. An agent whose words are meant for
+    someone else, such as the writer of a reply, is shown the least.
+    """
+
+    # The whole profile of the space, and what the space's memory holds.
+    FULL = "full"
+    # His name, his languages and his time zone. No role, no facts, no memory.
+    NAME = "name"
+
+
 class AgentSpec(BaseModel):
     """Declarative agent definition. One spec may run as one instance per listed space."""
 
@@ -46,6 +60,7 @@ class AgentSpec(BaseModel):
     permissions: dict[str, tuple[str, ...]] = Field(default_factory=dict[str, tuple[str, ...]])
     can_delegate_to: tuple[str, ...] = ()
     max_delegation_depth: int = Field(default=2, ge=0, le=5)
+    owner_data: OwnerData = OwnerData.FULL
 
     @field_validator("spaces")
     @classmethod
@@ -94,6 +109,7 @@ class AgentSpec(BaseModel):
             budgets=self.budgets,
             can_delegate_to=tuple(instance_id(agent, space) for agent in self.can_delegate_to),
             max_delegation_depth=self.max_delegation_depth,
+            owner_data=self.owner_data,
         )
 
 
@@ -114,6 +130,7 @@ class AgentInstance(BaseModel):
     budgets: Budget
     can_delegate_to: tuple[str, ...] = ()
     max_delegation_depth: int = Field(default=2, ge=0, le=5)
+    owner_data: OwnerData = OwnerData.FULL
 
     @model_validator(mode="after")
     def _one_space(self) -> Self:

@@ -260,6 +260,7 @@ output model in the `agents` package. Nothing in `core/` changes.
 | `tools` | The tools it may call |
 | `output_schema` | The model its answer must fit, as `agents.<module>:<Class>` |
 | `can_delegate_to`, `max_delegation_depth` | Who it may hand work to, and how deep |
+| `owner_data` | How much of the owner it is shown: `full` (the default) is the space's whole profile and its memory, `name` is his name, languages and time zone and nothing else ([MEMORY.md](MEMORY.md#context)) |
 
 What an agent may touch in one space, such as its mailbox IDs, is private and is not in the
 spec. It is read from `spaces/<space>/agents.yaml` in the configuration directory.

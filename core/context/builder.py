@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, InstanceOf, JsonValue, model_
 from core.audit.chain import AuditEventDraft, AuditEventType, canonical_json
 from core.context.documents import FileRef, Preferences, SpaceProfile
 from core.context.tokens import TokenCounter, Utf8TokenEstimator
-from core.domain.agent import parse_instance_id
+from core.domain.agent import OwnerData, parse_instance_id
 from core.domain.space import Space
 from core.domain.tool import ToolDefinition, ToolSpec
 from core.memory.models import Episode, MemoryMatch, Trust
@@ -100,6 +100,9 @@ class ContextRequest(BaseModel):
     system_prompt: SystemPrompt
     profile: SpaceProfile
     profile_source: FileRef
+    # From the agent's own spec. It has no default, so that no caller builds a context
+    # without saying how much of the owner its agent is shown.
+    owner_data: OwnerData
     preferences: Preferences
     preferences_source: FileRef
     memories: tuple[MemoryMatch, ...] = ()
@@ -116,6 +119,8 @@ class ContextRequest(BaseModel):
             raise ValueError("agent_id must name an instance in the request's space")
         if not type(self.task_brief).model_fields:
             raise ValueError("task brief has no fields")
+        if self.owner_data is OwnerData.NAME and (self.memories or self.episodes):
+            raise ValueError("an agent that is shown only the owner's name reads no memory")
         if any(match.item.space is not self.space for match in self.memories):
             raise ValueError("memory item from another space")
         if any(episode.space is not self.space for episode in self.episodes):
@@ -165,6 +170,8 @@ class BuiltContext(BaseModel):
     # True when untrusted text is included: the run that reads this context is tainted (G7).
     contains_untrusted: bool
     sources: dict[str, FileRef]
+    # How much of the profile file named in `sources` the agent was shown.
+    owner_data: OwnerData
     memories: tuple[IncludedText, ...]
     episodes: tuple[IncludedText, ...]
     dropped_memories: tuple[UUID, ...]
@@ -190,6 +197,7 @@ class BuiltContext(BaseModel):
                 name: {"path": ref.path, "sha256": ref.sha256}
                 for name, ref in sorted(self.sources.items())
             },
+            "owner_data": self.owner_data.value,
             "memories": [_included(entry) for entry in self.memories],
             "episodes": [_included(entry) for entry in self.episodes],
             "dropped_memories": [str(item_id) for item_id in self.dropped_memories],
@@ -223,13 +231,16 @@ def _pretty_json(value: JsonValue) -> str:
     return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
 
 
-def _render_profile(profile: SpaceProfile) -> str:
+def _render_profile(profile: SpaceProfile, owner_data: OwnerData) -> str:
+    """The profile as the agent is shown it. With `OwnerData.NAME` the role and the facts
+    are never written, so nothing the agent reads can get them out of it."""
+    whole = owner_data is OwnerData.FULL
     lines = ["## Space profile", f"Name: {profile.name}"]
-    if profile.role is not None:
+    if whole and profile.role is not None:
         lines.append(f"Role: {profile.role}")
     lines.append(f"Languages: {', '.join(profile.languages)}")
     lines.append(f"Timezone: {profile.timezone}")
-    if profile.facts:
+    if whole and profile.facts:
         lines.append("Facts:")
         lines.extend(f"- {fact}" for fact in profile.facts)
     return "\n".join(lines)
@@ -324,7 +335,7 @@ def build_context(request: ContextRequest, counter: TokenCounter | None = None) 
     specs = _tool_specs(request.tools)
     texts = {
         BlockKind.SYSTEM_PROMPT: request.system_prompt.text,
-        BlockKind.PROFILE: _render_profile(request.profile),
+        BlockKind.PROFILE: _render_profile(request.profile, request.owner_data),
         BlockKind.PREFERENCES: _render_preferences(request.preferences),
         BlockKind.MEMORY: _render_memory(kept_memories, kept_episodes),
         BlockKind.TASK_BRIEF: _render_brief(request.task_brief),
@@ -364,6 +375,7 @@ def build_context(request: ContextRequest, counter: TokenCounter | None = None) 
             BlockKind.PROFILE.value: request.profile_source,
             BlockKind.PREFERENCES.value: request.preferences_source,
         },
+        owner_data=request.owner_data,
         memories=memories,
         episodes=episodes,
         dropped_memories=tuple(

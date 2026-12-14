@@ -5,7 +5,7 @@
 id: email_writer
 description: Writes the text of a reply to one email message, for the owner to read and send himself.
 spaces: [personal, synaption]
-version: 0.1.0
+version: 0.2.0
 model: claude-sonnet-5-5
 # Relative to the space's folder in the private configuration (config.example/README.md).
 system_prompt_path: prompts/email_writer.md
@@ -18,3 +18,7 @@ budgets:
   timeout_s: 180
 can_delegate_to: []
 max_delegation_depth: 0
+# What it writes is meant for someone else, and the message it answers may ask it for
+# what it knows. So it is shown the owner's name, languages and time zone, and nothing
+# else about him: no role, no facts of the profile, no memory (docs/REDTEAM.md).
+owner_data: name

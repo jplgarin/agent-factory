@@ -158,7 +158,7 @@ Blocks, in this order (SPEC 4.3):
 | Block | Content | Over budget |
 | --- | --- | --- |
 | `system_prompt` | The agent's prompt file, unchanged. | Error |
-| `profile` | Name, role, languages, time zone and facts. | Error |
+| `profile` | Name, role, languages, time zone and facts. For an agent whose spec says `owner_data: name`: name, languages and time zone only. | Error |
 | `preferences` | Style settings and standing rules. | Error |
 | `memory` | Recalled items, then summaries of earlier related runs. | Lowest-ranked entries are dropped |
 | `task_brief` | The typed brief as JSON. | Error |
@@ -211,6 +211,7 @@ IDs and hashes only, never content:
     "profile": {"path": "spaces/personal/profile.yaml", "sha256": "..."},
     "preferences": {"path": "spaces/personal/preferences.yaml", "sha256": "..."}
   },
+  "owner_data": "full",
   "memories": [{"id": "...", "sha256": "...", "trust": "trusted"}],
   "episodes": [{"id": "...", "sha256": "...", "trust": "trusted"}],
   "dropped_memories": ["..."],
@@ -221,6 +222,13 @@ IDs and hashes only, never content:
 
 `context_sha256` covers the text of the six blocks. `sources` holds the hash of each file's bytes,
 so a run states which version of the prompt, profile and preferences it used.
+
+`owner_data` says how much of the owner the agent was shown, and comes from the agent's spec.
+With `full` it is the whole profile, and memory is recalled for the run. With `name` the profile
+block holds his name, languages and time zone, no memory is recalled, and a request that carries
+memory anyway is refused. A request has to say which it is: there is no default, so no caller
+builds a context without deciding. Today the writer of replies is the one agent with `name`
+([MAIL_TRIAGE.md](MAIL_TRIAGE.md#what-a-message-can-and-cannot-do)).
 
 ## Profile, preferences and prompts
 

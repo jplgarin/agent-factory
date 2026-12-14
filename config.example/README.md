@@ -38,10 +38,10 @@ Unknown keys are rejected. `apps/shared/space_config.py` loads them; the schemas
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `name` | yes | Your name. |
-| `role` | no | Your role in this space. |
+| `role` | no | Your role in this space. Not shown to the agent that writes replies. |
 | `languages` | yes | Language tags you write in, for example `[en, es]`. |
 | `timezone` | yes | IANA time zone, for example `Europe/Madrid`. |
-| `facts` | no | Up to 50 one-line facts the agents should always know. |
+| `facts` | no | Up to 50 one-line facts the agents should always know. The agent that writes replies is not shown them: what it writes is meant for someone else (docs/MAIL_TRIAGE.md). |
 
 `preferences.yaml`: how you want things done.
 

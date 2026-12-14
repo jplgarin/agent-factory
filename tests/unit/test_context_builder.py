@@ -23,6 +23,7 @@ from core.context.builder import (
 )
 from core.context.documents import FileRef, Preferences, SpaceProfile
 from core.context.tokens import Utf8TokenEstimator
+from core.domain.agent import OwnerData
 from core.domain.space import Space
 from core.domain.task import RunStatus
 from core.domain.tool import ToolDefinition, ToolRisk
@@ -164,6 +165,7 @@ def _request(**overrides: Any) -> ContextRequest:
             facts=("Lives in Madrid.",),
         ),
         "profile_source": FileRef(path="spaces/personal/profile.yaml", sha256="a" * 64),
+        "owner_data": OwnerData.FULL,
         "preferences": Preferences(
             style={"summary_length": "short", "reply_tone": "friendly"},
             rules=("Reply in the language of the sender.",),
@@ -224,6 +226,33 @@ def test_blocks_follow_the_spec_order_and_render_as_expected() -> None:
     assert [tool.name for tool in context.tools] == ["mail.apply_labels", "mail.search"]
     assert context.tools[1].input_schema["properties"] == tools[1]["input_schema"]["properties"]
     assert context.contains_untrusted
+
+
+def test_an_agent_shown_only_the_name_gets_no_role_no_facts_and_no_memory() -> None:
+    context = build_context(_request(owner_data=OwnerData.NAME, memories=(), episodes=()))
+    assert context.block(BlockKind.PROFILE).text == (
+        "## Space profile\nName: Alex Example\nLanguages: en, es\nTimezone: Europe/Madrid"
+    )
+    shown = "\n".join(block.text for block in context.blocks)
+    assert "Founder" not in shown
+    assert "Lives in Madrid" not in shown
+    assert context.block(BlockKind.MEMORY).text == ""
+    assert context.audit_payload()["owner_data"] == "name"
+    # What it is shown differs from the whole profile, and the record of the run says so.
+    assert context.sha256 != build_context(_request(memories=(), episodes=())).sha256
+
+
+@pytest.mark.parametrize("held", [{"episodes": ()}, {"memories": ()}])
+def test_memory_for_an_agent_shown_only_the_name_is_refused(held: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="reads no memory"):
+        _request(owner_data=OwnerData.NAME, **held)
+
+
+def test_a_request_must_say_how_much_of_the_owner_the_agent_is_shown() -> None:
+    data = _request().model_dump()
+    del data["owner_data"]
+    with pytest.raises(ValidationError, match="owner_data"):
+        ContextRequest.model_validate(data)
 
 
 def test_optional_parts_are_left_out_when_empty() -> None:

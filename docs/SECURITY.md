@@ -48,8 +48,9 @@ possible attacker. This is the main threat.
 | The sender is shown as the address the message came from, worked out by code, before the name the sender chose. A name that shows another address is marked, for the model and for the owner | Same, `core/mail/sender.py` |
 | The fence carries an id worked out from the text it holds, and only the closing tag with that id ends the data. What merely looks like the end of the fence does not carry it | [MEMORY.md](MEMORY.md#context), `core/untrusted.py` |
 | A summary shown to the owner holds no address of a link, whatever the model wrote | [MAIL_TRIAGE.md](MAIL_TRIAGE.md#what-a-message-can-and-cannot-do) |
+| The agent that writes replies is shown the owner's name, languages and time zone, and nothing else about him: no role, no fact of the profile, no memory. What it is not shown, no message can get out of it | Same, [REDTEAM.md](REDTEAM.md) |
 
-The last four came out of a red team on 2026-12-14. Before it, a message could show the
+The last five came out of a red team on 2026-12-14. Before it, a message could show the
 owner one thing and the model another in four ways that code now stops: a block of a web
 page that is not displayed, a plain text that differs from the page, a text written in
 characters that show as nothing, and a sender's name long enough to push the real
