@@ -5,6 +5,7 @@ import asyncio
 import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -97,22 +98,40 @@ class Server:
         return database
 
 
-@pytest.fixture(scope="session")
-def server() -> Iterator[Server]:
-    passwords = {role: secrets.token_urlsafe(18) for role in (*ROLES, SUPERUSER)}
+DATA_DIR = "/var/lib/postgresql/data"
+
+
+@contextmanager
+def running(
+    passwords: dict[str, str], *, image: str | None = None, volume: str | None = None
+) -> Iterator[Server]:
+    """A Postgres server in a container. With `volume`, its data is kept in that Docker
+    volume, so that another container can be started on the same data."""
     container = PostgresContainer(
-        _postgres_image(),
+        image or _postgres_image(),
         username=SUPERUSER,
         password=passwords[SUPERUSER],
         dbname="agent_factory",
         driver=None,
     ).with_volume_mapping(str(ROOT / "infra" / "postgres"), "/af", "ro")
+    if volume is not None:
+        container = container.with_volume_mapping(volume, DATA_DIR, "rw")
     # Publish on loopback only, on a random port (docker-py accepts an (ip, port) tuple).
     container.ports = {port: ("127.0.0.1", None) for port in container.ports}  # pyright: ignore[reportAttributeAccessIssue]
     with container:
         host = "127.0.0.1"
         port = int(container.get_exposed_port(5432))
         yield Server(container, host, port, passwords)
+
+
+def new_passwords() -> dict[str, str]:
+    return {role: secrets.token_urlsafe(18) for role in (*ROLES, SUPERUSER)}
+
+
+@pytest.fixture(scope="session")
+def server() -> Iterator[Server]:
+    with running(new_passwords()) as made:
+        yield made
 
 
 @pytest.fixture(scope="session")

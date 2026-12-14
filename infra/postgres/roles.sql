@@ -70,3 +70,7 @@ GRANT USAGE ON SCHEMA public TO af_personal, af_synaption, af_gateway_personal,
 -- pgvector, for the embeddings in memory_items (ADR 0004). Creating an extension needs a
 -- superuser; the migrations run as af_owner and only use it.
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+-- A newer image brings a newer library, and the extension inside an existing database
+-- stays at the version it was created with until it is told to follow. This does
+-- nothing when the two already agree (tests/db/test_pgvector_upgrade.py).
+ALTER EXTENSION vector UPDATE;

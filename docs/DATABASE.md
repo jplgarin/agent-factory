@@ -29,6 +29,14 @@ The same script creates the `vector` extension (pgvector), because creating an e
 superuser and migrations run as `af_owner`. It runs before every migration, in the stack and in
 each test database.
 
+The script also runs `ALTER EXTENSION vector UPDATE`. A newer image brings a newer pgvector
+library, and the extension inside a database that already exists stays at the version it was
+created with until it is told to follow. `tests/db/test_pgvector_upgrade.py` makes a database
+under the image this project began with (0.8.7), opens the same data directory under the
+image of `infra/docker-compose.yml`, sets it up the way a start of the stack does, and checks
+that every stored vector and its distances are what they were. It was added for the move to
+pgvector 1.0.0 and runs on every change, so the next move is tested the same way.
+
 The space roles and the gateway roles get session defaults, so a stuck session cannot hold or
 wait on locks indefinitely:
 

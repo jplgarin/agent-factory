@@ -90,7 +90,8 @@ authorisations cannot be read. Nothing else is lost: each mailbox is authorised 
 
 To rotate a key, add a new version next to the old one (`2:<key>,1:<key>`), re-wrap the
 stored rows with `db.mailbox_credentials.rewrap_credentials`, then remove the old version.
-Re-wrapping does not decrypt the secrets. The procedure goes into the RUNBOOK in M7.
+Re-wrapping does not decrypt the secrets. There is no command for it: replacing a key and
+authorising the mailbox again is the procedure in [RUNBOOK.md](RUNBOOK.md#the-mailbox-keys).
 
 ## What the database guarantees
 

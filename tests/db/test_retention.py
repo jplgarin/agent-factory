@@ -9,6 +9,7 @@ other; and the role's password is worth nothing but a sweep.
 
 import hashlib
 import json
+import os
 import uuid
 from datetime import timedelta
 from typing import Any
@@ -20,10 +21,12 @@ import structlog
 from apps.retention.__main__ import AGAIN_AFTER_FAILURE_S, EVERY_S, keep_sweeping, sweep
 from core.domain.space import Space
 from core.domain.task import RunStatus
+from core.memory.embedding import EMBEDDING_DIM
 from core.orchestration.brief import TaskBrief
 from core.runtime.budget import RunUsage
 from core.runtime.state import RunResult
 from db.engine import create_engine
+from tests.db import seeds
 from tests.db.catalog import sqlstate
 from tests.db.conftest import Database
 
@@ -172,6 +175,10 @@ async def held(conn: asyncpg.Connection, made: Seeded) -> dict[str, Any]:
     }
 
 
+# What the sweep deletes because it has expired, and not because it is 30 days old.
+EXPIRED_ONLY = {"memory_items", "mailbox_auth_flows"}
+
+
 async def swept(database: Database) -> dict[str, int]:
     conn = await database.connect("af_retention")
     try:
@@ -198,8 +205,10 @@ async def test_a_sweep_clears_what_is_older_than_thirty_days_and_nothing_younger
         "tool_effects.output",
         "approvals.payload",
         "memory_episodes",
+        "memory_items",
+        "mailbox_auth_flows",
     }
-    assert all(count >= 2 for count in counts.values())
+    assert all(count >= 2 for name, count in counts.items() if name not in EXPIRED_ONLY)
 
     for made in (old, other_space):
         left = await held(superuser, made)
@@ -253,6 +262,7 @@ TABLES = (
     "mail_drafts",
     "job_mail",
     "mailbox_credentials",
+    "mailbox_auth_flows",
     "audit_events",
 )
 
@@ -423,3 +433,85 @@ async def test_a_run_that_did_not_end_well_is_cleared_to_a_result_that_is_still_
     # It had no output, and has none now. Why it failed stays; what the model said goes.
     assert left == failed | {"detail": None}
     assert RunResult.model_validate(left).reason == "model_refused"
+
+
+ITEM = (
+    "INSERT INTO memory_items (id, space, kind, content, content_hash, source_kind, source_ref,"
+    " created_by_agent, confidence, trust, embedding, embedding_model, embedding_dim, created_at,"
+    " expires_at) VALUES ($1, $2::space, 'fact', 'A note.', sha256(convert_to('A note.', 'UTF8')),"
+    " 'owner', 'ref', 'email.' || $2::text, 0.5, 'trusted', $3::vector, 'raw', $4,"
+    " now() - interval '3 days', $5::timestamptz)"
+)
+FLOW = (
+    "INSERT INTO mailbox_auth_flows (space, id, mailbox_id, state_hash, redirect_uri,"
+    f" {seeds.ENVELOPE_COLUMNS}, created_at, expires_at) VALUES ($1, $2, 'personal_gmail', $3,"
+    " 'http://127.0.0.1:53682', $4, $5, $6, $7, now() - $8::interval - interval '10 minutes',"
+    " now() - $8::interval)"
+)
+
+
+async def test_a_sweep_deletes_what_has_expired_and_nothing_that_has_not(
+    database: Database, superuser: asyncpg.Connection
+) -> None:
+    vector = "[" + ",".join(["0.1"] * EMBEDDING_DIM) + "]"
+
+    async def item(space: Space, expires: str | None) -> uuid.UUID:
+        made = uuid.uuid4()
+        when = None if expires is None else await superuser.fetchval(f"SELECT now() + {expires}")
+        await superuser.execute(ITEM, made, space.value, vector, EMBEDDING_DIM, when)
+        return made
+
+    async def flow(space: Space, ended: timedelta) -> uuid.UUID:
+        made = uuid.uuid4()
+        await superuser.execute(
+            FLOW, space.value, made, os.urandom(32), *seeds.envelope_values(), ended
+        )
+        return made
+
+    gone_items = [
+        await item(Space.PERSONAL, "interval '-1 minute'"),
+        await item(Space.SYNAPTION, "interval '-2 days'"),
+    ]
+    kept_items = [
+        await item(Space.PERSONAL, "interval '1 hour'"),
+        # No end at all is what most of memory has.
+        await item(Space.SYNAPTION, None),
+    ]
+    gone_flows = [
+        await flow(Space.PERSONAL, timedelta(days=1, minutes=1)),
+        await flow(Space.SYNAPTION, timedelta(days=40)),
+    ]
+    # Over, and not yet a day ago: the row still says why a late answer is refused.
+    kept_flows = [
+        await flow(Space.PERSONAL, timedelta(hours=23)),
+        await flow(Space.SYNAPTION, timedelta(minutes=-5)),
+    ]
+
+    counts = await swept(database)
+    assert (counts["memory_items"], counts["mailbox_auth_flows"]) == (2, 2)
+
+    async def left(table: str, ids: list[uuid.UUID]) -> int | None:
+        return await superuser.fetchval(
+            f"SELECT count(*) FROM {table} WHERE id = ANY($1::uuid[])",
+            ids,
+        )
+
+    assert await left("memory_items", gone_items) == 0
+    assert await left("memory_items", kept_items) == 2
+    assert await left("mailbox_auth_flows", gone_flows) == 0
+    assert await left("mailbox_auth_flows", kept_flows) == 2
+    again = await swept(database)
+    assert (again["memory_items"], again["mailbox_auth_flows"]) == (0, 0)
+
+
+async def test_the_part_of_the_sweep_that_was_renamed_is_nobodys_to_call(
+    database: Database,
+) -> None:
+    for role in ("af_retention", "af_personal", "af_gateway_personal"):
+        conn = await database.connect(role)
+        try:
+            with pytest.raises(asyncpg.PostgresError) as error:
+                await conn.fetch("SELECT * FROM retention_sweep_content()")
+            assert sqlstate(error.value) == DENIED
+        finally:
+            await conn.close()
