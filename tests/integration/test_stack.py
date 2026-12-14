@@ -549,6 +549,8 @@ def test_the_retention_job_has_swept_and_its_role_can_do_nothing_else() -> None:
         "tool_effects.output",
         "approvals.payload",
         "memory_episodes",
+        "memory_items",
+        "mailbox_auth_flows",
     }
     assert '"retention_failed"' not in logs
     # From inside its own container, with its own password, it can read no table.

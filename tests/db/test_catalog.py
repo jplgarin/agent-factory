@@ -30,6 +30,7 @@ FUNCTIONS = {
     "runs_progress_is_ordered",
     "mail_send_step",
     "retention_sweep",
+    "retention_sweep_content",
 }
 
 

@@ -18,17 +18,26 @@ why, and who can do the clearing.
 A task that has not ended and an approval nobody has decided are left alone however old
 they are. An episode of a run that read nothing untrusted is the agent's memory and stays.
 
+## What is deleted when it has expired
+
+Two kinds of row carry their own end, and the same sweep deletes them once it has passed:
+
+| Where | When |
+|---|---|
+| `memory_items` with an `expires_at` | As soon as it has passed. Every search already ignored them |
+| `mailbox_auth_flows` | A day after the authorisation ended. One lives fifteen minutes at most and works once |
+
 ## What is kept, and why
 
 | Where | What it holds | Why it stays |
 |---|---|---|
-| `mail_messages` | The copy of each mailbox: sender, recipients, subject, the first words, dates. Never the whole text | It is the index the tools search. It follows the mailbox: a message deleted there is marked gone here |
+| `mail_messages` | The copy of each mailbox: sender, recipients, subject, the first words, dates. Never the whole text | It is the index the tools search. It follows the mailbox: a message deleted or archived there is marked gone here. A row that is gone is **not** deleted, because the list of job applications shows the subject of each message it was built from, and archived messages are gone in this sense. Deleting them is the owner's decision to make, and costs those subjects |
 | `mail_triage` | The verdict on each message, with the model's summary of it | It is what `af mail triage` and the digest show |
 | `job_applications`, `job_mail` | What the job reader took from each message | It is the owner's record of his applications, and the Excel report is written from it |
 | `mail_actions`, `mail_drafts`, `mail_sends` | What was done or would have been done to a message. No text of one | The record the owner decides by |
 | `steps` | Hashes, counts and names. No text | |
 | `audit_events` | Hashes and fixed fields | The audit log is never changed |
-| `memory_items` | What the owner or a trusted run stored | Memory has its own expiry (`expires_at`) |
+| `memory_items` without an end | What the owner or a trusted run stored | It is the memory |
 
 Two things outside the database:
 
@@ -84,6 +93,7 @@ The window is 30 days and is not a setting: changing it is a migration, on purpo
 
 | What | Where |
 |---|---|
+| Expired memory and ended authorisations are deleted in both spaces; what has not expired, or has no end, stays | `tests/db/test_retention.py` |
 | A sweep clears what is older than 30 days in both spaces and nothing younger; what is cleared is still a valid brief and a valid result; unfinished tasks, pending approvals and trusted episodes stay | `tests/db/test_retention.py` |
 | The role can call the sweep and do nothing else; no other role can call it | `tests/db/test_retention.py` |
 | A finished run and a finished tool call still refuse every other change | `tests/db/test_retention.py` |
