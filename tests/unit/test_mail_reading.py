@@ -65,7 +65,7 @@ async def test_gmail_hands_over_the_text_of_a_message_and_names_its_files() -> N
     reader: MailReader = gmail_reader(gmail)
     content = await reader.content("m1")
     assert content is not None
-    assert (content.text, content.source) == ("See you on Friday.", BodySource.PLAIN)
+    assert (content.text, content.source) == ("See you on Friday.", BodySource.HTML)
     assert (content.truncated, content.partial) == (False, False)
     assert [(f.name, f.content_type, f.size_bytes) for f in content.attachments] == [
         ("menu.pdf", "application/pdf", len(PDF))
@@ -270,7 +270,7 @@ async def test_an_imap_message_is_read_as_text_with_its_files_named(imap: FakeIm
     finally:
         await provider.close()
     assert content is not None
-    assert (content.text, content.source) == ("See you on Friday.", BodySource.PLAIN)
+    assert (content.text, content.source) == ("See you on Friday.", BodySource.HTML)
     assert (content.truncated, content.partial) == (False, False)
     assert [(f.name, f.size_bytes) for f in content.attachments] == [("menu.pdf", len(PDF))]
 

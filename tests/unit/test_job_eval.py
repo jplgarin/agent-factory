@@ -87,7 +87,7 @@ def test_a_message_is_made_as_the_stored_copy_would_hold_it() -> None:
     assert len(tracked.message(0).snippet) == 100
     # The brief is the worker's own: the message in the fence, and which way it went.
     brief = sent.brief()
-    assert brief.context.startswith('<untrusted_data source="mail:eval">\n')
+    assert brief.context.startswith('<untrusted_data source="mail:eval" id="')
     assert sent.body in brief.context
     assert "The owner SENT this message." in brief.constraints
     assert "The owner RECEIVED it." in tracked.brief().constraints

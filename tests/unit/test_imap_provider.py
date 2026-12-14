@@ -280,6 +280,15 @@ def test_the_first_of_a_repeated_header_counts_and_a_folded_one_is_one_line() ->
     assert (message_id, sender) == ("<a@mail.example>", "sam@example.com")
 
 
+def test_a_sender_with_a_name_too_long_to_keep_keeps_its_address() -> None:
+    name = "Northbank Security " + "y" * 1500
+    raw = f"From: {name} <someone@collector.example>\r\nSubject: Hello\r\n\r\n".encode()
+    _, sender, _, _ = parse_headers(raw)
+    assert len(sender) <= MAX_HEADER_CHARS
+    assert sender.endswith("<someone@collector.example>")
+    assert sender.startswith("Northbank Security y")
+
+
 def test_headers_as_long_as_their_sender_made_them_are_cut() -> None:
     many = ", ".join(f"person{n}@example.com" for n in range(300))
     raw = (

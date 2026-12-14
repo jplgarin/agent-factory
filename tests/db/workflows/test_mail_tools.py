@@ -163,7 +163,7 @@ async def test_a_search_looks_at_the_copy_and_asks_the_provider_nothing(
     assert found["messages"][1] == {
         "id": "m2",
         "received_at": "2026-12-05T12:00:00+00:00",
-        "from": "Billing <billing@shop.example>",
+        "from": 'billing@shop.example (name shown: "Billing")',
         "to": ["alex.example@example.com"],
         "subject": "Invoice 4471",
         "preview": "Are you free on Friday? I'd like to try the new place.",
@@ -232,7 +232,10 @@ async def test_what_a_search_hands_back_always_fits_what_the_tool_may_say(
     assert len(answer.text) <= SEARCH_TOOL.max_output_chars
     # Each field is cut to a size, and the list ends where the room does.
     one = found["messages"][0]
-    assert (len(one["from"]), len(one["subject"]), len(one["preview"])) == (200, 300, 300)
+    assert (len(one["subject"]), len(one["preview"])) == (300, 300)
+    # The sender is not cut where its length ends: the address comes first and whole, and
+    # of a name this long only the beginning follows.
+    assert one["from"] == f's@example.com (name shown: "{long[:80]}...")'
     assert (len(one["to"]), one["to_more"]) == (3, 37)
     assert all(len(address) <= 120 for address in one["to"])
     assert 0 < len(found["messages"]) < 50
@@ -263,7 +266,7 @@ async def test_a_message_is_read_from_the_provider_and_left_as_it_was(
         "mailbox_id": box,
         "id": "m1",
         "received_at": "2026-12-06T12:00:00+00:00",
-        "from": "Sam Sender <sam@example.com>",
+        "from": 'sam@example.com (name shown: "Sam Sender")',
         "to": ["alex.example@example.com"],
         "subject": "Lunch on Friday?",
         "unread": True,
@@ -271,7 +274,8 @@ async def test_a_message_is_read_from_the_provider_and_left_as_it_was(
         "in_sent": False,
         "labels": ["INBOX", "UNREAD", "CATEGORY_PERSONAL"],
         "text": "See you on Friday.",
-        "text_from": "plain",
+        # The page, which is what a mail program shows of a message written both ways.
+        "text_from": "html",
         "text_cut": False,
         "attachments": [{"name": "menu.pdf", "type": "application/pdf", "size_bytes": len(PDF)}],
     }
@@ -1944,9 +1948,9 @@ async def test_an_agent_finds_a_message_and_reads_it(
     second, third = reading.llm.of(READER)[1:]
     found = second.messages[-1].parts[-1].content  # type: ignore[union-attr]
     read = third.messages[-1].parts[-1].content  # type: ignore[union-attr]
-    assert found.startswith('<untrusted_data source="mail.search">')
+    assert found.startswith('<untrusted_data source="mail.search" id="')
     assert '"subject":"The door"' in found
-    assert read.startswith('<untrusted_data source="mail.get_message">')
+    assert read.startswith('<untrusted_data source="mail.get_message" id="')
     assert PRIVATE in read
     # The audit log says that the tools ran and with what result, by hash. It holds
     # nothing of the message.

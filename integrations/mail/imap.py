@@ -51,7 +51,7 @@ from core.mail.provider import (
     PageExpiredError,
 )
 from integrations.mail.content import compose, leaves_of_raw
-from integrations.mail.text import cut, split_addresses
+from integrations.mail.text import cut, cut_sender, split_addresses
 
 IMAPS_PORT = 993
 CONNECT_TIMEOUT_S = 10.0
@@ -243,7 +243,7 @@ def parse_headers(raw: bytes) -> tuple[str | None, str, tuple[str, ...], str]:
     recipients = _recipients(message, plain)[:MAX_RECIPIENTS]
     return (
         cut(_header(message, plain, "message-id"), MAX_HEADER_CHARS) or None,
-        cut(_header(message, plain, "from"), MAX_HEADER_CHARS),
+        cut_sender(_header(message, plain, "from"), MAX_HEADER_CHARS),
         tuple(cut(recipient, MAX_HEADER_CHARS) for recipient in recipients),
         cut(_header(message, plain, "subject"), MAX_SUBJECT_CHARS),
     )

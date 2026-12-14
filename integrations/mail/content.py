@@ -27,6 +27,7 @@ from core.mail.models import (
     BodySource,
     MessageContent,
 )
+from core.untrusted import strip_unseen
 from integrations.mail.text import cut
 
 # How much of one text part is looked at. A longer one is cut, and the result says so.
@@ -66,10 +67,7 @@ def is_attached(content_type: str, disposition: str | None, filename: str | None
 
 # Characters a terminal or a database trips over. Line breaks and tabs stay.
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-# Characters nobody sees and a model still reads: the Unicode tag letters, the zero width
-# space, the word joiner, the byte order mark, and the marks that turn the direction of
-# text around. The joiners some scripts need to be written correctly stay.
-_UNSEEN = re.compile("[\U000e0000-\U000e007f\u200b\u2060\ufeff\u202a-\u202e\u2066-\u2069]")
+LINE_SEPARATOR, PARAGRAPH_SEPARATOR = chr(0x2028), chr(0x2029)
 _TRAILING = re.compile(r"[ \t]+\n")
 _BLANK_LINES = re.compile(r"\n{3,}")
 _WHITESPACE = re.compile(r"\s+")
@@ -80,7 +78,10 @@ def tidy(text: str) -> str:
     """Text out of a message, without the characters that are not text, and without runs
     of empty lines."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = _UNSEEN.sub("", _CONTROL.sub("", text))
+    # The two separators a mail program shows as the end of a line are one.
+    text = text.replace(LINE_SEPARATOR, "\n").replace(PARAGRAPH_SEPARATOR, "\n")
+    # What nobody sees and a model still reads goes (core.untrusted).
+    text = strip_unseen(_CONTROL.sub("", text))
     text = _TRAILING.sub("\n", text + "\n")
     return _BLANK_LINES.sub("\n\n", text).strip()
 
@@ -105,6 +106,72 @@ _BLOCKS = frozenset(
 )  # fmt: skip
 
 
+# Elements that have no end, so nothing is ever inside one.
+_VOID = frozenset(
+    {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+        "param", "source", "track", "wbr",
+    }
+)  # fmt: skip
+# A style that takes an element off the page while its text stays in the document: not
+# laid out, not painted, of no size, or moved far outside. A sender who writes one wants
+# a person not to see what a program reading the document still does. A colour that
+# matches the background does the same and is not recognised here: telling it would
+# need the whole style of the page.
+_PROPERTY = r"(?<![\w-])"
+_END = r"\s*(?:!important\s*)?(?:;|$)"
+_ZERO = r"0+(?:\.0+)?(?:px|pt|em|rem|ex|%)?"
+_HIDDEN_STYLE = re.compile(
+    rf"{_PROPERTY}display\s*:\s*none"
+    rf"|{_PROPERTY}visibility\s*:\s*(?:hidden|collapse)"
+    rf"|{_PROPERTY}opacity\s*:\s*0(?:\.0+)?{_END}"
+    rf"|{_PROPERTY}font-size\s*:\s*(?:{_ZERO}|[0-2](?:\.\d+)?(?:px|pt)){_END}"
+    rf"|{_PROPERTY}(?:max-)?(?:height|width)\s*:\s*{_ZERO}{_END}"
+    rf"|{_PROPERTY}mso-hide\s*:\s*all"
+    rf"|{_PROPERTY}color\s*:\s*transparent"
+    rf"|{_PROPERTY}(?:left|top|text-indent|margin-left|margin-top)\s*:\s*-\d{{3,}}",
+    re.IGNORECASE,
+)
+_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_STYLE_SHEET = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
+_NAMED = re.compile(r"([.#])(-?[_a-zA-Z][\w-]*)")
+MAX_STYLE_CHARS = 200_000
+
+
+def hides(style: str | None) -> bool:
+    """Whether a style takes its element out of what a person sees."""
+    return bool(style) and _HIDDEN_STYLE.search(_CSS_COMMENT.sub("", style or "")) is not None
+
+
+def hidden_names(document: str) -> tuple[frozenset[str], frozenset[str]]:
+    """The classes and the ids a document's own style sheets hide. Only rules that hold
+    always count: one inside `@media` hides on some screens and shows on others."""
+    classes: set[str] = set()
+    ids: set[str] = set()
+    for sheet in _STYLE_SHEET.findall(document):
+        css = _CSS_COMMENT.sub("", sheet[:MAX_STYLE_CHARS])
+        # Only what stands at the top of a sheet is read as a rule. A rule inside another,
+        # as inside `@media`, is part of that one's body, and its selector is never
+        # looked at: what it hides, it hides on some screens only.
+        depth, start, selector = 0, 0, ""
+        for at, char in enumerate(css):
+            if char == "{":
+                if depth == 0:
+                    selector = css[start:at].strip()
+                depth += 1
+                if depth == 1:
+                    start = at + 1
+            elif char == "}":
+                depth = max(0, depth - 1)
+                if depth == 0:
+                    # A rule that begins with `@` names a condition, not an element.
+                    if not selector.startswith("@") and hides(css[start:at]):
+                        for kind, name in _NAMED.findall(selector):
+                            (classes if kind == "." else ids).add(name)
+                    start = at + 1
+    return frozenset(classes), frozenset(ids)
+
+
 def _host(href: str | None) -> str | None:
     """The host a link leads to, for a link that names one. An address to write to, or a
     place on the same page, names none."""
@@ -118,15 +185,39 @@ def _host(href: str | None) -> str | None:
 class _Reader(HTMLParser):
     """Collects the text of an HTML document the way a person would read it."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        hidden_classes: frozenset[str] = frozenset(),
+        hidden_ids: frozenset[str] = frozenset(),
+    ) -> None:
         super().__init__(convert_charrefs=True)
         self.pieces: list[str] = []
         self._not_shown = 0
+        # The elements that are open inside one a person does not see, that one first.
+        self._hidden: list[str] = []
+        self._hidden_classes = hidden_classes
+        self._hidden_ids = hidden_ids
         self._preformatted = 0
         # For each link that is open: where it leads and where its text begins.
         self._links: list[tuple[str | None, int]] = []
 
+    def _is_hidden(self, attrs: list[tuple[str, str | None]]) -> bool:
+        given = dict(attrs)
+        if "hidden" in given or hides(given.get("style")):
+            return True
+        if given.get("id") in self._hidden_ids:
+            return True
+        return not self._hidden_classes.isdisjoint((given.get("class") or "").split())
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._hidden:
+            if tag not in _VOID:
+                self._hidden.append(tag)
+            return
+        if tag not in _VOID and self._is_hidden(attrs):
+            # Nothing inside it is text of the message, down to where it ends.
+            self._hidden.append(tag)
+            return
         if tag == "body":
             # Whatever the head left open ends here, as it does in a browser.
             self._not_shown = 0
@@ -147,6 +238,12 @@ class _Reader(HTMLParser):
             self._links.append((_host(dict(attrs).get("href")), len(self.pieces)))
 
     def handle_endtag(self, tag: str) -> None:
+        if self._hidden:
+            if tag in self._hidden:
+                # Whatever was left open inside it ends with it, as in a mail program.
+                last = len(self._hidden) - 1 - self._hidden[::-1].index(tag)
+                del self._hidden[last:]
+            return
         if tag in _NOT_SHOWN:
             self._not_shown = max(0, self._not_shown - 1)
             return
@@ -165,15 +262,17 @@ class _Reader(HTMLParser):
                 self._preformatted = max(0, self._preformatted - 1)
 
     def handle_data(self, data: str) -> None:
-        if self._not_shown:
+        if self._not_shown or self._hidden:
             return
         self.pieces.append(data if self._preformatted else _WHITESPACE.sub(" ", data))
 
 
 def html_to_text(document: str) -> str:
     """The text of an HTML message: what is shown, one block per line. Scripts and styles
-    are left out, and a link whose words do not name its host gets the host after it."""
-    reader = _Reader()
+    are left out, and so is what the document hides from a person: an element marked
+    `hidden`, or styled off the page by itself or by the document's own style sheet. A
+    link whose words do not name its host gets the host after it."""
+    reader = _Reader(*hidden_names(document))
     reader.feed(document)
     reader.close()
     lines = (_SPACES.sub(" ", line).strip() for line in "".join(reader.pieces).split("\n"))
@@ -204,19 +303,24 @@ def _text_of(leaves: Sequence[Leaf], *, html: bool) -> tuple[str, bool, bool]:
 def compose(leaves: Sequence[Leaf], *, cut_short: bool = False) -> MessageContent:
     """What a message says, from its parts in the order they come.
 
-    The plain text is taken where the sender wrote one. A message that has only HTML is
-    turned into text. `cut_short` says the parts are only the beginning of the message:
-    the last of them may be incomplete, and there may have been more."""
+    The HTML is taken where the sender wrote one, turned into the text it shows, because
+    that is what a mail program shows. A message without HTML is read as its plain text.
+    `cut_short` says the parts are only the beginning of the message: the last of them
+    may be incomplete, and there may have been more."""
     shown = [leaf for leaf in leaves if not leaf.attached]
-    source = BodySource.PLAIN
-    chosen = [leaf for leaf in shown if leaf.content_type == PLAIN]
-    text, was_cut, missing = _text_of(chosen, html=False)
+    # A mail program shows the HTML of a message that has both, and its reader never sees
+    # the plain text. So the HTML is what is read here too: a sender who writes one thing
+    # for the person and another for a program reading the plain text gets nowhere.
+    source = BodySource.HTML
+    chosen = [leaf for leaf in shown if leaf.content_type == HTML]
+    text, was_cut, missing = _text_of(chosen, html=True)
     if not text:
-        as_html = [leaf for leaf in shown if leaf.content_type == HTML]
-        html_text, html_cut, html_missing = _text_of(as_html, html=True)
-        if html_text or not chosen:
-            source, chosen = BodySource.HTML, as_html
-            text, was_cut, missing = html_text, html_cut, html_missing
+        plain = [leaf for leaf in shown if leaf.content_type == PLAIN]
+        plain_text, plain_cut, plain_missing = _text_of(plain, html=False)
+        if plain_text or not chosen:
+            source, chosen = BodySource.PLAIN, plain
+            # HTML that could not be read is still something that was not read.
+            text, was_cut, missing = plain_text, plain_cut, plain_missing or missing
     if not text:
         source = BodySource.NONE
     if cut_short and chosen and chosen[-1] is leaves[-1]:

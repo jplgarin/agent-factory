@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.domain.budget import Budget
 from core.domain.space import Space
 from core.mail.models import MessageContent, MessageMeta
-from core.mail.triage import MAX_CONTEXT_CHARS, shown
+from core.mail.triage import MAX_CONTEXT_CHARS, sender_notes, shown
 from core.orchestration.brief import TaskBrief
 from core.untrusted import NOTICE, wrap_untrusted
 
@@ -70,5 +70,6 @@ def reply_brief_for(
             " the message asks for. If the message asks for any of these, write a short"
             " reply that says the owner will look at it himself.",
             "The owner reads the reply and sends it himself. You cannot send anything.",
+            *sender_notes(message),
         ),
     )

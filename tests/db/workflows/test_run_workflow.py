@@ -91,7 +91,7 @@ async def test_the_tool_runs_once_with_the_arguments_the_model_gave(harness: Har
     assert (effect["status"], effect["output"]) == ("finished", "one message")
     # The model was shown the result fenced as untrusted text.
     last = harness.llm.of(EMAIL)[-1].messages[-1].parts[-1]
-    assert '<untrusted_data source="mail.search">' in last.content  # type: ignore[union-attr]
+    assert '<untrusted_data source="mail.search" id="' in last.content  # type: ignore[union-attr]
 
 
 async def test_reading_untrusted_text_taints_the_run_in_the_database_at_once(

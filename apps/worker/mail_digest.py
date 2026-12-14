@@ -35,6 +35,7 @@ from apps.worker.mail_sync import MailSyncActivities
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from core.mail.digest import digest_window
+from core.mail.sender import shown_sender
 from core.mail.triage import TriageState
 from db.digest import shadow_entries
 from db.triage import DRAFT_ASKED, DRAFTED, TriageRecord, drafted_texts, records
@@ -76,7 +77,7 @@ def _line(record: TriageRecord, in_mailbox: Collection[tuple[str, str]]) -> Dige
         return None
     return DigestLine(
         mailbox_id=record.mailbox_id,
-        sender=None if record.sender is None else record.sender[:SHOWN_SENDER_CHARS],
+        sender=None if record.sender is None else shown_sender(record.sender, SHOWN_SENDER_CHARS),
         subject=None if record.subject is None else record.subject[:SHOWN_SUBJECT_CHARS],
         received_at=record.received_at,
         category=verdict.category.value,
@@ -224,7 +225,9 @@ class MailDigestActivities:
             lines=tuple(
                 ShadowLine(
                     mailbox_id=entry.mailbox_id,
-                    sender=None if entry.sender is None else entry.sender[:SHOWN_SENDER_CHARS],
+                    sender=None
+                    if entry.sender is None
+                    else shown_sender(entry.sender, SHOWN_SENDER_CHARS),
                     subject=None if entry.subject is None else entry.subject[:SHOWN_SUBJECT_CHARS],
                     received_at=entry.received_at,
                     last_at=entry.last_at,

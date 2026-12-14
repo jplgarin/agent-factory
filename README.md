@@ -107,7 +107,7 @@ Without a model key in `.env` the task ends at its first model call with `llm_no
 | `make test` | Unit, database and workflow tests with coverage (needs Docker; downloads Temporal's test servers once) |
 | `make test-integration` | Tests against the running stack |
 | `make migrate` | Create or update database roles, apply migrations |
-| `make eval` | Check the synthetic evaluation sets and measure what is code. `make eval-live` asks the real model |
+| `make eval` | Check the synthetic evaluation sets and measure what is code, the attacks included: what code is meant to stop, it stops. `make eval-live` asks the real model, and `make redteam-live` runs the attacks on it ([docs/REDTEAM.md](docs/REDTEAM.md)) |
 | `make backup` | Seal a dump of the database, `.env` and the private configuration into your backup folder. `make backup-drill` restores the latest into a scratch database and checks it ([docs/BACKUP.md](docs/BACKUP.md)) |
 | `make llm-smoke` | One live model call through the runtime (needs `AF_ANTHROPIC_API_KEY`) |
 | `make stats` | Memory and CPU per container |
@@ -123,7 +123,7 @@ stored secrets, authorising a Google mailbox and giving an iCloud mailbox its pa
 
 Running it: [docs/RUNBOOK.md](docs/RUNBOOK.md) says what to do in each situation, from stopping
 the agents to replacing a secret or the machine. What it protects, by what, and what is left:
-[docs/SECURITY.md](docs/SECURITY.md). Retention, backups, the audit log's checks and what
+[docs/SECURITY.md](docs/SECURITY.md), and what an attack on it found: [docs/REDTEAM.md](docs/REDTEAM.md). Retention, backups, the audit log's checks and what
 happens when a worker dies: [docs/RETENTION.md](docs/RETENTION.md),
 [docs/BACKUP.md](docs/BACKUP.md), [docs/AUDIT.md](docs/AUDIT.md),
 [docs/DURABILITY.md](docs/DURABILITY.md).

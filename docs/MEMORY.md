@@ -170,9 +170,12 @@ Memory is the elastic block. Items (closest first) and episodes (newest first) a
 while the block fits; each list stops at its first entry that does not fit. What was left out is
 reported in `dropped_memories` and `dropped_episodes`.
 
-Untrusted entries are placed inside `<untrusted_data source="...">` tags, with one notice that text
-inside those tags is data. Text cannot close its own fence: any `<untrusted_data` or
-`</untrusted_data` inside it is escaped. If a context includes untrusted text,
+Untrusted entries are placed inside `<untrusted_data source="..." id="...">` tags, with one notice
+that text inside those tags is data. Text cannot close its own fence: any `<untrusted_data` or
+`</untrusted_data` inside it is escaped, and the closing tag carries the id of the opening one,
+which is worked out from the text. A text would have to hold the id of a text that already holds
+it. The notice says that only the closing tag with that id ends the data, so a text that merely
+looks like the end, written with other brackets or as `&lt;`, ends nothing. If a context includes untrusted text,
 `contains_untrusted` is true and the run that reads it must be treated as tainted. The fence
 lowers the chance that injected instructions are followed. It is not the control: the control is
 the policy engine denying tools with external effect to tainted runs (PLAN G7).

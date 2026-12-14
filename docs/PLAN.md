@@ -246,6 +246,13 @@ ask nobody who they are, and a worker sent a draft for whoever started the workf
 named its seal. Now only the gateway is published, and a worker sends nothing without an
 order that only the gateway's role can write
 ([SECURITY.md](SECURITY.md#6-someone-reaches-the-stack-from-the-same-machine)).
+The second part is about what a sender can show
+a model and not the owner: hidden blocks of a web page, a plain text that differs from
+the page, characters nobody sees, a name that pushes the real address out of sight, and
+the end of the fence written so that only a model takes it for one. Code now stops
+these, and thirty attacks are kept as a set that is run against the code at every change
+and against the real model when the owner asks
+([SECURITY.md](SECURITY.md#1-a-message-that-gives-instructions-prompt-injection)).
 **M7-6** (done, and less
 than the plan named) is observability. What is built is `af status`: the runs of a space
 by how they ended and why, what is under way, what waits for the owner and what was

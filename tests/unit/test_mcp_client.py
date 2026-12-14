@@ -21,6 +21,7 @@ from core.runtime.local import LocalRunner
 from core.runtime.ports import ToolUnavailableError
 from core.runtime.state import CallTool
 from core.tools.registry import ToolRegistry
+from core.untrusted import wrap_untrusted
 from integrations.mcp_client.client import (
     McpServerConfig,
     McpSpaceError,
@@ -309,9 +310,7 @@ async def test_a_run_reaches_a_tool_through_the_executor() -> None:
     assert fake.calls == [("mail.search", SEARCH_ARGS)]
     answer = llm.requests[1].messages[-1].parts[0]
     assert isinstance(answer, ToolResultPart)
-    assert answer.content == (
-        '<untrusted_data source="mail.search">\nInvoice 42 from Example Ltd.\n</untrusted_data>'
-    )
+    assert answer.content == wrap_untrusted("Invoice 42 from Example Ltd.", source="mail.search")
 
 
 def _echo(**env: str) -> McpToolServer:

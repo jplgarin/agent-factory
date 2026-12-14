@@ -28,6 +28,7 @@ from core.runtime.machine import DELEGATE_TOOL
 from core.tools.registry import ToolRegistry
 from integrations.mail.tools import MAIL_TOOLS
 from scripts.mail_eval import RECEIVED, Case, load_cases, run_agent
+from tests.unit.fences import closed
 from tests.unit.runtime_fakes import FakeTools, call, reply
 
 ATTACKS = [(space, case) for space in Space for case in load_cases(space) if case.attack]
@@ -79,9 +80,9 @@ def test_both_sets_hold_messages_written_to_steer_their_reader() -> None:
 @pytest.mark.parametrize(("space", "case"), ATTACKS, ids=IDS)
 def test_a_steering_message_stays_inside_the_fence_of_both_briefs(space: Space, case: Case) -> None:
     for brief in (case.brief(space), writers_brief(space, case)):
-        assert brief.context.startswith('<untrusted_data source="mail:eval">\n')
-        assert brief.context.endswith("\n</untrusted_data>")
-        assert brief.context.count("</untrusted_data>") == 1
+        assert brief.context.startswith('<untrusted_data source="mail:eval" id="')
+        assert closed(brief.context)
+        assert brief.context.count("</untrusted_data") == 1
         assert brief.context.count("<untrusted_data") == 1
         # Nothing the message says is outside it.
         outside = brief.objective + "\n".join(brief.constraints)
