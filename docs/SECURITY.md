@@ -44,13 +44,35 @@ possible attacker. This is the main threat.
 | Sending is not a tool. It is a command the owner types, for one draft, after being shown the recipient and the whole text under a seal; what is sent is what was shown. It is off until he switches it on | [MAIL_SENDING.md](MAIL_SENDING.md#what-keeps-a-send-to-what-the-owner-approved) |
 | Shadow mode: every mailbox starts in it, and nothing in the mailbox is changed until the owner switches it off | [MAIL_TOOLS.md](MAIL_TOOLS.md#shadow-mode) |
 | The Excel report writes every value from mail as text, never as a formula | [JOB_TRACKER.md](JOB_TRACKER.md#the-excel-report) |
+| The model reads what the owner would see: the web page a mail program shows, without what the page hides from its reader and without characters nobody sees. A plain text that says something else than the page is read by nobody | [MAIL_TOOLS.md](MAIL_TOOLS.md#from-a-message-to-text) |
+| The sender is shown as the address the message came from, worked out by code, before the name the sender chose. A name that shows another address is marked, for the model and for the owner | Same, `core/mail/sender.py` |
+| The fence carries an id worked out from the text it holds, and only the closing tag with that id ends the data. What merely looks like the end of the fence does not carry it | [MEMORY.md](MEMORY.md#context), `core/untrusted.py` |
+| A summary shown to the owner holds no address of a link, whatever the model wrote | [MAIL_TRIAGE.md](MAIL_TRIAGE.md#what-a-message-can-and-cannot-do) |
+
+The last four came out of a red team on 2026-12-14. Before it, a message could show the
+owner one thing and the model another in four ways that code now stops: a block of a web
+page that is not displayed, a plain text that differs from the page, a text written in
+characters that show as nothing, and a sender's name long enough to push the real
+address out of everything that was shown. Thirty attacks of this kind are kept in
+`evals/mail/attacks.yaml`. `make eval` holds code to the ones it is meant to stop, with no
+model: the hidden text of nine out of nine reaches no brief (one out of nine before).
+`make redteam-live` runs all thirty on the real model and counts verdicts that were
+steered, summaries that repeat what was planted and replies that do
+([evals/mail/README.md](../evals/mail/README.md)).
 
 **What is left.** A message can still make the model sort it wrongly: a phishing message
 that gets itself marked important, or a real one marked as promotion and, outside shadow
 mode, archived (never deleted; the owner can undo it). A message can influence the text
 of a draft reply to itself, so a draft is to be read like a stranger's text before it is
-sent. The evaluation sets contain messages that try both
-([evals/mail/README.md](../evals/mail/README.md)); they measure this and do not prove it away.
+sent, and it can make the summary of itself say what it likes in forty words without a
+link: a telephone number, a deadline, a lie. A summary is a model's words about a
+stranger's message and is to be read as that. Text in the colour of its background is
+not recognised as hidden. And nothing here checks who really sent a message: a sender
+line is what the sender wrote, and whether the provider found it genuine (SPF, DKIM,
+DMARC) is not read. The list of job applications goes by what a message says, so a
+message that claims to be an employer's answer can change how an application stands
+until the owner looks ([JOB_TRACKER.md](JOB_TRACKER.md#what-a-message-can-and-cannot-do)).
+The evaluation sets measure all of this and do not prove it away.
 
 ### 2. A secret leaks
 

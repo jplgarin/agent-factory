@@ -70,6 +70,7 @@ from core.mail.provider import (
     MailUnavailableError,
 )
 from core.mail.rules import DEFAULT_RULES, MailRules, label_of, planned
+from core.mail.sender import shown_sender
 from core.mail.triage import TriageState, Verdict, brief_for, settle, shortened
 from core.runtime.state import RunResult
 from db.audit import append_event
@@ -608,7 +609,11 @@ class MailTriageActivities:
                     reason=record.reason,
                     verdict=record.verdict,
                     asked_at=record.asked_at,
-                    sender=None if record.sender is None else record.sender[:SHOWN_SENDER_CHARS],
+                    sender=(
+                        None
+                        if record.sender is None
+                        else shown_sender(record.sender, SHOWN_SENDER_CHARS)
+                    ),
                     subject=None
                     if record.subject is None
                     else record.subject[:SHOWN_SUBJECT_CHARS],

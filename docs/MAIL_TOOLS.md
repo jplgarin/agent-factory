@@ -420,22 +420,29 @@ and what is sent is exactly what he was shown ([MAIL_SENDING.md](MAIL_SENDING.md
 
 ## From a message to text
 
-A message is a tree of parts. `integrations/mail/content.py` picks what a person would read.
+A message is a tree of parts. `integrations/mail/content.py` picks what a person would
+read, which is what his mail program shows him.
 
 | | |
 | --- | --- |
-| Plain text and a web page of the same message | The plain text is taken |
+| Plain text and a web page of the same message | The web page is taken, because that is the one a mail program shows. A plain text that says something else than the page is read by nobody |
 | Only a web page | It is turned into text: what is shown, one block per line |
+| A web page that shows no text | The plain text is taken |
+| What a page hides from its reader | Left out: an element marked `hidden`, or styled so that it is not laid out, not painted, of no size or moved off the page (`display:none`, `visibility:hidden`, `opacity:0`, a font size of nothing, a height or width of nothing, a position far outside), by its own style or by a rule of the page's style sheet. Everything inside such an element goes with it |
 | Scripts, styles, the page's title | Left out |
 | A link | Its words. If they do not name the host it leads to, the host follows in brackets: `paypal.com [evil.example]` |
 | A file, a message that was attached | Named, with kind and size. Its content is never fetched. |
 | A picture shown inside the text, such as a logo | Left out |
-| Characters nobody sees | Taken out: control characters, the zero width space, the Unicode tag letters, the marks that turn the direction of text around |
+| Characters nobody sees | Taken out (`core.untrusted.strip_unseen`): control characters, the zero width space, the soft hyphen, the word joiner and the invisible operators, the Unicode tag letters and the variation selectors (either can carry a whole hidden text), fillers that show as nothing, and the marks that turn the direction of text around. The two joiners some scripts and emoji are written with stay |
+| The sender | Never shown as it was written. The address the message came from is worked out by code and comes first and whole, then the name the sender chose, shortened: `someone@elsewhere.example (name shown: "Northbank Security...")`. A name that holds another address is marked, and the model is told so outside the fence (`core.mail.sender`) |
 | A text part over 1 MB, a text over 100,000 characters | Cut, and said to be |
 | More than 200 parts, or parts nested deeper than 20 | Not followed further |
 
-- **Taking out unseen characters is a small measure, not a guarantee.** It removes some
-  ways of hiding text from the owner while showing it to a model. What protects the system
+- **Leaving out what is hidden is a measure, not a guarantee.** It removes the usual
+  ways of hiding text from the owner while showing it to a model. One it does not
+  recognise is text in the colour of its background: telling that would need the whole
+  style of the page. The attacks in `evals/mail/attacks.yaml` hold code to what it is
+  meant to stop ([SECURITY.md](SECURITY.md#1-a-message-that-gives-instructions-prompt-injection)). What protects the system
   is that the text is data and that a tainted run cannot act outside
   ([RUNTIME.md](RUNTIME.md)).
 - **Gmail hands over the parts**, with the text inside and a file's content left out. A

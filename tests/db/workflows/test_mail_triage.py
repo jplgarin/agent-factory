@@ -222,7 +222,7 @@ async def test_a_new_message_is_sorted_by_the_agent_and_the_verdict_is_kept(
     (line,) = [line for line in listed.lines if line.mailbox_id == box]
     assert (line.state, line.sender, line.subject) == (
         TriageState.SORTED,
-        "Sam Sender <sam@example.com>",
+        'sam@example.com (name shown: "Sam Sender")',
         "Lunch on Friday?",
     )
     assert line.verdict is not None

@@ -47,7 +47,7 @@ from core.mail.provider import (
 )
 from core.mail.reply import GONE, UNREADABLE, ReplyDraft, as_message, difference
 from integrations.mail.content import MAX_DEPTH, MAX_PARTS, Leaf, compose, is_attached
-from integrations.mail.text import cut, split_addresses
+from integrations.mail.text import cut, cut_sender, split_addresses
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 # A listed message costs one metadata fetch of 20 quota units, and a user may spend 6,000
@@ -112,7 +112,7 @@ def parse_message(resource: Mapping[str, Any]) -> MessageMeta:
         message_id=cut(headers["message-id"], MAX_HEADER_CHARS)
         if "message-id" in headers
         else None,
-        sender=cut(headers.get("from", ""), MAX_HEADER_CHARS),
+        sender=cut_sender(headers.get("from", ""), MAX_HEADER_CHARS),
         recipients=tuple(cut(r, MAX_HEADER_CHARS) for r in recipients[:MAX_RECIPIENTS]),
         subject=cut(headers.get("subject", ""), MAX_SUBJECT_CHARS),
         # Gmail escapes the snippet for HTML.

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup env lint typecheck test test-integration eval eval-live llm-smoke migrate up up-debug down logs stats collation-check collation-fix
+.PHONY: help setup env lint typecheck test test-integration eval eval-live redteam-live llm-smoke migrate up up-debug down logs stats collation-check collation-fix
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -28,10 +28,14 @@ test-integration: ## Tests against the running stack (make up-debug first: they 
 eval: ## Check the evaluation sets and measure what is code (asks no model)
 	uv run python -m scripts.mail_eval
 	uv run python -m scripts.job_eval
+	uv run python -m scripts.mail_redteam
 
 eval-live: ## Run the sets with the real model (needs AF_ANTHROPIC_API_KEY, costs a few cents)
 	uv run python -m scripts.mail_eval --live
 	uv run python -m scripts.job_eval --live
+
+redteam-live: ## Run the attacks on the mail agents with the real model (needs AF_ANTHROPIC_API_KEY, costs about half a dollar)
+	uv run python -m scripts.mail_redteam --live
 
 backup: ## Seal a dump of the database, .env and the private configuration into AF_BACKUP_DIR_HOST
 	bash scripts/backup.sh run

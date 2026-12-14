@@ -190,7 +190,7 @@ async def test_the_record_of_shadow_mode_shows_each_change_and_each_drafted_text
     assert sorted(offers.actions) == ["apply_labels", "archive"]
     assert sorted(offers.labels) == ["AF/newsletters", "AF/travel"]
     assert offers.drafts == ()
-    assert lunch.sender == "Sam Sender <sam@example.com>"
+    assert lunch.sender == 'sam@example.com (name shown: "Sam Sender")'
     assert lunch.received_at is not None
     # The latest first, and no more than was asked for.
     assert next(line.subject for line in record.lines if line.mailbox_id == box) == "This week"
@@ -240,7 +240,7 @@ async def test_a_message_the_copy_no_longer_holds_is_still_on_the_shadow_record(
     mine = [line for line in record.lines if line.mailbox_id == box]
     assert [(line.sender, line.actions, line.drafts) for line in mine] == [
         (None, ("archive",), ()),
-        ("Sam Sender <sam@example.com>", (), ("Kept for a while.",)),
+        ('sam@example.com (name shown: "Sam Sender")', (), ("Kept for a while.",)),
     ]
 
 

@@ -135,7 +135,7 @@ async def test_what_a_delegated_run_read_taints_the_run_that_delegated(harness: 
     parent = await harness.row("SELECT id, tainted FROM runs WHERE task_id = $1", request.task_id)
     assert parent["tainted"] is True
     (told,) = await harness.told(LEAD)
-    assert told["text"].startswith('<untrusted_data source="delegate:email.personal">')
+    assert told["text"].startswith('<untrusted_data source="delegate:email.personal" id="')
     episode = await harness.row("SELECT trust FROM memory_episodes WHERE run_id = $1", parent["id"])
     assert episode["trust"] == "untrusted"
 

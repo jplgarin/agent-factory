@@ -56,6 +56,7 @@ from core.mail.provider import (
     MailUnavailableError,
 )
 from core.mail.reply import ReplyDraft, build_reply
+from core.mail.sender import shown_sender
 from db.mail import (
     MessageFilter,
     draft_on_record,
@@ -157,7 +158,8 @@ def _found(message: MessageMeta) -> dict[str, Any]:
     shown: dict[str, Any] = {
         "id": message.provider_id,
         "received_at": message.received_at.isoformat(),
-        "from": _short(message.sender, SHOWN_SENDER_CHARS),
+        # The real address first, then the name the sender chose (core.mail.sender).
+        "from": shown_sender(message.sender, SHOWN_SENDER_CHARS),
         "to": [_short(r, SHOWN_RECIPIENT_CHARS) for r in message.recipients[:SHOWN_RECIPIENTS]],
         "subject": _short(message.subject, SHOWN_SUBJECT_CHARS),
         "preview": _short(message.snippet, SHOWN_PREVIEW_CHARS),

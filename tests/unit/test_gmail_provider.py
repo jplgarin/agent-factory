@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
-from core.mail.models import SyncPhase, SyncState
+from core.mail.models import MAX_HEADER_CHARS, SyncPhase, SyncState
 from core.mail.provider import (
     CursorExpiredError,
     MailAuthError,
@@ -106,6 +106,19 @@ def test_a_message_with_almost_nothing_in_it_is_still_read() -> None:
     assert (message.in_inbox, message.in_sent, message.unread) == (False, False, False)
     sent = parse_message(bare | {"labelIds": ["SENT"]})
     assert (sent.in_inbox, sent.in_sent, sent.unread) == (False, True, False)
+
+
+def test_a_sender_with_a_name_too_long_to_keep_keeps_its_address() -> None:
+    """The address comes last in a sender line. Cut at its end, a line with a name of a
+    thousand characters would be kept without it."""
+    name = "Northbank Security " + "y" * 1500
+    posing = RESOURCE | {
+        "payload": {"headers": [{"name": "From", "value": f"{name} <someone@collector.example>"}]}
+    }
+    sender = parse_message(posing).sender
+    assert len(sender) <= MAX_HEADER_CHARS
+    assert sender.endswith("<someone@collector.example>")
+    assert sender.startswith("Northbank Security y")
 
 
 def test_headers_as_long_as_their_sender_made_them_are_cut() -> None:

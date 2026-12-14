@@ -264,6 +264,19 @@ What is relied on is that **the agent has nothing to act with**:
 - It decides nothing about memory either: its run is tainted, so what the run leaves in
   memory is stored as untrusted and is not shown to a run that is not tainted itself.
 
+What code does before a model reads a message, so that the model reads what the owner
+would see and knows who wrote it ([MAIL_TOOLS.md](MAIL_TOOLS.md#from-a-message-to-text)):
+
+- The text is the web page a mail program shows, without what the page hides from its
+  reader, and without characters nobody sees.
+- The sender is the address the message came from, worked out by code, before the name
+  the sender chose. A name that shows another address is said to.
+- The fence around the message carries an id worked out from the text, and the model is
+  told that only the closing tag with that id ends the data. A text that only looks like
+  the end of the fence does not carry it.
+- The summary the owner is shown holds no address of a link: code takes it out of
+  whatever the model wrote. He opens the message for its links.
+
 So the most a message can do is get a wrong verdict **for itself**, and with it the
 changes the rules make for that verdict: a spam message that talks its way to
 `important, priority 5` stays in the inbox with a label, and a message that talks its way
