@@ -228,7 +228,8 @@ restore drill ([BACKUP.md](BACKUP.md)). The plan named restic; the files are sea
 this project's own code instead, for the reason given there. **M7-3** (done) is the
 audit log's checks: a command that recomputes it, and its ends written down outside the
 database at every backup, which is what catches a log rewritten as the owner (G3,
-[AUDIT.md](AUDIT.md)).
+[AUDIT.md](AUDIT.md)). **M7-4** (done) is durability: the test with a killed worker, and
+closing runs whose workflow was ended from outside ([DURABILITY.md](DURABILITY.md)).
 
 M5b is built in five parts, each its own pull request. **M5b-1** is the triage: the email
 agent sorts each new message of a mailbox whose owner switched that on, and the verdict
@@ -269,9 +270,9 @@ in the milestone named.
 | M4b (done) | The gateway's side of an approval: record the decision with `approval_decide`, append who decided to the audit log in the same transaction, then send the signal. Repeating a decision must send the signal again. | M4a |
 | M4b (done) | Pause: a run must stop at its next step when its agent or its space is paused, and no new run may begin. The state machine needs a way to end a run from outside for this (`AgentRuntime.interrupt`). | M4a |
 | M5a-4d-1 (done, changed after the first real draft) | A tool that is not `idempotent` and can carry a key to its provider should do so, so that an interrupted call can be resolved instead of ending as `outcome_unknown` (G12). The three tools of M5a-4b are idempotent, so an interrupted call of theirs is made again. This is for `mail.create_draft`. Done: the tool is idempotent by what it is asked for. The same text in answer to the same message is one draft, what is about to be done is written down before Gmail is asked, and a call that follows one which was cut off looks for the draft before it makes one ([MAIL_TOOLS.md](MAIL_TOOLS.md#a-draft-in-a-gmail-mailbox-outside-shadow-mode)). Seen on the real mailbox on 2026-12-09: Gmail does not find a draft by the `Message-ID` it was handed. The draft is now looked for by its thread, the message it answers and its text, and the real mailbox found it that way the same evening. | M4a |
-| M7 | Durability test with a killed worker (SPEC 6): kill between the tool's answer and the activity's end, restart, and check the effect happened once. The journal it exercises is tested in M4a by calling the activity again. | M4a |
+| M7-4 (done) | Durability test with a killed worker (SPEC 6): kill between the tool's answer and the activity's end, restart, and check the effect happened once. The journal it exercises is tested in M4a by calling the activity again. Done with a worker process that is killed with SIGKILL, at that moment and at the one before anything is recorded ([DURABILITY.md](DURABILITY.md)). | M4a |
 | M7-1 (done) | Retention: clear `tool_effects.output` and `runs.result` after 30 days, like message bodies. Both can hold text that came from email. Done, and wider than asked: the brief of a task (`tasks.input`) holds the whole message a triage or a job reading was given, and nothing cleared it. One function clears those three, the drafted texts, decided approvals' arguments and the episodes of tainted runs, and the retention role can do nothing but call it ([RETENTION.md](RETENTION.md)). | M4a |
-| M7 | Close runs whose workflow was ended from outside Temporal's normal path (terminated), which today stay as `running`. | M4a |
+| M7-4 (done) | Close runs whose workflow was ended from outside Temporal's normal path (terminated), which today stay as `running`. Done: each worker asks Temporal about its space's open runs every ten minutes and closes the ones whose workflow is over or unknown ([DURABILITY.md](DURABILITY.md#runs-whose-workflow-is-gone)). | M4a |
 | M7 | Pin the Temporal test servers the tests download, or build them into a test image. | M4a |
 | M7 | Cap the size of a request body at Caddy, in front of the gateway. The gateway reads a body before it knows who is calling ([GATEWAY.md](GATEWAY.md#limits)). | M4b |
 | M7 | RUNBOOK: how to pause, what a pause does not stop, and stopping a worker container to cut a call in flight ([GATEWAY.md](GATEWAY.md#pausing-the-kill-switch)). | M4b |

@@ -125,8 +125,9 @@ That needs the app's image, which `make up` builds, and `make up` needs an `.env
 `make env` first to get a temporary one, open the backup, and put the restored `.env` in
 its place before starting again.
 
-After a restore, runs that were under way when the backup was made are shown as running
-and never end. Closing them is a later part of M7.
+After a restore, runs that were under way when the backup was made are shown as running.
+The worker closes them as `workflow_lost` within about ten minutes of starting
+([DURABILITY.md](DURABILITY.md#runs-whose-workflow-is-gone)).
 
 ## Not verified
 

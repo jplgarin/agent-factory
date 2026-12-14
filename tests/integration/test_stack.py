@@ -242,7 +242,10 @@ async def test_each_worker_schedules_the_sync_of_its_own_mailboxes(
     # One schedule for the sync of each mailbox and one for its triage, which does
     # nothing until the owner switches sorting on for the mailbox.
     kinds = TRACKED.get(space.value, SCHEDULES)
-    wanted = sorted(f"{name}-{mailbox_id}" for mailbox_id in own for name in kinds)
+    # And one, whatever the mailboxes, that has runs with no workflow closed.
+    wanted = sorted(
+        ["lost-runs", *(f"{name}-{mailbox_id}" for mailbox_id in own for name in kinds)]
+    )
     async with _owner(space) as owner, asyncio.timeout(120):
         owner.timeout = httpx.Timeout(60)
         while True:

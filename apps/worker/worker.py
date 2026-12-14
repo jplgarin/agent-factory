@@ -13,6 +13,8 @@ from apps.worker.jobs_workflows import (
     JobTrackerReportedWorkflow,
     JobTrackerWorkflow,
 )
+from apps.worker.lost_runs import LostRunActivities
+from apps.worker.lost_runs_workflows import LostRunsClosedWorkflow
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_digest_workflows import MailDigestWorkflow, MailShadowRecordWorkflow
 from apps.worker.mail_send_workflows import (
@@ -51,6 +53,7 @@ PASSTHROUGH_MODULES = (
     "apps.worker.mail_triage_messages",
     "apps.worker.mail_digest_messages",
     "apps.worker.jobs_messages",
+    "apps.worker.lost_runs_messages",
 )
 # Workflows, activities and clients all read and write the same models.
 DATA_CONVERTER: DataConverter = pydantic_data_converter
@@ -79,6 +82,7 @@ WORKFLOWS = (
     JobTrackerWorkflow,
     JobTrackerListedWorkflow,
     JobTrackerReportedWorkflow,
+    LostRunsClosedWorkflow,
 )
 
 
@@ -92,6 +96,7 @@ def build_worker(
     mail_triage: MailTriageActivities,
     mail_digest: MailDigestActivities,
     jobs: JobTrackerActivities,
+    lost_runs: LostRunActivities,
 ) -> Worker:
     """A worker for one space. It polls that space's task queue and nothing else."""
     return Worker(
@@ -106,6 +111,7 @@ def build_worker(
             *mail_triage.all(),
             *mail_digest.all(),
             *jobs.all(),
+            *lost_runs.all(),
             ping,
         ],
         workflow_runner=workflow_runner(),

@@ -25,6 +25,7 @@ from temporalio.client import (
 
 from apps.shared.space_config import ConfigFileError
 from apps.worker.jobs_messages import JOBS_WORKFLOW, TRACKED_SPACES, TrackMailbox
+from apps.worker.lost_runs_messages import LOST_RUNS_WORKFLOW, CloseLostRuns
 from apps.worker.mail_messages import SYNC_WORKFLOW, SyncMailbox
 from apps.worker.mail_sync import SYNCED_PROVIDERS, Mailboxes
 from apps.worker.mail_triage_messages import TRIAGE_WORKFLOW, TriageMailbox
@@ -204,6 +205,43 @@ async def reconcile_triage_schedules(
         for mailbox_id in sorted(mailbox_ids)
     }
     return await _reconcile(client, TRIAGE_SCHEDULE_PREFIX, wanted, first_at_once=False)
+
+
+LOST_RUNS_SCHEDULE = "lost-runs"
+LOST_RUNS_EVERY = timedelta(minutes=10)
+LOST_RUNS_WORKFLOW_TIMEOUT = timedelta(minutes=5)
+
+
+def lost_runs_schedule(space: Space) -> Schedule:
+    return Schedule(
+        action=ScheduleActionStartWorkflow(
+            LOST_RUNS_WORKFLOW,
+            CloseLostRuns(space=space),
+            id=LOST_RUNS_SCHEDULE,
+            task_queue=space.task_queue,
+            execution_timeout=LOST_RUNS_WORKFLOW_TIMEOUT,
+        ),
+        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=LOST_RUNS_EVERY)]),
+        policy=SchedulePolicy(
+            overlap=ScheduleOverlapPolicy.SKIP,
+            catchup_window=CATCHUP_WINDOW,
+        ),
+    )
+
+
+async def set_up_lost_runs_schedule(client: Client, space: Space) -> ScheduleChanges:
+    """The one schedule that has runs with no workflow closed (docs/DURABILITY.md). It
+    depends on no file of the configuration, so it is there whatever state that is in.
+    The first pass is made at once: a worker that starts is the moment after a restore
+    or a crash."""
+    changes = await _reconcile(
+        client,
+        LOST_RUNS_SCHEDULE,
+        {LOST_RUNS_SCHEDULE: lost_runs_schedule(space)},
+        first_at_once=True,
+    )
+    log.info("lost_runs_schedule_ready", created=changes.created, updated=changes.updated)
+    return changes
 
 
 async def set_up_sync_schedules(
