@@ -59,6 +59,7 @@ know what an agent may touch.
 | `GET /mail/triage` | What the email agent said about the space's latest messages, at most `limit` of them, 30 unless said and 100 at most ([MAIL_TRIAGE.md](MAIL_TRIAGE.md)). The gateway holds no mail: it asks the space's worker. `503` if the worker does not answer. |
 | `GET /jobs` | The job applications the personal space's worker has on record, each with how it stands today, and how many messages wait to be read ([JOB_TRACKER.md](JOB_TRACKER.md)). `404` in a space that has no job tracker. |
 | `POST /jobs/export` | Have the personal space's worker write the Excel report of the job applications into the owner's folder now ([JOB_TRACKER.md](JOB_TRACKER.md#the-excel-report)). The answer is how that went (`written`, `unchanged`, `off`, `no_folder`, `in_use`, `unreadable`) and the number of applications, and nothing of the report. `404` in a space that has no job tracker. |
+| `GET /status` | How the token's space has been doing in the last `hours` (24 by default, 720 at most), in numbers: runs by how they ended, why the ones that did not end well ended, what is under way, approvals that wait, model and tool calls and their cost. A reason is one of the code's own words; one that is not is counted as `other` and not shown. Nothing in the answer comes out of a message. |
 | `GET /audit/verify` | Recompute the whole audit log of the token's space and say whether it is intact, how many entries it has and where it ends ([AUDIT.md](AUDIT.md)). It reads the log and changes nothing. |
 | `GET /mail/digest` | One day of the space's mail, from seven to seven in London: what waits for a reply, what is urgent, what the agent was unsure of, what was filed, which mailbox needs the owner. The last whole day, or with `?now=true` the day that is still going. `503` if the worker does not answer or cannot read its mailboxes. |
 | `GET /mail/shadow` | What was recorded in shadow mode and not done: for each message the changes and the text of a drafted reply, at most `limit`, 30 unless said and 100 at most. |
@@ -178,6 +179,7 @@ af --space personal pause orchestrator_personal
 af --space personal pause          # every agent of the space
 af --space personal resume
 af --space personal pauses
+af --space personal status           # the last 24 hours in numbers; --hours 72 for more
 af --space personal mailbox auth personal_gmail
 af --space personal mailbox check personal_icloud
 af --space personal mailboxes

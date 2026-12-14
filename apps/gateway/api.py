@@ -7,7 +7,7 @@ other space is answered like something that does not exist.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -61,6 +61,7 @@ from db.gateway import (
     OWNER,
     ApprovalView,
     PauseView,
+    SpaceStatus,
     TaskConflictError,
     TaskView,
     Timeline,
@@ -70,6 +71,7 @@ from db.gateway import (
     list_approvals,
     record_decision,
     run_timeline,
+    space_status,
     take_in_task,
 )
 from db.pauses import ALL_AGENTS, is_paused
@@ -282,6 +284,22 @@ async def verify_audit(gateway: Caller) -> AuditCheck:
         head_seq=head.seq,
         head_hash=head.hash.hex(),
     )
+
+
+MAX_STATUS_HOURS = 24 * 30
+
+
+@router.get("/status")
+async def space_state(
+    gateway: Caller, hours: Annotated[int, Query(ge=1, le=MAX_STATUS_HOURS)] = 24
+) -> SpaceStatus:
+    """How the token's space has been doing in the last hours, in numbers: runs by how
+    they ended and why, what is under way, what waits for the owner, and what was spent.
+    Nothing in the answer comes out of a message."""
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    async with gateway.engine.connect() as conn:
+        await conn.execution_options(isolation_level="REPEATABLE READ")
+        return await space_status(conn, gateway.space, since)
 
 
 @router.get("/approvals")
