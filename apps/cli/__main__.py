@@ -253,6 +253,14 @@ def _mailbox_line(mailbox: dict[str, Any]) -> str:
     if mailbox["last_run_at"] is None:
         return "  ".join([*parts, "not synced yet"])
     parts.append(f"{mailbox['messages']} messages")
+    # A gateway older than this command does not say.
+    checks = mailbox.get("sender_checks")
+    if checks is not None:
+        failed = checks.get("failed", 0)
+        parts.append(
+            f"sender checked by the provider for {sum(checks.values())}"
+            + (f" ({failed} NOT CONFIRMED)" if failed else "")
+        )
     if mailbox["phase"] == "full":
         parts.append("full sync under way")
     outcome = mailbox["last_outcome"] or "?"
@@ -365,6 +373,7 @@ def _draft_line(draft: dict[str, Any]) -> str:
 _TRIAGE_REASONS = {
     "low_confidence": "the agent was not sure",
     "foreign_category": "the agent named a category this space does not have",
+    "sender_not_confirmed": "the mail provider could not confirm who sent it",
 }
 
 

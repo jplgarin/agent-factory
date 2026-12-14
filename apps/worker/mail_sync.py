@@ -62,6 +62,7 @@ from db.mail import (
     is_refused,
     mark_refused,
     message_counts,
+    sender_check_counts,
     sync_summaries,
 )
 from db.mailbox_credentials import (
@@ -633,6 +634,7 @@ class MailSyncActivities:
             refused = await credential_states(conn, self._space)
             summaries = await sync_summaries(conn, self._space)
             counts = await message_counts(conn, self._space)
+            checks = await sender_check_counts(conn, self._space)
         states: list[MailboxState] = []
         for mailbox in mailboxes:
             summary = summaries.get(mailbox.id)
@@ -655,6 +657,7 @@ class MailSyncActivities:
                     last_outcome=summary.last_outcome if summary else None,
                     last_detail=summary.last_detail if summary else None,
                     messages=counts.get(mailbox.id, 0),
+                    sender_checks=checks.get(mailbox.id, {}),
                     shadow=mailbox.shadow,
                     sending=mailbox.sending,
                     triage=mailbox.triage,

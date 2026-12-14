@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
-from core.mail.models import MAX_HEADER_CHARS, SyncPhase, SyncState
+from core.mail.models import MAX_HEADER_CHARS, SenderCheck, SyncPhase, SyncState
 from core.mail.provider import (
     CursorExpiredError,
     MailAuthError,
@@ -215,7 +215,55 @@ async def test_a_message_is_fetched_as_metadata_only() -> None:
     ((_, params),) = gmail.calls
     # No body is asked for: the cheaper format, and only the headers that are kept.
     assert params["format"] == ["metadata"]
-    assert params["metadataHeaders"] == ["From", "To", "Cc", "Subject", "Message-ID"]
+    assert params["metadataHeaders"] == [
+        "From",
+        "To",
+        "Cc",
+        "Subject",
+        "Message-ID",
+        "Authentication-Results",
+    ]
+    # Gmail wrote nothing about this sender, so there is no verdict to keep.
+    assert fetched.sender_check is None
+
+
+def results(dmarc: str, server: str = "mx.google.com") -> tuple[str, str]:
+    return (
+        "Authentication-Results",
+        f"{server};\r\n       spf=pass smtp.mailfrom=sam@example.com;\r\n"
+        f"       dmarc={dmarc} (p=NONE sp=NONE dis=NONE) header.from=example.com",
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "found"),
+    [
+        ((results("pass"),), SenderCheck.PASSED),
+        ((results("fail"),), SenderCheck.FAILED),
+        ((results("none"),), SenderCheck.SILENT),
+        # Gmail's own is the topmost. One the message brought with it stands below.
+        ((results("fail"), results("pass")), SenderCheck.FAILED),
+        # None by Gmail at all: what another server wrote, or says it wrote, is not read.
+        ((results("pass", server="mail.example.net"),), None),
+        ((results("pass", server="mail.example.net"), results("pass")), None),
+    ],
+)
+async def test_what_gmail_found_out_about_the_sender_is_kept_as_one_word(
+    headers: tuple[tuple[str, str], ...], found: SenderCheck | None
+) -> None:
+    gmail = FakeGmail()
+    gmail.deliver("m1", extra_headers=headers)
+    fetched = await provider(gmail).fetch("m1")
+    assert fetched is not None
+    assert fetched.sender_check is found
+
+
+async def test_a_pass_for_another_domain_than_the_senders_is_not_one() -> None:
+    gmail = FakeGmail()
+    gmail.deliver("m1", sender="Example Bank <eve@example.net>", extra_headers=(results("pass"),))
+    fetched = await provider(gmail).fetch("m1")
+    assert fetched is not None
+    assert fetched.sender_check is SenderCheck.SILENT
 
 
 async def test_a_message_that_no_longer_exists_is_none() -> None:

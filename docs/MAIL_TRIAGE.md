@@ -74,6 +74,9 @@ costs at most 0.05 USD by the agent's budget, and in practice a small part of th
    is read over one connection.
 2. Code writes the brief: the message inside `<untrusted_data>` tags, and outside them the
    task, the categories of the space and the rule that what is inside the tags is data.
+   Outside the tags too, in fixed words, what code found out about the sender: that the
+   name it shows holds another address, or that the mailbox's provider could not confirm
+   the address ([MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it)).
    The message is noted as claimed, under the ID of the task.
 3. The email agent runs once for that brief, as an ordinary run: the same budget checks,
    audit events and pause switch as any other. It is marked as having read untrusted
@@ -93,6 +96,15 @@ Synaption: `important`, `investors_grants`, `partners_clinical`, `recruiters`,
 A verdict is `sorted` when the agent's confidence is 0.6 or more and the category is one
 of the space's. Otherwise it is kept as `review`, with the reason, for the owner to look
 at. Rules are applied only to `sorted` verdicts.
+
+**A message whose sender the provider could not confirm is always `review`**, with the
+reason `sender_not_confirmed`, however sure the agent was and whatever it answered. No
+rule is applied to it and no reply is drafted. Code reads the provider's word from the
+copy when it stores the answer: the agent is told of it and has no say in what follows.
+It is the first thing the listing and the digest say about such a message. Most such
+mail is somebody writing from an address that is not his. Some is honest mail that a
+mailing list or a forwarding service changed on the way, which is why it is left for
+the owner and nothing is done to it. A check that passed changes nothing.
 
 ## What is done with a sorted message
 

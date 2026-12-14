@@ -20,7 +20,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from core.domain.space import Space
-from core.mail.models import MailAction, MessageMeta, SyncPhase, SyncState
+from core.mail.models import MailAction, MessageMeta, SenderCheck, SyncPhase, SyncState
 from core.mail.provider import MailRateLimitedError
 from core.mail.sync import SyncLimits, SyncReport, sync_mailbox
 from db.engine import create_engine
@@ -44,6 +44,7 @@ from db.mail import (
     note_draft_made,
     record_action,
     record_draft,
+    sender_check_counts,
     sync_summaries,
 )
 from db.mailbox_credentials import (
@@ -599,6 +600,9 @@ async def test_only_a_draft_that_was_made_has_a_place_in_the_mailbox(
         ("provider_id", "p" * 201),
         ("mailbox_id", "Not-An-ID"),
         ("stamp", "s" * 65),
+        # One of three words, or nothing.
+        ("sender_check", "trusted"),
+        ("sender_check", ""),
     ],
 )
 async def test_a_message_row_stays_small_whatever_its_sender_wrote(
@@ -620,6 +624,7 @@ async def test_a_message_row_stays_small_whatever_its_sender_wrote(
         "unread": True,
         "size_bytes": 2048,
         "stamp": "s" * 64,
+        "sender_check": "failed",
         "seen_at": NOW,
     }
     columns = ", ".join(values)
@@ -815,6 +820,52 @@ async def test_without_a_window_everything_a_pass_did_not_see_is_marked(
     marked = await store.mark_unseen_gone(received_since=None, seen_before=started, now=started)
     assert marked == 2
     assert await _present(worker, box) == {"seen"}
+
+
+async def test_what_the_provider_found_out_about_a_sender_is_kept_with_the_message(
+    worker: asyncpg.Connection, engine: AsyncEngine, store: MailStore, box: str
+) -> None:
+    def checked(provider_id: str, check: SenderCheck | None) -> MessageMeta:
+        return message(provider_id).model_copy(update={"sender_check": check})
+
+    for provider_id, check in (
+        ("passed", SenderCheck.PASSED),
+        ("failed", SenderCheck.FAILED),
+        ("failed too", SenderCheck.FAILED),
+        ("silent", SenderCheck.SILENT),
+        ("unread", None),
+        ("left", SenderCheck.FAILED),
+    ):
+        await store.put(checked(provider_id, check), now=NOW)
+    await store.mark_gone(["left"], now=NOW)
+    elsewhere = _box()
+    await MailStore(engine, OWN, elsewhere).put(checked("elsewhere", SenderCheck.FAILED), now=NOW)
+    async with engine.connect() as conn:
+        read = {
+            pid: await get_message(conn, OWN, box, pid)
+            for pid in ("passed", "failed", "silent", "unread")
+        }
+        listed = await find_messages(conn, OWN, box, MessageFilter(), limit=10)
+        counts = await sender_check_counts(conn, OWN)
+    assert {pid: found and found.sender_check for pid, found in read.items()} == {
+        "passed": SenderCheck.PASSED,
+        "failed": SenderCheck.FAILED,
+        "silent": SenderCheck.SILENT,
+        "unread": None,
+    }
+    assert {found.provider_id: found.sender_check for found in listed} == {
+        "passed": SenderCheck.PASSED,
+        "failed": SenderCheck.FAILED,
+        "failed too": SenderCheck.FAILED,
+        "silent": SenderCheck.SILENT,
+        "unread": None,
+    }
+    # Counted for each mailbox: what is kept and not gone, and carries a verdict.
+    assert counts[box] == {"passed": 1, "failed": 2, "silent": 1}
+    assert counts[elsewhere] == {"failed": 1}
+    # A later reading of the message replaces the word, also by none.
+    await store.put(checked("failed", None), now=NOW)
+    assert (await _rows(worker, box))["failed"]["sender_check"] is None
 
 
 async def test_an_unchanged_message_is_one_that_is_stored_present_and_in_the_same_state(

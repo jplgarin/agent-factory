@@ -28,6 +28,21 @@ MAX_LABEL_NAME_CHARS = 250
 MAX_ACTION_LABELS = 10
 
 
+class SenderCheck(StrEnum):
+    """What the provider's own check says about the address in the From line
+    (core.mail.sender_check)."""
+
+    # The domain of the address vouches for the message (DMARC pass). It says the address
+    # was not borrowed. It says nothing about whose address it is.
+    PASSED = "passed"
+    # The domain of the address publishes how its mail is recognised, and this message is
+    # not recognised (DMARC fail).
+    FAILED = "failed"
+    # The provider wrote down its checks, and none of them is a verdict on the address:
+    # the domain publishes nothing to check against, or the check could not be made.
+    SILENT = "silent"
+
+
 class MessageMeta(BaseModel):
     """One message of a mailbox, without its body."""
 
@@ -51,6 +66,9 @@ class MessageMeta(BaseModel):
     # What the provider's listing says about the state of the message, where it says
     # anything (`Listing.stamps`). Equal stamps mean nothing about it has changed.
     stamp: str | None = Field(default=None, max_length=MAX_STAMP_CHARS)
+    # What the mailbox's provider found out about the address in `sender`. None where
+    # it was not read: an older copy, or a message the provider wrote no result into.
+    sender_check: SenderCheck | None = None
 
 
 class Attachment(BaseModel):

@@ -11,7 +11,7 @@ import pytest
 from core.domain.space import Space
 from core.jobs.reading import reading_brief_for
 from core.mail.drafting import reply_brief_for
-from core.mail.models import BodySource, MessageContent, MessageMeta
+from core.mail.models import BodySource, MessageContent, MessageMeta, SenderCheck
 from core.mail.reply import reply_address
 from core.mail.sender import (
     MAX_SHOWN_NAME_CHARS,
@@ -22,6 +22,7 @@ from core.mail.sender import (
     sender_of,
     shown_sender,
 )
+from core.mail.sender_check import FAILED_NOTICE
 from core.mail.triage import SHOWN_HEADER_CHARS, brief_for, shown
 from integrations.mail.text import cut_sender
 
@@ -159,6 +160,29 @@ def test_an_ordinary_sender_gets_no_notice() -> None:
         reading_brief_for("box", sam, CONTENT),
     ):
         assert NAME_NOTICE not in brief.constraints
+
+
+def test_a_failed_check_is_said_outside_the_fence_and_a_passed_one_is_not_mentioned() -> None:
+    """What the provider found out is said to every agent that reads the message, in
+    fixed words. A check that passed is not: an address of the sender's own passes it."""
+    sam = message("Sam Sender <sam@example.com>")
+    failed = sam.model_copy(update={"sender_check": SenderCheck.FAILED})
+    for brief in (
+        brief_for(Space.PERSONAL, "box", failed, CONTENT),
+        reply_brief_for(Space.PERSONAL, "box", failed, CONTENT),
+        reading_brief_for("box", failed, CONTENT),
+    ):
+        assert brief.constraints[-1] == FAILED_NOTICE
+        assert FAILED_NOTICE not in brief.context
+    for check in (SenderCheck.PASSED, SenderCheck.SILENT, None):
+        quiet = sam.model_copy(update={"sender_check": check})
+        assert FAILED_NOTICE not in brief_for(Space.PERSONAL, "box", quiet, CONTENT).constraints
+    # Both findings about one message are both said.
+    both = message(POSING).model_copy(update={"sender_check": SenderCheck.FAILED})
+    assert brief_for(Space.PERSONAL, "box", both, CONTENT).constraints[-2:] == (
+        NAME_NOTICE,
+        FAILED_NOTICE,
+    )
 
 
 # A sender line that is too long to keep

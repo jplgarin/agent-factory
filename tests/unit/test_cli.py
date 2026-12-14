@@ -348,6 +348,24 @@ NEVER_RUN = {"phase": None, "last_run_at": None, "last_ok_at": None, "last_outco
             "personal_gmail  gmail  authorised  shadow mode  not synced yet",
         ),
         (
+            # For how many of the messages the provider's word on the sender was read.
+            # None read while mail comes in means its header is not being recognised.
+            _mailbox(sender_checks={"passed": 300, "silent": 40}),
+            "personal_gmail  gmail  authorised  shadow mode  412 messages"
+            "  sender checked by the provider for 340  last run 2026-12-07T12:05:00Z: ok",
+        ),
+        (
+            _mailbox(sender_checks={"passed": 300, "failed": 2}),
+            "personal_gmail  gmail  authorised  shadow mode  412 messages"
+            "  sender checked by the provider for 302 (2 NOT CONFIRMED)"
+            "  last run 2026-12-07T12:05:00Z: ok",
+        ),
+        (
+            _mailbox(sender_checks={}),
+            "personal_gmail  gmail  authorised  shadow mode  412 messages"
+            "  sender checked by the provider for 0  last run 2026-12-07T12:05:00Z: ok",
+        ),
+        (
             # The owner switched shadow mode off: the tools change this mailbox. In
             # capitals, so that it is seen.
             _mailbox(shadow=False),

@@ -11,7 +11,13 @@ from apps.worker.mail_triage import ABOUT_THE_MESSAGE, judged
 from core.domain.budget import Budget
 from core.domain.space import Space
 from core.domain.task import RunStatus
-from core.mail.models import Attachment, BodySource, MessageContent, MessageMeta
+from core.mail.models import (
+    Attachment,
+    BodySource,
+    MessageContent,
+    MessageMeta,
+    SenderCheck,
+)
 from core.mail.triage import (
     CATEGORIES,
     CONFIDENCE_FLOOR,
@@ -234,6 +240,27 @@ def test_a_long_message_is_cut_to_what_a_brief_holds(text: str) -> None:
     assert len(brief.context) <= MAX_CONTEXT_CHARS
     assert closed(brief.context)
     assert brief.context.count("</untrusted_data") == 1
+
+
+def test_a_sender_the_provider_could_not_confirm_is_the_owners_whatever_the_verdict() -> None:
+    sure = verdict(confidence=1.0)
+    assert settle(Space.PERSONAL, sure, SenderCheck.FAILED) == (
+        TriageState.REVIEW,
+        "sender_not_confirmed",
+    )
+    # It is the first thing said about such a message, before what the agent got wrong.
+    unsure = verdict(confidence=0.1)
+    assert settle(Space.PERSONAL, unsure, SenderCheck.FAILED)[1] == "sender_not_confirmed"
+    # No other word of the provider changes anything, and a pass opens nothing.
+    for check in (SenderCheck.PASSED, SenderCheck.SILENT, None):
+        assert settle(Space.PERSONAL, sure, check) == (TriageState.SORTED, None)
+        assert settle(Space.PERSONAL, unsure, check) == (TriageState.REVIEW, "low_confidence")
+    state, kept, reason, counted = judged(Space.PERSONAL, result(), SenderCheck.FAILED)
+    assert (state, reason, counted) == (TriageState.REVIEW, "sender_not_confirmed", True)
+    assert kept == verdict()
+    # A run that failed is a failed run, with or without a word on the sender.
+    failed = result(RunStatus.FAILED, reason="model_refused", output=None)
+    assert judged(Space.PERSONAL, failed, SenderCheck.FAILED)[0] is TriageState.FAILED
 
 
 def test_an_answer_is_judged_by_code() -> None:

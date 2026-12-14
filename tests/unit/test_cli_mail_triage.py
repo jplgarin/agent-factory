@@ -68,6 +68,7 @@ def test_how_many_are_listed_can_be_said() -> None:
     [
         ("low_confidence", "the agent was not sure"),
         ("foreign_category", "the agent named a category this space does not have"),
+        ("sender_not_confirmed", "the mail provider could not confirm who sent it"),
         ("something_new", "something_new"),
     ],
 )
