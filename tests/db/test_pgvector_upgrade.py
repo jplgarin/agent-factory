@@ -45,9 +45,19 @@ VERSIONS = (
     " JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname = 'vector'"
 )
 
+
+def _no_docker() -> bool:
+    """No Docker to ask. On CI there must be one, and the test runs whatever this finds."""
+    if os.environ.get("CI"):
+        return False
+    if shutil.which("docker") is None:
+        return True
+    asked = subprocess.run(["docker", "info"], check=False, capture_output=True, timeout=60)  # noqa: S607
+    return asked.returncode != 0
+
+
 pytestmark = pytest.mark.skipif(
-    shutil.which("docker") is None and not os.environ.get("CI"),
-    reason="needs Docker, to run two images on one data directory",
+    _no_docker(), reason="needs Docker, to run two images on one data directory"
 )
 
 
