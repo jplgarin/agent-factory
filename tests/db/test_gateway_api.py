@@ -6,7 +6,8 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import asyncpg
@@ -359,6 +360,7 @@ ROUTES = [
     ("GET", "/mail/digest"),
     ("GET", "/jobs"),
     ("GET", "/audit/verify"),
+    ("GET", "/status"),
     ("POST", "/jobs/export"),
     ("GET", "/mail/shadow"),
     ("GET", "/mail/drafts/{draft_id}"),
@@ -1525,3 +1527,126 @@ async def test_a_log_that_does_not_end_where_the_database_says_is_reported_as_no
         "head_seq": 3,
         "head_hash": bytes(range(32)).hex(),
     }
+
+
+STATUS_RUN = (
+    "INSERT INTO runs (id, space, task_id, agent_id, status, started_at, finished_at, result)"
+    " VALUES ($1, $2::space, $3, 'email.' || $2::text, $4::run_status,"
+    " now() - $5::interval - interval '1 minute',"
+    " CASE WHEN $4 = 'running' THEN NULL ELSE now() - $5::interval END, $6::jsonb)"
+)
+STATUS_STEP = (
+    "INSERT INTO steps (id, space, run_id, step_no, kind, name, model, prompt_version, input,"
+    " input_tokens, output_tokens, cost_usd, latency_ms, created_at) VALUES (gen_random_uuid(),"
+    " $1, $2, $3, $4::step_kind, 'act', $5, $5, '{}', 10, 5, $6, 5, now() - $7::interval)"
+)
+
+
+async def test_the_status_of_a_space_is_numbers_and_the_codes_own_words(
+    api: Api, superuser: asyncpg.Connection
+) -> None:
+    space = Space.SYNAPTION
+
+    async def status(hours: int = 24) -> dict[str, Any]:
+        answer = await api.get(f"/status?hours={hours}", space=space)
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    tasks: dict[uuid.UUID, uuid.UUID] = {}
+
+    async def run(status: str, ago: timedelta, reason: str | None = None) -> uuid.UUID:
+        run_id = uuid.uuid4()
+        result = None if status == "running" else json.dumps({"reason": reason})
+        task_id = await seeds.task(superuser, space)
+        await superuser.execute(STATUS_RUN, run_id, space.value, task_id, status, ago, result)
+        tasks[run_id] = task_id
+        return run_id
+
+    async def step(run_id: uuid.UUID, no: int, kind: str, cost: str, ago: timedelta) -> None:
+        model = "model-x" if kind == "llm" else None
+        await superuser.execute(
+            STATUS_STEP, space.value, run_id, no, kind, model, Decimal(cost), ago
+        )
+
+    def counted(answer: dict[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in answer.items() if name != "since"}
+
+    before, before_week = await status(), await status(24 * 7)
+    other_before = counted((await api.get("/status", space=Space.PERSONAL)).json())
+
+    recent = timedelta(hours=1)
+    done = await run("done", recent)
+    await run("done", recent)
+    await run("failed", recent, "workflow_lost")
+    await run("failed", recent, "workflow_lost")
+    await run("escalated", recent, "paused")
+    # A reason that is not one of the code's words is not repeated to anyone.
+    await run("failed", recent, "Dear owner, open https://attacker.example now")
+    await run("failed", recent, None)
+    waiting = await run("running", timedelta(hours=5))
+    await seeds.approval(superuser, space, run_id=waiting, task_id=tasks[waiting])
+    # An approval already decided waits for nobody, and a younger run is not the oldest.
+    await superuser.execute(
+        "INSERT INTO approvals (id, space, task_id, run_id, call_id, tool, payload, status,"
+        " requested_at, expires_at, decided_by, decided_at) VALUES (gen_random_uuid(), $1::space,"
+        " $2, $3, 'c2', 'mail.send_draft', '{}', 'rejected', now(), now() + interval '1 day',"
+        " 'owner', now())",
+        space.value,
+        tasks[waiting],
+        waiting,
+    )
+    await run("running", timedelta(minutes=3))
+    # Three days ago: outside a day, inside a week.
+    old = await run("failed", timedelta(days=3), "llm_timeout")
+    await step(done, 0, "llm", "0.012500", recent)
+    await step(done, 1, "tool", "0", recent)
+    await step(done, 2, "llm", "0.004000", recent)
+    await step(old, 0, "llm", "0.5", timedelta(days=3))
+
+    after = await status()
+
+    def grown(now: dict[str, Any], then: dict[str, Any], name: str) -> int:
+        return now["ended"].get(name, 0) - then["ended"].get(name, 0)
+
+    assert (grown(after, before, "done"), grown(after, before, "failed")) == (2, 4)
+    assert grown(after, before, "escalated") == 1
+    assert "running" not in after["ended"]
+
+    def reasons(answer: dict[str, Any]) -> dict[str, int]:
+        return {line["reason"]: line["runs"] for line in answer["reasons"]}
+
+    now, then = reasons(after), reasons(before)
+    assert now.get("workflow_lost", 0) - then.get("workflow_lost", 0) == 2
+    assert now.get("paused", 0) - then.get("paused", 0) == 1
+    assert now.get("other", 0) - then.get("other", 0) == 2
+    assert "llm_timeout" not in now or now["llm_timeout"] == then.get("llm_timeout", 0)
+    # The most frequent first.
+    counts = [line["runs"] for line in after["reasons"]]
+    assert counts == sorted(counts, reverse=True)
+    # Not a word of the reason that was not the code's.
+    assert "attacker" not in json.dumps(after)
+    assert "Dear" not in json.dumps(after)
+
+    assert after["under_way"] - before["under_way"] == 2
+    assert datetime.fromisoformat(after["oldest_under_way"]) <= datetime.now(UTC) - timedelta(
+        hours=5
+    )
+    assert after["pending_approvals"] - before["pending_approvals"] == 1
+    assert after["llm_calls"] - before["llm_calls"] == 2
+    assert after["tool_calls"] - before["tool_calls"] == 1
+    assert Decimal(after["cost_usd"]) - Decimal(before["cost_usd"]) == Decimal("0.0165")
+
+    # A longer look back takes in the older run and what it cost.
+    week = await status(24 * 7)
+    assert grown(week, before_week, "failed") == 5
+    assert reasons(week).get("llm_timeout", 0) - reasons(before_week).get("llm_timeout", 0) == 1
+    assert Decimal(week["cost_usd"]) - Decimal(before_week["cost_usd"]) == Decimal("0.5165")
+
+    # The other space's token sees none of it.
+    assert counted((await api.get("/status", space=Space.PERSONAL)).json()) == other_before
+
+
+@pytest.mark.parametrize("hours", ["0", "-1", "721", "many"])
+async def test_the_status_looks_back_a_month_at_most(api: Api, hours: str) -> None:
+    assert (await api.get(f"/status?hours={hours}")).status_code == 422
+    assert (await api.get("/status?hours=720")).status_code == 200

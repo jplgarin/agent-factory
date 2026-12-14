@@ -33,6 +33,32 @@ ended ([MAIL_SYNC.md](MAIL_SYNC.md#schedules)).
 **Never run `docker compose down -v`.** The `-v` deletes the database. `make down` does
 not.
 
+## How is it doing
+
+```
+uv run af --space personal status
+```
+
+```
+personal, the last 24 hours
+runs ended: 131 done, 3 failed, 1 escalated
+  not done because: workflow_lost 3, paused 1
+under way: 2, the oldest since 2026-12-14T09:30:00Z
+waiting for you: 1 (af --space personal approvals list)
+model calls: 140, tool calls: 12, cost: 0.42 USD
+```
+
+`--hours 168` looks back a week. What to look for:
+
+| It shows | It means |
+|---|---|
+| Many `failed` with one reason | Something is wrong in one place. The reason names it: `llm_...` is the model provider, `workflow_lost` a run whose workflow was ended from outside ([DURABILITY.md](DURABILITY.md)), `invalid_output` a model answer that did not fit the form |
+| `under way` with an oldest of hours ago | A run that waits for an approval, or one that is stuck (below) |
+| A cost far above other days | Look at what ran: `uv run af --space personal mail triage`. The caps bound it ([SECURITY.md](SECURITY.md#4-runaway-cost)) |
+
+With `uv run af --space personal mailboxes` for the mailboxes, this is the whole daily
+look. Nothing sends an alert: the owner looks.
+
 ## Stop the agents now
 
 ```
@@ -221,5 +247,6 @@ Updates of the database image are tested against a database made under the first
 - A server that is always on, and what stands in front of the gateway there (TLS, a
   private network, a limit on the size of a request). Nothing is deployed outside the
   owner's machine yet ([ADR 0007](adr/0007-private-network-and-oauth.md)).
-- Alerts. Nothing tells the owner that something failed; he looks. Observability is the
-  last part of M7.
+- Alerts. Nothing tells the owner that something failed; he looks, with the two commands
+  above. Sending traces or errors to an outside service was decided against for now
+  ([PLAN.md](PLAN.md), M7-6).

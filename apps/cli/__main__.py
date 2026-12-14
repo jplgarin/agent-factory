@@ -111,6 +111,10 @@ def _parser() -> argparse.ArgumentParser:
     ):
         commands.add_parser(name, help=text).add_argument("agent", nargs="?")
     commands.add_parser("pauses", help="what is paused now")
+    state = commands.add_parser(
+        "status", help="how the space has been doing: runs, failures, what waits, what it cost"
+    )
+    state.add_argument("--hours", type=int, default=24, help="how far back to look (default 24)")
     audit = commands.add_parser("audit", help="check the audit log")
     audit.add_subparsers(dest="action", required=True).add_parser(
         "verify", help="recompute the whole log and say whether it is intact"
@@ -192,6 +196,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         if args.agent:
             return "POST", f"/agents/{_agent_id(args.agent, space)}/{args.command}", None
         return "POST", f"/{args.command}", None
+    if args.command == "status":
+        return "GET", f"/status?hours={args.hours}", None
     if args.command == "mailboxes":
         return "GET", "/mailboxes", None
     if args.command == "mailbox":
@@ -656,6 +662,35 @@ def _outcome_line(answer: dict[str, Any]) -> str:
     return sentence.format(mailbox=answer.get("mailbox_id") or "the mailbox", detail=detail)
 
 
+def _status_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
+    """Numbers and the code's own words for why a run ended. Nothing out of a message."""
+    ended: dict[str, int] = answer["ended"]
+    order = ("done", "failed", "escalated", "cancelled")
+    names = [*(name for name in order if name in ended), *sorted(set(ended) - set(order))]
+    lines = [
+        f"{args.space}, the last {args.hours} hours",
+        "runs ended: " + (", ".join(f"{ended[name]} {name}" for name in names) or "none"),
+    ]
+    if answer["reasons"]:
+        why = ", ".join(f"{_visible(r['reason'])} {r['runs']}" for r in answer["reasons"])
+        lines.append(f"  not done because: {why}")
+    under_way = f"under way: {answer['under_way']}"
+    if answer["oldest_under_way"]:
+        under_way += f", the oldest since {answer['oldest_under_way']}"
+    lines.append(under_way)
+    waiting = answer["pending_approvals"]
+    lines.append(
+        f"waiting for you: {waiting} (af --space {args.space} approvals list)"
+        if waiting
+        else "waiting for you: nothing"
+    )
+    lines.append(
+        f"model calls: {answer['llm_calls']}, tool calls: {answer['tool_calls']},"
+        f" cost: {float(answer['cost_usd']):.2f} USD"
+    )
+    return lines
+
+
 def _audit_lines(answer: dict[str, Any]) -> list[str]:
     ends = f"it ends at entry {answer['head_seq']}, hash {answer['head_hash']}"
     if answer["valid"]:
@@ -678,6 +713,8 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         return [_JOB_REPORT.get(answer["outcome"]) or f"Not written: {answer['outcome']}."]
     if args.command == "audit":
         return _audit_lines(answer)
+    if args.command == "status":
+        return _status_lines(args, answer)
     if args.command == "jobs":
         return _jobs_lines(answer)
     if args.command == "digest":

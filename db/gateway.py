@@ -7,13 +7,14 @@ role that can record a decision on an approval (docs/DATABASE.md).
 
 import hashlib
 import json
+import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, JsonValue
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -25,7 +26,7 @@ from core.domain.task import RunStatus, Task, TaskOrigin, TaskStatus
 from db import approvals
 from db.approvals import ApprovalNotFoundError, ApprovalRecord, decide_approval, get_approval
 from db.audit import append_event
-from db.models import AuditEventRow, RunRow, StepRow, TaskRow
+from db.models import ApprovalRow, AuditEventRow, RunRow, StepRow, TaskRow
 from db.pauses import ALL_AGENTS, pause_states, set_pause
 
 OWNER = "owner"
@@ -381,4 +382,83 @@ async def get_pauses(conn: AsyncConnection, space: Space) -> PauseView:
         space=space,
         space_paused=states.get(ALL_AGENTS, False),
         agents=tuple(sorted(scope for scope, on in states.items() if on and scope != ALL_AGENTS)),
+    )
+
+
+class Reason(_View):
+    reason: str
+    runs: int
+
+
+class SpaceStatus(_View):
+    """How a space has been doing since `since`, in numbers. Nothing in it comes out of a
+    message, a brief or a model's answer."""
+
+    since: datetime
+    # Runs that ended in the period, by how they ended.
+    ended: dict[str, int]
+    # Why the ones that did not end well ended, the most frequent first.
+    reasons: list[Reason]
+    under_way: int
+    # The oldest run still under way, if any: a run that has been so for long is worth a look.
+    oldest_under_way: datetime | None
+    pending_approvals: int
+    llm_calls: int
+    tool_calls: int
+    cost_usd: Decimal
+
+
+# A reason is a word the code chose (`paused`, `workflow_lost`, `llm_timeout`). Anything
+# that does not look like one is not shown.
+_REASON = re.compile(r"[a-z0-9_.:-]{1,60}")
+OTHER_REASON = "other"
+MAX_REASONS = 20
+
+
+async def space_status(conn: AsyncConnection, space: Space, since: datetime) -> SpaceStatus:
+    ended_rows = await conn.execute(
+        select(RunRow.status, RunRow.result["reason"].as_string().label("reason"), func.count())
+        .where(RunRow.space == space, RunRow.finished_at >= since)
+        # By the column's label: written out twice, the expression is two parameters to
+        # Postgres and not the same thing.
+        .group_by(RunRow.status, "reason")
+    )
+    ended: dict[str, int] = {}
+    reasons: dict[str, int] = {}
+    for status, reason, count in ended_rows:
+        ended[status.value] = ended.get(status.value, 0) + count
+        if status is not RunStatus.DONE:
+            word = reason if reason and _REASON.fullmatch(reason) else OTHER_REASON
+            reasons[word] = reasons.get(word, 0) + count
+    under_way, oldest = (
+        await conn.execute(
+            select(func.count(), func.min(RunRow.started_at)).where(
+                RunRow.space == space, RunRow.status == RunStatus.RUNNING
+            )
+        )
+    ).one()
+    pending = await conn.scalar(
+        select(func.count())
+        .select_from(ApprovalRow)
+        .where(ApprovalRow.space == space, ApprovalRow.status == ApprovalStatus.PENDING)
+    )
+    spent = {
+        kind: (count, cost)
+        for kind, count, cost in await conn.execute(
+            select(StepRow.kind, func.count(), func.coalesce(func.sum(StepRow.cost_usd), 0))
+            .where(StepRow.space == space, StepRow.created_at >= since)
+            .group_by(StepRow.kind)
+        )
+    }
+    ordered = sorted(reasons.items(), key=lambda item: (-item[1], item[0]))[:MAX_REASONS]
+    return SpaceStatus(
+        since=since,
+        ended=ended,
+        reasons=[Reason(reason=reason, runs=runs) for reason, runs in ordered],
+        under_way=under_way,
+        oldest_under_way=oldest,
+        pending_approvals=pending or 0,
+        llm_calls=spent.get(StepKind.LLM, (0, 0))[0],
+        tool_calls=spent.get(StepKind.TOOL, (0, 0))[0],
+        cost_usd=Decimal(sum((cost for _, cost in spent.values()), Decimal(0))),
     )

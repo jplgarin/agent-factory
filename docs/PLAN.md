@@ -233,8 +233,18 @@ closing runs whose workflow was ended from outside ([DURABILITY.md](DURABILITY.m
 (done) is what was left of hardening: the sweep deletes expired rows, the database image
 moves to pgvector 1.0.0 with a test of the move on an existing database
 ([DATABASE.md](DATABASE.md)), and the two documents SPEC 7 asks for,
-[RUNBOOK.md](RUNBOOK.md) and [SECURITY.md](SECURITY.md). Observability (OTel, Langfuse,
-Sentry) is the one part of M7 not built.
+[RUNBOOK.md](RUNBOOK.md) and [SECURITY.md](SECURITY.md). **M7-6** (done, and less
+than the plan named) is observability. What is built is `af status`: the runs of a space
+by how they ended and why, what is under way, what waits for the owner and what was
+spent, from the database and in numbers only ([RUNBOOK.md](RUNBOOK.md#how-is-it-doing)).
+OTel, Langfuse and Sentry are **not** built, on purpose. Each would open a way out of the
+machine for data about the owner's mail, into a service outside it, and each adds a
+library inside the processes that read mail; the redaction G11 asks for would have to be
+proven complete before the first trace leaves. For one user on his own machine, the
+timeline of each run, the JSON logs, the audit log and `af status` answer the same
+questions with nothing leaving. They belong with the first deployment on a server, as a
+decision of the owner's (cloud or self-hosted, PLAN G11), and behind a switch that is off
+by default.
 
 M5b is built in five parts, each its own pull request. **M5b-1** is the triage: the email
 agent sorts each new message of a mailbox whose owner switched that on, and the verdict

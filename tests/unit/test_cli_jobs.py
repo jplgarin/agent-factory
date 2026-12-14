@@ -172,3 +172,51 @@ def test_the_owner_is_told_whether_the_audit_log_is_intact() -> None:
         "THE AUDIT LOG IS NOT INTACT at entry 18: hash does not match the event's contents"
     )
     assert out[1].startswith("17 entries before it are in order.")
+
+
+def test_the_status_of_a_space_is_a_few_lines_of_numbers() -> None:
+    busy = {
+        "since": "2026-12-13T12:00:00Z",
+        "ended": {"failed": 3, "done": 131, "escalated": 1},
+        "reasons": [{"reason": "workflow_lost", "runs": 3}, {"reason": "paused", "runs": 1}],
+        "under_way": 2,
+        "oldest_under_way": "2026-12-14T09:30:00Z",
+        "pending_approvals": 1,
+        "llm_calls": 140,
+        "tool_calls": 12,
+        "cost_usd": "0.418300",
+    }
+    gateway = Gateway({"GET /status?hours=24": (200, busy)})
+    code, out, _ = run(gateway, "status")
+    assert (code, out) == (
+        0,
+        [
+            "personal, the last 24 hours",
+            "runs ended: 131 done, 3 failed, 1 escalated",
+            "  not done because: workflow_lost 3, paused 1",
+            "under way: 2, the oldest since 2026-12-14T09:30:00Z",
+            "waiting for you: 1 (af --space personal approvals list)",
+            "model calls: 140, tool calls: 12, cost: 0.42 USD",
+        ],
+    )
+    quiet = busy | {
+        "ended": {},
+        "reasons": [],
+        "under_way": 0,
+        "oldest_under_way": None,
+        "pending_approvals": 0,
+        "llm_calls": 0,
+        "tool_calls": 0,
+        "cost_usd": "0",
+    }
+    code, out, _ = run(Gateway({"GET /status?hours=72": (200, quiet)}), "status", "--hours", "72")
+    assert (code, out) == (
+        0,
+        [
+            "personal, the last 72 hours",
+            "runs ended: none",
+            "under way: 0",
+            "waiting for you: nothing",
+            "model calls: 0, tool calls: 0, cost: 0.00 USD",
+        ],
+    )
