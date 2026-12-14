@@ -27,6 +27,7 @@ ROLES = (
     "af_synaption",
     "af_gateway_personal",
     "af_gateway_synaption",
+    "af_retention",
 )
 
 
@@ -86,6 +87,8 @@ class Server:
             f"gateway_personal_password={self.passwords['af_gateway_personal']}",
             "-v",
             f"gateway_synaption_password={self.passwords['af_gateway_synaption']}",
+            "-v",
+            f"retention_password={self.passwords['af_retention']}",
         ]
         code, out = wrapped.exec_run([*psql, "-d", name, *variables, "-f", "/af/roles.sql"])
         assert code == 0, str(out)

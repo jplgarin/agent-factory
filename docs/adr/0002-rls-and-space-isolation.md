@@ -56,3 +56,13 @@ The mandatory space isolation test (SPEC 6), in CI, at three levels:
 - **Policy**: a tool call naming a mailbox, file or memory item from the other space is denied.
 - **Runtime**: an agent instance of one space delegating to, or being given a task for, the other space is rejected.
 Plus the catalog check above.
+
+## Amendment, 2026-12-11 (M7-1, retention)
+
+`af_retention` no longer has grants of its own on `message_content`. It may execute one
+function, `retention_sweep()`, and holds no right on any table. The function runs as
+`af_owner`, which stays under forced row-level security: five policies let the owner
+reach rows older than 30 days in the tables the sweep clears, and no others. The reason
+for the change is that retention grew from one table to six, and a role with grants on
+six tables can do more with a stolen password than a role that can call one function
+whose only input is the clock ([RETENTION.md](../RETENTION.md)).
