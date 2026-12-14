@@ -78,6 +78,7 @@ def test_each_space_has_its_own_categories_and_both_have_a_last_resort() -> None
         "finance",
         "bookings_travel",
         "personal",
+        "recruiters",
         "newsletters",
         "promotions",
         "notifications",

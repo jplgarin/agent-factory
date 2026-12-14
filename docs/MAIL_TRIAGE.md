@@ -82,7 +82,11 @@ costs at most 0.05 USD by the agent's budget, and in practice a small part of th
    the run was started for.
 
 The categories are the space's own (SPEC 5.2). Personal: `important`, `finance`,
-`bookings_travel`, `personal`, `newsletters`, `promotions`, `notifications`, `other`.
+`bookings_travel`, `personal`, `recruiters`, `newsletters`, `promotions`, `notifications`,
+`other`. `recruiters` is mail about a job. The personal space got it on 2026-12-11: on the
+owner's real mail the model named it for an employer's answer and for a recruiter's
+message, and each of those was left for him to look at as a category the space did not
+have.
 Synaption: `important`, `investors_grants`, `partners_clinical`, `recruiters`,
 `admin_legal`, `vendors`, `newsletters`, `other`.
 
@@ -103,13 +107,16 @@ its own message.
 | Taken out of the inbox | The category is one the rules name for that, the priority is low enough, and nobody waits for a reply |
 
 A message whose sender expects a reply gets its label and is otherwise left as it came.
+A notice the model gave priority 4 or 5 is not marked as read, whatever its category: on
+the owner's real mail a vendor's security warning was sorted as a notification, and a
+rule that marked it as read would have hidden the one notice of the day worth reading.
 Mail sorted as `important` is never marked as read or taken out of the inbox: a rules
 file that says so is refused. No rule deletes, forwards or sends. All three changes can
 be undone by the owner.
 
 The rules a space has unless it says otherwise:
 
-| Space | Out of the inbox, up to priority 2 | Marked as read |
+| Space | Out of the inbox, up to priority 2 | Marked as read, up to priority 3 |
 |---|---|---|
 | personal | `newsletters`, `promotions` | `notifications` |
 | synaption | `newsletters` | none |
@@ -121,6 +128,7 @@ configuration. The file is optional and is read each time:
 archive: [newsletters, promotions]
 archive_up_to_priority: 2
 mark_read: [notifications]
+mark_read_up_to_priority: 3
 ```
 
 A file with a mistake in it, or with a category the space does not have, changes nothing:

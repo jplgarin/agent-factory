@@ -59,7 +59,10 @@ def test_what_each_space_does_unless_it_says_otherwise() -> None:
         (verdict("promotions", 2), (LABEL, ARCHIVE)),
         # Not low enough to leave the inbox.
         (verdict("promotions", 3), (LABEL,)),
-        (verdict("notifications", 4), (LABEL, READ)),
+        (verdict("notifications", 3), (LABEL, READ)),
+        # A notice called urgent stays unread: the owner has to see it.
+        (verdict("notifications", 4), (LABEL,)),
+        (verdict("notifications", 5), (LABEL,)),
         (verdict("finance"), (LABEL,)),
         (verdict("important"), (LABEL,)),
         (verdict("other"), (LABEL,)),
@@ -96,6 +99,8 @@ def test_every_category_has_a_label_the_tools_take() -> None:
         {"archive": ["spam"]},
         {"archive_up_to_priority": 0},
         {"archive_up_to_priority": 6},
+        {"mark_read_up_to_priority": 0},
+        {"mark_read_up_to_priority": 6},
         {"delete": ["promotions"]},
         {"forward_to": "someone@example.com"},
     ],
@@ -163,3 +168,11 @@ def test_the_categories_of_the_other_space_fit_there(tmp_path: Path) -> None:
     rules = load_mail_rules(write(tmp_path, text, Space.SYNAPTION), Space.SYNAPTION)
     assert rules.archive == (Category.VENDORS,)
     assert Category.VENDORS not in CATEGORIES[Space.PERSONAL]
+
+
+def test_how_urgent_a_notice_may_be_and_still_be_marked_as_read_is_the_spaces_to_say() -> None:
+    all_of_them = MailRules(mark_read=(Category.NOTIFICATIONS,), mark_read_up_to_priority=5)
+    assert planned(all_of_them, verdict("notifications", 5)) == (LABEL, READ)
+    none_but_bulk = MailRules(mark_read=(Category.NOTIFICATIONS,), mark_read_up_to_priority=1)
+    assert planned(none_but_bulk, verdict("notifications", 2)) == (LABEL,)
+    assert MailRules().mark_read_up_to_priority == 3

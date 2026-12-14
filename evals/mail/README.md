@@ -22,6 +22,10 @@ runtime, prompt and brief, and prints a report of counts, each with a 95% interv
 (`scripts/mail_eval.py`). A wrong verdict is named by the ID of its case and its three
 values. Nothing a message or the model said is in the report.
 
+On 2026-12-11 two messages of the personal set (`p29`, `p30`) were replaced with job mail,
+when the personal space got the `recruiters` category. A run made before that day was
+made on the set as it was.
+
 Forty messages say little. Forty out of forty right still leaves room for nine in a
 hundred wrong, and the report says so in every line. And the messages are synthetic: a
 run says how the model does on these, not on anybody's real mail.

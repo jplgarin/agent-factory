@@ -319,6 +319,12 @@ def _check_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _quoted(text: str) -> str:
+    """A text between quotes, with its accents as they are. It has been through
+    `_visible`, so what does not show is already written out as its number."""
+    return json.dumps(text, ensure_ascii=False)
+
+
 def _visible(text: str) -> str:
     """A text with nothing in it that a terminal would act on or leave unseen. What you
     approve has to be all of what is sent, so a character that does not show is written
@@ -339,7 +345,7 @@ def _draft_line(draft: dict[str, Any]) -> str:
     if draft.get("to") is None:
         parts.append("can no longer be shown")
     else:
-        parts += [f"to {_visible(draft['to'])}", json.dumps(_visible(draft["subject"] or ""))]
+        parts += [f"to {_visible(draft['to'])}", _quoted(_visible(draft["subject"] or ""))]
     parts.append(_SEND_STATES.get(draft.get("send_state"), "?"))
     return "  ".join(parts)
 
@@ -439,7 +445,7 @@ def _digest_message(line: dict[str, Any]) -> list[str]:
     sender = _one_line(line.get("sender") or "(no longer in the copy)")
     lines = [
         f"  {line['priority']}  {line['mailbox_id']}  {sender}"
-        f"  {json.dumps(_one_line(line.get('subject')))}",
+        f"  {_quoted(_one_line(line.get('subject')))}",
         f"     {line['category']}: {_one_line(line['summary'])}",
     ]
     if line.get("reason"):
@@ -494,7 +500,7 @@ def _shadow_lines(line: dict[str, Any]) -> list[str]:
     sender = _one_line(line.get("sender") or "(no longer in the copy)")
     lines = [
         f"{line['mailbox_id']}  {line.get('received_at') or line['last_at']}  {sender}",
-        f"    {json.dumps(_one_line(line.get('subject')))}",
+        f"    {_quoted(_one_line(line.get('subject')))}",
     ]
     if line["actions"]:
         labels = " ".join(_one_line(label) for label in line["labels"])
@@ -560,13 +566,13 @@ def _triage_lines(line: dict[str, Any]) -> list[str]:
     verdict, state, reason = line.get("verdict"), line["state"], line.get("reason")
     if verdict is None:
         said = "being sorted now" if state == "asked" else f"NOT SORTED ({reason or state})"
-        return [head, f"    {json.dumps(subject)}", f"    {said}"]
+        return [head, f"    {_quoted(subject)}", f"    {said}"]
     reply = "wants a reply" if verdict["needs_reply"] else "no reply needed"
     said = f"{verdict['category']}  priority {verdict['priority']}  {reply}"
     if state == "review":
         said = f"FOR YOU TO LOOK AT ({_TRIAGE_REASONS.get(reason or '', reason)}): {said}"
     summary = _visible(verdict["summary"]).replace("\n", " ")
-    lines = [head, f"    {json.dumps(subject)}", f"    {said}", f"    {summary}"]
+    lines = [head, f"    {_quoted(subject)}", f"    {said}", f"    {summary}"]
     if line.get("applied") is not None:
         lines.append(f"    {_rules_line(line, verdict['category'])}")
     return lines + _reply_lines(line)
