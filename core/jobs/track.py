@@ -60,6 +60,11 @@ _ROLE_NOISE = {"the", "a", "an", "role", "position", "job", "puesto", "de", "m",
 # What stands in brackets after a company's name: an acronym for it, a mark, a note.
 # "Acme (ACME)" and "Acme" are one company.
 _BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# A reference number in brackets in a job title, which some systems put there and others
+# leave out for the same job: "[Job-30309] AI Engineer" and "AI Engineer". Only a number,
+# or a word that says the number is a reference and nothing else, counts. A bracketed part
+# that says something about the job ("(Graduate)", "(London)") is kept and compared.
+_REFERENCE_WORDS = frozenset({"job", "ref", "reference", "req", "requisition", "id", "no"})
 
 
 class Status(StrEnum):
@@ -126,7 +131,16 @@ def company_words(name: str) -> str:
 
 
 def role_key(name: str) -> str:
-    return _key(name, _ROLE_NOISE)
+    """A job title as it is compared, without its reference number."""
+    return _key(_BRACKETED.sub(_without_a_reference, name), _ROLE_NOISE)
+
+
+def _without_a_reference(found: re.Match[str]) -> str:
+    """A bracketed part of a job title, kept unless it is only a reference number."""
+    words = re.sub(r"[^a-z0-9]+", " ", plain(found.group())).split()
+    if all(word.isdigit() or word in _REFERENCE_WORDS for word in words):
+        return " "
+    return found.group()
 
 
 @dataclass(frozen=True)

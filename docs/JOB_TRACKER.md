@@ -88,8 +88,11 @@ Every five minutes, for each personal mailbox, after the sync:
    "Holdings", "Global") or the spaces between the words, so that "Acme Robotics" and
    "Acme Robotics Technologies" are one employer; else, for a message that names a
    company and no role, that company's application if it has exactly one. Across both
-   mailboxes. The compared forms are worked out from the names each time and stored
-   nowhere ([below](#joining-what-is-read-as-one-job)).
+   mailboxes. A job title is compared without the reference number some systems put in
+   brackets in front of it ("[Job-30309] AI Engineer"), and with everything else it says
+   in brackets ("(Graduate)", "(London)"), which is what tells two jobs at one employer
+   apart. The compared forms are worked out from the names each time and stored nowhere
+   ([below](#joining-what-is-read-as-one-job)).
 4. **How the application stands** is worked out by code from its messages, each time it
    is shown, and is stored nowhere: applied, application confirmed, assessment,
    interview, offer, rejected, or no response.
