@@ -246,6 +246,24 @@ def test_names_are_compared_without_case_accents_or_company_forms() -> None:
     assert (company_key(""), role_key("  ")) == ("", "")
 
 
+def test_a_reference_number_in_a_job_title_is_not_part_of_the_title() -> None:
+    # Some systems put the requisition in the title and others leave it out, for the
+    # same job.
+    assert role_key("[Job-30309] AI Engineer, Brazil") == role_key("AI Engineer, Brazil")
+    assert role_key("Talent Pool (33347)") == role_key("Talent Pool")
+    assert role_key("Analyst (Ref 1184)") == role_key("Analyst")
+
+
+def test_what_a_job_title_says_in_brackets_is_part_of_the_title() -> None:
+    # Dropping these would read two jobs at one employer as one.
+    assert role_key("Engineer (Graduate)") != role_key("Engineer")
+    assert role_key("Data Scientist (London)") != role_key("Data Scientist (Madrid)")
+    assert role_key("Engineer (Python)") != role_key("Engineer (Go)")
+    # A number next to a word that says what the job is does not make it a reference.
+    assert role_key("Engineer (Level 3)") != role_key("Engineer (Level 2)")
+    assert role_key("Engineer (Level 3)") != role_key("Engineer")
+
+
 def test_one_employer_written_in_several_ways_is_one_employer() -> None:
     # Every pair here is one employer, written the two ways his own mail writes it.
     for one, other in (
