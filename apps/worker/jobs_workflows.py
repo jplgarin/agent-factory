@@ -17,6 +17,8 @@ from temporalio.exceptions import ActivityError, ChildWorkflowError
 from apps.worker.jobs_messages import (
     JOBS_LIST,
     JOBS_LIST_WORKFLOW,
+    JOBS_MERGE,
+    JOBS_MERGE_WORKFLOW,
     JOBS_PENDING,
     JOBS_REPORT,
     JOBS_REPORT_WORKFLOW,
@@ -27,11 +29,13 @@ from apps.worker.jobs_messages import (
     JOBS_WORKFLOW,
     READER_AGENT,
     TRACKER_ACTOR,
+    ApplicationsMerged,
     JobsListed,
     JobsScanned,
     JobStatusSet,
     JobsTracked,
     ListJobs,
+    MergeApplications,
     ReadingStored,
     ReportOutcome,
     ReportWritten,
@@ -162,6 +166,21 @@ class JobApplicationStatusSetWorkflow:
             JOBS_SET_STATUS,
             request,
             result_type=JobStatusSet,
+            start_to_close_timeout=LIST_TIMEOUT,
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+
+
+@workflow.defn(name=JOBS_MERGE_WORKFLOW)
+class JobApplicationsMergedWorkflow:
+    """The owner joins the applications that are read as one job today."""
+
+    @workflow.run
+    async def run(self, request: MergeApplications) -> ApplicationsMerged:
+        return await workflow.execute_activity(
+            JOBS_MERGE,
+            request,
+            result_type=ApplicationsMerged,
             start_to_close_timeout=LIST_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=2),
         )

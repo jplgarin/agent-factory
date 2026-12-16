@@ -12,13 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.domain.space import Space
 from core.jobs.reading import JobEvent, Reading
+from core.jobs.track import company_key
 from db.engine import create_engine
 from db.jobs import (
     add_application,
-    applications_of,
     awaited,
     claim_mail,
     fail_reading,
+    join_applications,
+    known_applications,
     lock_linking,
     not_yet_scanned,
     note_scanned,
@@ -220,43 +222,38 @@ async def test_applications_are_found_by_company_and_by_thread_and_shown_with_th
         box,
     )
     await _found(worker, engine, box)
-    company = f"acme {uuid.uuid4().hex[:8]}"
+    company = f"Acme {uuid.uuid4().hex[:8]} Ltd"
     first, second = uuid.uuid4(), uuid.uuid4()
     async with engine.begin() as conn:
         await lock_linking(conn, OWN)
-        assert await applications_of(conn, OWN, company) == []
+        assert [
+            one for one in await known_applications(conn, OWN) if one.id in (first, second)
+        ] == []
         for application_id, role in ((first, ""), (second, "data engineer")):
             await add_application(
-                conn,
-                OWN,
-                application_id,
-                company="Acme",
-                role=role.title(),
-                company_key=company,
-                role_key=role,
-                needs_review=False,
+                conn, OWN, application_id, company=company, role=role.title(), needs_review=False
             )
-        on_record = await applications_of(conn, OWN, company)
-        assert {known.id: known.role_key for known in on_record} == {
-            first: "",
-            second: "data engineer",
+        # The keys are worked out when the record is read, and the company's legal form
+        # and the case of the role make no difference to them.
+        on_record = {
+            one.id: (one.company_key, one.role_key)
+            for one in await known_applications(conn, OWN)
+            if one.id in (first, second)
         }
+        folded = company_key(company)
+        assert on_record == {first: (folded, ""), second: (folded, "data engineer")}
         # A role named later is taken by an application that had none, and only by it.
-        await touch_application(
-            conn, OWN, first, role="Engineer", role_key="engineer", needs_review=False
-        )
-        await touch_application(
-            conn, OWN, second, role="Other", role_key="other", needs_review=True
-        )
-        await touch_application(conn, OWN, second, role="", role_key="", needs_review=False)
+        await touch_application(conn, OWN, first, role="Engineer", needs_review=False)
+        await touch_application(conn, OWN, second, role="Other", needs_review=True)
+        await touch_application(conn, OWN, second, role="", needs_review=False)
     kept = await worker.fetch(
-        "SELECT role, role_key, needs_review FROM job_applications WHERE company_key = $1"
+        "SELECT role, needs_review FROM job_applications WHERE company = $1"
         " ORDER BY created_at, id",
         company,
     )
     assert sorted(tuple(row) for row in kept) == [
-        ("Data Engineer", "data engineer", True),
-        ("Engineer", "engineer", False),
+        ("Data Engineer", True),
+        ("Engineer", False),
     ]
     await _read(engine, box, "m1", application_id=first)
     async with engine.begin() as conn:
@@ -293,6 +290,77 @@ async def test_applications_are_found_by_company_and_by_thread_and_shown_with_th
     assert [m.provider_id for m in loose if m.mailbox_id == box] == ["m3"]
 
 
+async def test_the_record_is_read_in_the_order_the_applications_were_made(
+    worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    """Which application a join keeps is the one made first, so the order the record is
+    read in has to be the order they were made and not the order of their ids."""
+    company = f"Initech {uuid.uuid4().hex[:8]}"
+    # The one made second has the smaller id, which is what an id order would put first.
+    later, earlier = uuid.UUID(int=1), uuid.UUID(int=2)
+    for application_id in (earlier, later):
+        # One transaction each: the time an application was made is the time of its own.
+        async with engine.begin() as conn:
+            await add_application(
+                conn, OWN, application_id, company=company, role="Engineer", needs_review=False
+            )
+    async with engine.connect() as conn:
+        on_record = [
+            one.id for one in await known_applications(conn, OWN) if one.id in (earlier, later)
+        ]
+    assert on_record == [earlier, later]
+
+
+async def test_a_join_moves_the_mail_of_one_space_and_leaves_the_other_alone(
+    database: Database, worker: asyncpg.Connection, engine: AsyncEngine, box: str
+) -> None:
+    """Both spaces can hold an application under the same id: the record is keyed by the
+    space and the id together. A join in one space touches nothing in the other."""
+    kept, joined = uuid.uuid4(), uuid.uuid4()
+    await _found(worker, engine, box, "m1")
+    other = await database.connect(OTHER.db_role)
+    try:
+        for application_id in (kept, joined):
+            await other.execute(
+                "INSERT INTO job_applications (space, id, company, role)"
+                " VALUES ('synaption', $1, 'Initech', 'Engineer')",
+                application_id,
+            )
+        # Its worker writes the row and links it itself: those are the only two things
+        # it is allowed to do, and the second one is what a join would undo.
+        await other.execute(
+            "INSERT INTO job_mail (space, mailbox_id, provider_id, sent_by_owner, occurred_at)"
+            " VALUES ('synaption', $1, 'm1', false, now())",
+            box,
+        )
+        await other.execute(
+            "UPDATE job_mail SET state = 'read', is_job = true, event = 'other', confidence = 1,"
+            " application_id = $2 WHERE space = 'synaption' AND mailbox_id = $1",
+            box,
+            joined,
+        )
+        async with engine.begin() as conn:
+            for application_id in (kept, joined):
+                await add_application(
+                    conn,
+                    OWN,
+                    application_id,
+                    company="Initech",
+                    role="Engineer",
+                    needs_review=False,
+                )
+        await _read(engine, box, "m1", application_id=joined)
+        async with engine.begin() as conn:
+            assert await join_applications(conn, OWN, kept, [joined]) == 1
+        stayed = await other.fetchval(
+            "SELECT application_id FROM job_mail WHERE space = 'synaption' AND mailbox_id = $1",
+            box,
+        )
+        assert stayed == joined
+    finally:
+        await other.close()
+
+
 async def test_a_worker_sees_and_writes_only_its_own_spaces_tracker(
     database: Database, worker: asyncpg.Connection, box: str
 ) -> None:
@@ -300,8 +368,8 @@ async def test_a_worker_sees_and_writes_only_its_own_spaces_tracker(
     try:
         application = uuid.uuid4()
         await other.execute(
-            "INSERT INTO job_applications (space, id, company, role, company_key, role_key)"
-            " VALUES ('synaption', $1, 'A', 'B', $2, 'b')",
+            "INSERT INTO job_applications (space, id, company, role)"
+            " VALUES ('synaption', $1, $2, 'B')",
             application,
             box,
         )
@@ -316,7 +384,7 @@ async def test_a_worker_sees_and_writes_only_its_own_spaces_tracker(
             box,
         )
         for table, column in (
-            ("job_applications", "company_key"),
+            ("job_applications", "company"),
             ("job_mail", "mailbox_id"),
             ("job_scan", "mailbox_id"),
         ):
@@ -348,9 +416,7 @@ async def test_a_worker_deletes_nothing_and_begins_a_row_as_waiting(
     await _found(worker, engine, box, "m1")
     for table, column in (("job_mail", "mailbox_id"), ("job_scan", "mailbox_id")):
         assert await _refused(worker, f"DELETE FROM {table} WHERE {column} = $1", box) == DENIED
-    assert (
-        await _refused(worker, "DELETE FROM job_applications WHERE company_key = $1", box) == DENIED
-    )
+    assert await _refused(worker, "DELETE FROM job_applications WHERE company = $1", box) == DENIED
     moved = "UPDATE job_mail SET provider_id = 'm9' WHERE mailbox_id = $1"
     assert await _refused(worker, moved, box) == DENIED
     insert = (
@@ -358,8 +424,12 @@ async def test_a_worker_deletes_nothing_and_begins_a_row_as_waiting(
         " VALUES ('personal', $1, 'm2', false, now(), 'read')"
     )
     assert await _refused(worker, insert, box) == DENIED
-    renamed = "UPDATE job_applications SET company_key = 'x' WHERE company_key = $1"
-    assert await _refused(worker, renamed, box) == DENIED
+    # It names an application and says what the owner said about it, and that is all:
+    # it cannot move one to the other space or give it another id.
+    moved = "UPDATE job_applications SET space = 'synaption' WHERE company = $1"
+    assert await _refused(worker, moved, box) == DENIED
+    renumbered = "UPDATE job_applications SET id = gen_random_uuid() WHERE company = $1"
+    assert await _refused(worker, renumbered, box) == DENIED
 
 
 @pytest.mark.parametrize(
@@ -396,16 +466,7 @@ async def test_only_a_message_that_was_read_belongs_to_an_application(
     await _found(worker, engine, box, "m1")
     application = uuid.uuid4()
     async with engine.begin() as conn:
-        await add_application(
-            conn,
-            OWN,
-            application,
-            company="A",
-            role="B",
-            company_key=box,
-            role_key="b",
-            needs_review=False,
-        )
+        await add_application(conn, OWN, application, company=box, role="B", needs_review=False)
     sql = "UPDATE job_mail SET application_id = $2 WHERE mailbox_id = $1"
     assert await _refused(worker, sql, box, application) == CHECK
     assert await _refused(worker, sql.replace("$2", "$2::uuid"), box, uuid.uuid4()) in (
@@ -413,8 +474,8 @@ async def test_only_a_message_that_was_read_belongs_to_an_application(
         FOREIGN,
     )
     long = (
-        "INSERT INTO job_applications (space, id, company, role, company_key, role_key)"
-        " VALUES ('personal', $1, repeat('x', 121), '', 'k', '')"
+        "INSERT INTO job_applications (space, id, company, role)"
+        " VALUES ('personal', $1, repeat('x', 121), '')"
     )
     assert await _refused(worker, long, uuid.uuid4()) == CHECK
     assert (

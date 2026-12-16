@@ -243,6 +243,7 @@ async def test_the_sync_and_the_tools_of_a_worker_share_one_access_to_its_mailbo
                 "listed",
                 "report",
                 "set_status",
+                "merge",
             ]
             # It writes its report where the worker's settings say, and nowhere without.
             assert jobs._reports_dir == settings.reports_dir  # pyright: ignore[reportPrivateUsage]

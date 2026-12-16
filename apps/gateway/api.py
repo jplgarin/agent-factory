@@ -21,9 +21,11 @@ from apps.gateway.runs import Runs
 from apps.worker.jobs_messages import (
     ID_PREFIX_CHARS,
     TRACKED_SPACES,
+    ApplicationsMerged,
     JobsListed,
     JobStatusSet,
     ListJobs,
+    MergeApplications,
     ReportWritten,
     SetJobStatus,
 )
@@ -586,6 +588,25 @@ async def set_job_status(gateway: Caller, request: SetJobStatusBody) -> JobStatu
         )
     except Exception:
         log.exception("job_status_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.post("/jobs/merge")
+async def merge_job_applications(gateway: Caller, apply: bool = False) -> ApplicationsMerged:
+    """Join the job applications that are read as one employer and one job today, which
+    happens when the same employer was written in more than one way
+    ([JOB_TRACKER.md](JOB_TRACKER.md)). Without `apply` nothing is changed and the answer
+    says what would be joined. `404` in a space that has no job tracker."""
+    if gateway.space not in TRACKED_SPACES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this space has no job tracker")
+    try:
+        return await gateway.runs.merge_job_applications(
+            MergeApplications(space=gateway.space, apply=apply)
+        )
+    except Exception:
+        log.exception("job_merge_unanswered", space=gateway.space.value)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
         ) from None

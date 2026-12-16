@@ -24,11 +24,13 @@ from core.jobs.track import (
     Known,
     Link,
     Party,
+    Same,
     Status,
     company_key,
     doubtful,
     link,
     role_key,
+    same_applications,
     standing,
 )
 from core.mail.models import Attachment, BodySource, MessageContent, SenderCheck
@@ -233,8 +235,8 @@ def test_the_cv_named_is_the_file_called_one_or_else_the_first_document() -> Non
 
 
 def test_names_are_compared_without_case_accents_or_company_forms() -> None:
-    assert company_key("ACME Robotics Ltd.") == company_key("Acme Robotics") == "acme robotics"
-    assert company_key("Compañía Ibérica, S.L.") == "compania iberica s l"
+    assert company_key("ACME Robotics Ltd.") == company_key("Acme Robotics") == "acmerobotics"
+    assert company_key("Compañía Ibérica, S.L.") == "companiaiberica"
     assert company_key("The Acme Group") == "acme"
     assert role_key("Machine-Learning Engineer (m/f/d)") == "machine learning engineer"
     assert role_key("the Senior Engineer position") == "senior engineer"
@@ -244,9 +246,61 @@ def test_names_are_compared_without_case_accents_or_company_forms() -> None:
     assert (company_key(""), role_key("  ")) == ("", "")
 
 
-ACME_ML = Known(id=UUID(int=1), company_key="acme robotics", role_key="machine learning engineer")
-ACME_DATA = Known(id=UUID(int=2), company_key="acme robotics", role_key="data engineer")
-ACME_NAMELESS = Known(id=UUID(int=3), company_key="acme robotics", role_key="")
+def test_one_employer_written_in_several_ways_is_one_employer() -> None:
+    # Every pair here is one employer, written the two ways his own mail writes it.
+    for one, other in (
+        ("Acme Robotics", "Acme Robotics Technologies"),
+        ("Acme Robotics", "Acme Robotics (ARX)"),
+        ("Acme Robotics", "Acme Robotics [Europe]"),
+        ("Acme Robotics", "AcmeRobotics"),
+        ("Acme Robotics", "Acme Robotics.ai"),
+        ("Acme Robotics", "Acme Robotics & Co."),
+        ("Acme Robotics", "Acme Robotics Holdings Inc."),
+        ("Acme Robotics", "Acme Robotics Global"),
+    ):
+        assert company_key(one) == company_key(other), other
+
+
+def test_two_employers_whose_names_begin_alike_stay_apart() -> None:
+    # None of these is the other, and a key that folded them would send one employer's
+    # mail onto the other's application.
+    for one, other in (
+        ("Acme Robotics", "Acme Robotics Bank"),
+        ("Acme Talent", "Acme Group"),
+        ("Acme X", "Acme Consulting"),
+        ("Harvey", "Harvey Nash"),
+        ("CI&T", "Citi"),
+    ):
+        assert company_key(one) != company_key(other), other
+
+
+ACME_ML = Known(id=UUID(int=1), company_key="acmerobotics", role_key="machine learning engineer")
+ACME_DATA = Known(id=UUID(int=2), company_key="acmerobotics", role_key="data engineer")
+ACME_NAMELESS = Known(id=UUID(int=3), company_key="acmerobotics", role_key="")
+
+
+def test_two_applications_of_one_job_are_read_as_the_same_one() -> None:
+    twin = Known(id=UUID(int=7), company_key=ACME_ML.company_key, role_key=ACME_ML.role_key)
+    third = Known(id=UUID(int=8), company_key=ACME_ML.company_key, role_key=ACME_ML.role_key)
+    # The one made first is the one the mail of the others belongs on.
+    assert same_applications([ACME_ML, ACME_DATA, twin, third]) == [
+        Same(kept=ACME_ML.id, joined=(twin.id, third.id))
+    ]
+    assert same_applications([ACME_ML, ACME_DATA]) == []
+    assert same_applications([]) == []
+
+
+def test_an_application_whose_role_was_never_named_is_nobodys_double() -> None:
+    # A company has more jobs than one. Which of them a nameless application is cannot
+    # be told, so it is never joined into another.
+    other_nameless = Known(id=UUID(int=7), company_key="acmerobotics", role_key="")
+    assert same_applications([ACME_NAMELESS, other_nameless, ACME_ML]) == []
+    nameless_company = Known(id=UUID(int=8), company_key="", role_key="data engineer")
+    assert same_applications([nameless_company, ACME_DATA]) == []
+    # Nor is an application whose employer was never named: two of those say nothing
+    # about being the same job, however alike the roles read.
+    other_company = Known(id=UUID(int=9), company_key="", role_key="data engineer")
+    assert same_applications([nameless_company, other_company]) == []
 
 
 def test_a_message_of_a_thread_goes_where_the_thread_went() -> None:

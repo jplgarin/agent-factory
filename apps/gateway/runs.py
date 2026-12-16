@@ -11,11 +11,14 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from apps.worker.jobs_messages import (
     JOBS_LIST_WORKFLOW,
+    JOBS_MERGE_WORKFLOW,
     JOBS_REPORT_WORKFLOW,
     JOBS_SET_STATUS_WORKFLOW,
+    ApplicationsMerged,
     JobsListed,
     JobStatusSet,
     ListJobs,
+    MergeApplications,
     ReportWritten,
     SetJobStatus,
 )
@@ -126,6 +129,10 @@ class Runs(Protocol):
 
     async def set_job_status(self, request: SetJobStatus) -> JobStatusSet:
         """Have the space's worker write the status the owner gave an application."""
+        ...
+
+    async def merge_job_applications(self, request: MergeApplications) -> ApplicationsMerged:
+        """Ask the space's worker which job applications are the same one."""
         ...
 
     async def show_draft(self, request: ShowDraft) -> DraftShown:
@@ -297,6 +304,18 @@ class TemporalRuns:
             id=f"job-status-set-{uuid4()}",
             task_queue=self._space.task_queue,
             result_type=JobStatusSet,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def merge_job_applications(self, request: MergeApplications) -> ApplicationsMerged:
+        if request.space is not self._space:
+            raise ValueError("a space's job applications are merged in that space")
+        return await self._client.execute_workflow(
+            JOBS_MERGE_WORKFLOW,
+            request,
+            id=f"job-applications-merged-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=ApplicationsMerged,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
 

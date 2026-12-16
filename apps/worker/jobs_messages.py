@@ -25,6 +25,10 @@ JOBS_REPORT_WORKFLOW = "JobTrackerReported"
 JOBS_REPORT = "af.jobs_report"
 JOBS_SET_STATUS_WORKFLOW = "JobApplicationStatusSet"
 JOBS_SET_STATUS = "af.jobs_set_status"
+JOBS_MERGE_WORKFLOW = "JobApplicationsMerged"
+JOBS_MERGE = "af.jobs_merge"
+# The most applications one call joins, and the most groups it reports.
+MAX_MERGED = 200
 # How much of an application's id the owner types to name it. Eight is enough to tell
 # apart the few hundred an owner has, and short enough to copy by hand.
 ID_PREFIX_CHARS = 8
@@ -130,6 +134,34 @@ class JobStatusSet(_Message):
     role: str = Field(default="", max_length=MAX_NAME_CHARS)
     # How many applications begin with the prefix, when it was not exactly one.
     found: int = Field(default=0, ge=0)
+
+
+class MergeApplications(_Message):
+    space: Space
+    # False only says what would be joined and changes nothing.
+    apply: bool = False
+
+
+class MergedGroup(_Message):
+    """Applications of one employer and one job that are now read as the same.
+    Company and role are a model's words about mail somebody else wrote."""
+
+    company: str = Field(max_length=MAX_NAME_CHARS)
+    role: str = Field(max_length=MAX_NAME_CHARS)
+    # The application the messages end up on, and how many were joined into it.
+    kept: UUID
+    joined: int = Field(ge=1)
+    messages: int = Field(ge=0)
+    # Left alone: the owner set a status on more than one of them, and which he meant
+    # is his to say.
+    left_alone: bool = False
+
+
+class ApplicationsMerged(_Message):
+    outcome: SetOutcome
+    # Whether anything was changed, or this only says what would be.
+    applied: bool = False
+    groups: tuple[MergedGroup, ...] = Field(default=(), max_length=MAX_MERGED)
 
 
 class JobLine(_Message):

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from tests.unit.test_cli_mail_send import Gateway, run
+from tests.unit.test_cli_mail_send import Gateway, Typed, run
 
 TOKEN = "personal-token"
 
@@ -179,6 +179,126 @@ def test_nothing_a_model_wrote_reaches_the_terminal_as_a_command_or_a_new_line()
     assert out[0].startswith(
         "a1b2c3d4  Acme\\u001b[2J Globex  |  CEO  |  OFFER  |  Engineer\\u0007  |  "
     )
+
+
+# Joining the applications that are read as one job
+
+
+def group(**changes: Any) -> dict[str, Any]:
+    one: dict[str, Any] = {
+        "company": "Acme Robotics",
+        "role": "Machine Learning Engineer",
+        "kept": "a1b2c3d4-0000-4000-8000-000000000001",
+        "joined": 1,
+        "messages": 2,
+        "left_alone": False,
+    }
+    return one | changes
+
+
+def merging(*groups: dict[str, Any], applied: tuple[dict[str, Any], ...] | None = None) -> Gateway:
+    answers: dict[str, tuple[int, Any]] = {
+        "POST /jobs/merge?apply=false": (200, {"outcome": "ok", "applied": False, "groups": groups})
+    }
+    if applied is not None:
+        answers["POST /jobs/merge?apply=true"] = (
+            200,
+            {"outcome": "ok", "applied": True, "groups": applied},
+        )
+    return Gateway(answers)
+
+
+def test_nothing_is_joined_until_the_owner_types_the_word() -> None:
+    gateway = merging(group(), applied=(group(),))
+    typed = Typed("join")
+    code, out, _ = run(gateway, "jobs", "merge", typed=typed)
+    assert code == 0
+    # What would be joined, read first, and then the same reading joined.
+    assert out[:2] == [
+        "a1b2c3d4  Acme Robotics  |  Machine Learning Engineer",
+        "    would join 1 other(s) into this one, 2 message(s) would move",
+    ]
+    assert out[-1] == "Joined 1 group(s)."
+    assert typed.asked == ["Type join to join these 1 group(s): "]
+    assert [f"{r.method} {r.url.raw_path.decode()}" for r in gateway.requests] == [
+        "POST /jobs/merge?apply=false",
+        "POST /jobs/merge?apply=true",
+    ]
+
+
+@pytest.mark.parametrize("answer", ["", "yes", "JOIN", " j "])
+def test_anything_else_typed_leaves_the_applications_as_they_are(answer: str) -> None:
+    gateway = merging(group(), applied=(group(),))
+    code, out, _ = run(gateway, "jobs", "merge", typed=Typed(answer))
+    assert (code, out[-1]) == (0, "not joined: left as they are")
+    assert [r.url.raw_path.decode() for r in gateway.requests] == ["/jobs/merge?apply=false"]
+
+
+def test_with_nothing_to_join_the_owner_is_not_asked() -> None:
+    gateway = merging()
+    typed = Typed()
+    code, out, _ = run(gateway, "jobs", "merge", typed=typed)
+    assert (code, typed.asked) == (0, [])
+    assert out == ["Nothing to join: no two of your applications are read as the same job."]
+
+
+def test_a_group_the_owner_already_spoke_about_twice_is_left_alone() -> None:
+    his = group(joined=2, left_alone=True)
+    gateway = merging(his)
+    typed = Typed()
+    code, out, _ = run(gateway, "jobs", "merge", typed=typed)
+    # Which of the three he meant is his to say, so nothing is joined and nothing asked.
+    assert (code, typed.asked) == (0, [])
+    assert out[1].startswith("    LEFT ALONE: you set a status on more than one of these 3.")
+    assert out[-1] == "Would join 0 group(s). 1 left alone."
+    assert [r.url.raw_path.decode() for r in gateway.requests] == ["/jobs/merge?apply=false"]
+
+
+def test_a_group_left_alone_does_not_stop_the_others_being_joined() -> None:
+    his = group(kept="bbbbbbbb-0000-4000-8000-000000000002", left_alone=True)
+    gateway = merging(group(), his, applied=(group(), his))
+    typed = Typed("join")
+    code, out, _ = run(gateway, "jobs", "merge", typed=typed)
+    assert (code, typed.asked) == (0, ["Type join to join these 1 group(s): "])
+    assert out[-1] == "Joined 1 group(s). 1 left alone."
+
+
+def test_a_tracker_that_is_off_joins_nothing_and_says_how_it_is_switched_on() -> None:
+    gateway = Gateway({"POST /jobs/merge?apply=false": (200, {"outcome": "off", "groups": []})})
+    typed = Typed()
+    code, out, _ = run(gateway, "jobs", "merge", typed=typed)
+    assert (code, typed.asked) == (1, [])
+    assert out == [
+        "The job tracker is off, so nothing was looked at. It is switched on with"
+        " `enabled: true` in job_tracker.yaml, next to mailboxes.yaml."
+    ]
+
+
+def test_nothing_a_model_wrote_about_a_company_reaches_the_terminal_as_a_command() -> None:
+    forged = group(company="Acme\x1b[2J\nGlobex", role="Engineer\x07")
+    out = run(merging(forged), "jobs", "merge", typed=Typed(""))[1]
+    assert all(c.isprintable() for text in out for c in text)
+    assert out[0] == "a1b2c3d4  Acme\\u001b[2J Globex  |  Engineer\\u0007"
+
+
+def test_a_worker_that_does_not_answer_about_a_join_is_an_error() -> None:
+    gateway = Gateway(
+        {"POST /jobs/merge?apply=false": (503, {"detail": "the space's worker did not answer"})}
+    )
+    code, out, err = run(gateway, "jobs", "merge", typed=Typed())
+    assert (code, out) == (1, [])
+    assert "did not answer" in err[0]
+
+
+def test_asking_for_the_answer_as_json_joins_nothing() -> None:
+    # --json is for a machine, which cannot be asked, so it only reads what would be
+    # joined. Nothing is joined without the word typed.
+    gateway = merging(group())
+    typed = Typed()
+    code, out, _ = run(gateway, "--json", "jobs", "merge", typed=typed)
+    assert (code, typed.asked) == (0, [])
+    assert json.loads("".join(out))["applied"] is False
+    assert [r.url.raw_path.decode() for r in gateway.requests] == ["/jobs/merge?apply=false"]
 
 
 def test_a_worker_that_does_not_answer_about_the_jobs_is_an_error() -> None:

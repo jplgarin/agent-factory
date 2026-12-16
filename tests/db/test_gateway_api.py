@@ -22,10 +22,13 @@ from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
 from apps.worker.jobs_messages import (
+    ApplicationsMerged,
     JobLine,
     JobsListed,
     JobStatusSet,
     ListJobs,
+    MergeApplications,
+    MergedGroup,
     ReportOutcome,
     ReportWritten,
     SetJobStatus,
@@ -121,6 +124,7 @@ class FakeRuns:
         self.auth_begun: list[BeginMailboxAuth] = []
         self.auth_completed: list[CompleteMailboxAuth] = []
         self.job_status_asked: list[SetJobStatus] = []
+        self.merges_asked: list[MergeApplications] = []
         self.begun = MailboxAuthBegun(
             state=AUTH_STATE,
             authorization_url="https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
@@ -234,6 +238,24 @@ class FakeRuns:
             company="Acme Robotics",
             role="Engineer",
             found=1,
+        )
+
+    async def merge_job_applications(self, request: MergeApplications) -> ApplicationsMerged:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.merges_asked.append(request)
+        return ApplicationsMerged(
+            outcome=SetOutcome.OK,
+            applied=request.apply,
+            groups=(
+                MergedGroup(
+                    company="Acme Robotics",
+                    role="Engineer",
+                    kept=APPLICATION,
+                    joined=1,
+                    messages=2,
+                ),
+            ),
         )
 
     async def mail_digest(self, request: DigestRequest) -> MailDigest:
@@ -381,6 +403,7 @@ ROUTES = [
     ("GET", "/status"),
     ("POST", "/jobs/export"),
     ("POST", "/jobs/status"),
+    ("POST", "/jobs/merge"),
     ("GET", "/mail/shadow"),
     ("GET", "/mail/drafts/{draft_id}"),
     ("POST", "/mail/drafts/{draft_id}/send"),
@@ -1300,6 +1323,44 @@ async def test_a_status_the_owner_sets_is_written_by_the_personal_spaces_worker(
     assert api.runs[Space.SYNAPTION].job_status_asked == []
     api.runs[Space.PERSONAL].fail = True
     away = await api.post("/jobs/status", body, space=Space.PERSONAL)
+    assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
+
+
+async def test_a_join_of_applications_only_happens_when_the_owner_asks_for_it(
+    api: Api,
+) -> None:
+    # Without `apply` nothing is changed and the answer says what would be joined.
+    response = await api.post("/jobs/merge", None, space=Space.PERSONAL)
+    assert response.status_code == 200
+    assert response.json() == {
+        "outcome": "ok",
+        "applied": False,
+        "groups": [
+            {
+                "company": "Acme Robotics",
+                "role": "Engineer",
+                "kept": str(APPLICATION),
+                "joined": 1,
+                "messages": 2,
+                "left_alone": False,
+            }
+        ],
+    }
+    assert api.runs[Space.PERSONAL].merges_asked == [
+        MergeApplications(space=Space.PERSONAL, apply=False)
+    ]
+    asked = await api.post("/jobs/merge?apply=true", None, space=Space.PERSONAL)
+    assert (asked.status_code, asked.json()["applied"]) == (200, True)
+    assert api.runs[Space.PERSONAL].merges_asked[-1].apply is True
+    # The other space has no tracker, and its worker is not asked.
+    elsewhere = await api.post("/jobs/merge", None, space=Space.SYNAPTION)
+    assert (elsewhere.status_code, elsewhere.json()) == (
+        404,
+        {"detail": "this space has no job tracker"},
+    )
+    assert api.runs[Space.SYNAPTION].merges_asked == []
+    api.runs[Space.PERSONAL].fail = True
+    away = await api.post("/jobs/merge", None, space=Space.PERSONAL)
     assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
 
 

@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from core.domain.space import Space
 from core.jobs.reading import JobEvent, Reading
-from core.jobs.track import Known, Party, Status
+from core.jobs.track import Known, Party, Status, company_key, role_key
 from core.mail.models import MessageMeta
 from db.mail import MESSAGE_COLUMNS, as_meta
 from db.models import JobApplicationRow, JobMailRow, JobScanRow, MailMessageRow
@@ -287,6 +287,42 @@ async def thread_application(
     )
 
 
+async def join_applications(
+    conn: AsyncConnection, space: Space, kept: UUID, joined: Sequence[UUID]
+) -> int:
+    """Move the messages of `joined` onto `kept` and return how many moved. The
+    applications they came from keep their row and are left without a message, which
+    takes them off every list and out of the report (`tracked`).
+
+    A status the owner set is carried over only when `kept` has none of its own and
+    exactly one of the others has one; the caller decides that, since it is his word.
+
+    The space is named here as everywhere in this file. Row level security holds the
+    same line underneath, so this is the first of two and not the only one.
+    """
+    moved = await conn.execute(
+        update(JobMailRow)
+        .where(JobMailRow.space == space, JobMailRow.application_id.in_(list(joined)))
+        .values(application_id=kept)
+    )
+    return moved.rowcount
+
+
+async def carry_owner_status(
+    conn: AsyncConnection, space: Space, kept: UUID, status: str, at: datetime
+) -> None:
+    """Give `kept` the status the owner set on an application that was joined into it.
+
+    Whether it has one of its own is the caller's to check: when the owner said how two
+    of them stand, which of the two he meant is his to say and nothing is joined.
+    """
+    await conn.execute(
+        update(JobApplicationRow)
+        .where(JobApplicationRow.space == space, JobApplicationRow.id == kept)
+        .values(owner_status=status, owner_status_at=at)
+    )
+
+
 async def set_owner_status(
     conn: AsyncConnection,
     space: Space,
@@ -335,14 +371,23 @@ async def named_application(
     return None if row is None else (row.company, row.role)
 
 
-async def applications_of(conn: AsyncConnection, space: Space, company_key: str) -> list[Known]:
-    """The applications on record at one company, the first made first."""
+async def known_applications(conn: AsyncConnection, space: Space) -> list[Known]:
+    """Every application on record, the first made first, with its company and role as
+    they are compared today.
+
+    The keys are worked out here and not stored: what names one employer changes as the
+    way names are compared gets better, and a key written months ago would then send a
+    message to an application of its own (docs/JOB_TRACKER.md).
+    """
     rows = await conn.execute(
-        select(JobApplicationRow.id, JobApplicationRow.company_key, JobApplicationRow.role_key)
-        .where(JobApplicationRow.space == space, JobApplicationRow.company_key == company_key)
+        select(JobApplicationRow.id, JobApplicationRow.company, JobApplicationRow.role)
+        .where(JobApplicationRow.space == space)
         .order_by(JobApplicationRow.created_at, JobApplicationRow.id)
     )
-    return [Known(id=row.id, company_key=row.company_key, role_key=row.role_key) for row in rows]
+    return [
+        Known(id=row.id, company_key=company_key(row.company), role_key=role_key(row.role))
+        for row in rows
+    ]
 
 
 async def parties_of(
@@ -377,8 +422,6 @@ async def add_application(
     *,
     company: str,
     role: str,
-    company_key: str,
-    role_key: str,
     needs_review: bool,
 ) -> None:
     await conn.execute(
@@ -387,8 +430,6 @@ async def add_application(
             id=application_id,
             company=company,
             role=role,
-            company_key=company_key,
-            role_key=role_key,
             needs_review=needs_review,
         )
     )
@@ -400,17 +441,14 @@ async def touch_application(
     application_id: UUID,
     *,
     role: str,
-    role_key: str,
     needs_review: bool,
 ) -> None:
     """Give an application the role a later message named, if it had none, and mark it
     for the owner if this message says so. A mark is never taken away here."""
     known = and_(JobApplicationRow.space == space, JobApplicationRow.id == application_id)
-    if role_key:
+    if role:
         await conn.execute(
-            update(JobApplicationRow)
-            .where(known, JobApplicationRow.role_key == "")
-            .values(role=role, role_key=role_key)
+            update(JobApplicationRow).where(known, JobApplicationRow.role == "").values(role=role)
         )
     if needs_review:
         await conn.execute(update(JobApplicationRow).where(known).values(needs_review=True))
