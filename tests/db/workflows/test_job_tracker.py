@@ -33,6 +33,7 @@ from apps.worker.jobs_messages import (
     JobsScanned,
     JobsTracked,
     ListJobs,
+    MergeApplications,
     ReadingStored,
     ReportOutcome,
     SetJobStatus,
@@ -808,6 +809,112 @@ async def test_a_status_the_owner_sets_wins_over_what_the_mail_says(
     )
 
 
+async def _two_of_one_job(harness: Harness, mail_auth: MailAuth, box: str) -> tuple[str, Any]:
+    """Two applications of one employer and one job, each with a message of its own.
+
+    That is the state the record is in when the same employer was written in more than
+    one way before the names were compared the way they are now: the second message read
+    a job the record did not know and began an application of its own. It is made here by
+    giving the second application the first one's role afterwards, which is what the
+    older comparison let happen.
+    """
+    company = f"Initech {uuid.uuid4().hex[:8]}"
+    for name, role in (("first", "Machine Learning Engineer"), ("second", "Data Engineer")):
+        mail_auth.gmail.deliver(
+            name, days_old=2, sender=WORKDAY, subject="Application received", body="Thanks."
+        )
+        await sync(mail_auth, box)
+        harness.llm.script(READER, read(company=company, role=role))
+        assert (await track(harness, box)).read == 1
+    lines = await listed(mail_auth, harness, company)
+    assert len(lines) == 2
+    first, second = sorted(lines, key=lambda line: line.applied_at)
+    await harness.conn.execute(
+        "UPDATE job_applications SET role = $2 WHERE id = $1", second.id, first.role
+    )
+    return company, (first, second)
+
+
+async def test_two_applications_of_one_job_are_joined_only_when_the_owner_asks(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    company, (first, second) = await _two_of_one_job(harness, mail_auth, box)
+
+    # Read first, and nothing is changed by the reading.
+    would = await mail_auth.jobs.merge(MergeApplications(space=harness.space))
+    group = next(one for one in would.groups if one.kept == first.id)
+    assert (would.outcome, would.applied) == (SetOutcome.OK, False)
+    assert (group.company, group.joined, group.messages, group.left_alone) == (company, 1, 1, False)
+    assert len(await listed(mail_auth, harness, company)) == 2
+
+    # Then joined, on the owner's word. The mail of the second is on the first.
+    done = await mail_auth.jobs.merge(MergeApplications(space=harness.space, apply=True))
+    joined = next(one for one in done.groups if one.kept == first.id)
+    assert (done.applied, joined.joined, joined.messages) == (True, 1, 1)
+    (one,) = await listed(mail_auth, harness, company)
+    assert (one.id, one.messages) == (first.id, 2)
+    # The second keeps its row and is on no list: nothing of the record is thrown away.
+    assert await harness.conn.fetchval(
+        "SELECT count(*) FROM job_applications WHERE id = $1", second.id
+    )
+
+    # Asking again finds nothing: an application without a message is nobody's double.
+    again = await mail_auth.jobs.merge(MergeApplications(space=harness.space, apply=True))
+    assert [one for one in again.groups if one.kept in (first.id, second.id)] == []
+
+
+async def test_a_status_the_owner_set_follows_the_mail_unless_he_set_two(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    company, (first, second) = await _two_of_one_job(harness, mail_auth, box)
+    # He said how the second one stands, and that is what he said about this job.
+    said = await mail_auth.jobs.set_status(
+        SetJobStatus(
+            space=harness.space,
+            id_prefix=str(second.id)[:ID_PREFIX_CHARS],
+            status=Status.REJECTED,
+        )
+    )
+    assert said.outcome is SetOutcome.OK
+
+    # He said it about both, in two different ways. Which of them stands is his to say,
+    # so the join does not guess: it leaves them and tells him.
+    both = await mail_auth.jobs.set_status(
+        SetJobStatus(
+            space=harness.space,
+            id_prefix=str(first.id)[:ID_PREFIX_CHARS],
+            status=Status.INTERVIEW,
+        )
+    )
+    assert both.outcome is SetOutcome.OK
+    alone = await mail_auth.jobs.merge(MergeApplications(space=harness.space, apply=True))
+    group = next(one for one in alone.groups if one.kept == first.id)
+    assert (group.left_alone, group.joined, group.messages) == (True, 1, 1)
+    assert len(await listed(mail_auth, harness, company)) == 2
+
+    # He puts the first one back to what its mail says, and now the join can be made.
+    await mail_auth.jobs.set_status(
+        SetJobStatus(space=harness.space, id_prefix=str(first.id)[:ID_PREFIX_CHARS], status=None)
+    )
+    done = await mail_auth.jobs.merge(MergeApplications(space=harness.space, apply=True))
+    assert next(one for one in done.groups if one.kept == first.id).left_alone is False
+    # What he said about this job came with it, and is still his word and not the mail's.
+    (one,) = await listed(mail_auth, harness, company)
+    assert (one.id, one.status, one.set_by_owner) == (first.id, Status.REJECTED, True)
+
+
+async def test_a_tracker_the_owner_switched_off_joins_nothing(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    company, (first, _) = await _two_of_one_job(harness, mail_auth, box)
+    mail_auth.tracking[0] = JobTracking()
+    off = await mail_auth.jobs.merge(MergeApplications(space=harness.space, apply=True))
+    assert (off.outcome, off.groups) == (SetOutcome.OFF, ())
+    mail_auth.tracking[0] = JobTracking(enabled=True)
+    assert len(await listed(mail_auth, harness, company)) == 2
+    assert first.id is not None
+
+
 async def test_an_id_that_is_no_application_of_his_or_more_than_one_changes_nothing(
     harness: Harness, mail_auth: MailAuth, box: str
 ) -> None:
@@ -831,8 +938,7 @@ async def test_an_id_that_is_no_application_of_his_or_more_than_one_changes_noth
     # The start of an id that several applications share names none of them.
     for last in (1, 2):
         await harness.conn.execute(
-            "INSERT INTO job_applications (space, id, company, role, company_key, role_key)"
-            " VALUES ($1, $2, 'Other', '', 'other', '')",
+            "INSERT INTO job_applications (space, id, company, role) VALUES ($1, $2, 'Other', '')",
             harness.space.value,
             uuid.UUID(f"abcdef00-0000-4000-8000-00000000000{last}"),
         )

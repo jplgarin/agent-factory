@@ -20,9 +20,46 @@ from core.mail.reply import reply_address
 NO_RESPONSE_DAYS = 21
 # A company's name has to be this long to be looked for in a domain.
 MIN_NAME_CHARS = 3
-# Words that are no part of what a company or a job is called.
-_COMPANY_NOISE = {"ltd", "limited", "inc", "llc", "plc", "gmbh", "sl", "sa", "the", "group", "co"}
+# Words that are no part of what a company or a job is called. The company's list is
+# what employers write around their own name: a legal form, a kind of business, a word
+# that says how far they reach. Leaving one out can only join two names, never split
+# them, and a name that is only these words keys as nothing (see `company_key`).
+_COMPANY_NOISE = {
+    "ltd",
+    "limited",
+    "inc",
+    "incorporated",
+    "llc",
+    "llp",
+    "plc",
+    "gmbh",
+    "sl",
+    "sa",
+    "srl",
+    "bv",
+    "ag",
+    "pty",
+    "the",
+    "group",
+    "co",
+    "corp",
+    "corporation",
+    "company",
+    "companies",
+    "holdings",
+    "technologies",
+    "technology",
+    "tech",
+    "global",
+    "international",
+    "worldwide",
+    "and",
+    "ai",
+}
 _ROLE_NOISE = {"the", "a", "an", "role", "position", "job", "puesto", "de", "m", "f", "d", "x"}
+# What stands in brackets after a company's name: an acronym for it, a mark, a note.
+# "Acme (ACME)" and "Acme" are one company.
+_BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
 
 
 class Status(StrEnum):
@@ -62,8 +99,30 @@ def _key(text: str, noise: set[str]) -> str:
 
 
 def company_key(name: str) -> str:
-    """A company's name as it is compared: 'ACME Ltd.' and 'Acme' are one company."""
-    return _key(name, _COMPANY_NOISE)
+    """A company's name as it is compared. One employer writes his name in more ways
+    than one, and each way would otherwise be an application of its own:
+
+    - 'ACME Ltd.', 'Acme Technologies' and 'Acme' are one company.
+    - 'Acme Robotics (ACME)' is 'Acme Robotics': what stands in brackets is left out.
+    - 'AcmeRobotics' is 'Acme Robotics': the spaces are left out as well, because a
+      company is written as one word or two by the same sender on different days.
+
+    A name made only of the words above keys as nothing, and a message that names no
+    company is never linked by its name (`link`).
+    """
+    return company_words(name).replace(" ", "")
+
+
+def company_words(name: str) -> str:
+    """The words of a company's name that are compared, one space apart. The key itself
+    joins them, because a sender writes 'AcmeRobotics' one day and 'Acme Robotics' the
+    next; the words are what a domain is held against (`_carries`).
+
+    A word of one letter is left out: it is a legal form written with full stops
+    ('S.L.' reads as 's l'), an initial, or a mark such as the B of 'B Corp'.
+    """
+    words = _key(_BRACKETED.sub(" ", name), _COMPANY_NOISE).split()
+    return " ".join(word for word in words if len(word) > 1)
 
 
 def role_key(name: str) -> str:
@@ -121,6 +180,31 @@ def link(reading: Reading, same_thread: UUID | None, known: Sequence[Known]) -> 
 
 
 @dataclass(frozen=True)
+class Same:
+    """Applications of one employer and one job, read as the same today: the one the
+    messages belong on, and the others."""
+
+    kept: UUID
+    joined: tuple[UUID, ...]
+
+
+def same_applications(known: Sequence[Known]) -> list[Same]:
+    """The applications that are now read as one. Two are the same when the company and
+    the role both key to the same thing and neither key is empty: an employer written
+    two ways, or two tries at one job, which the tracker holds as one application.
+
+    An application whose role was never named is nobody's double: a company has more
+    jobs than one, and which of them a nameless application is cannot be told.
+    `known` comes in the order the applications were made, and the first is kept.
+    """
+    groups: dict[tuple[str, str], list[UUID]] = {}
+    for one in known:
+        if one.company_key and one.role_key:
+            groups.setdefault((one.company_key, one.role_key), []).append(one.id)
+    return [Same(kept=ids[0], joined=tuple(ids[1:])) for ids in groups.values() if len(ids) > 1]
+
+
+@dataclass(frozen=True)
 class Party:
     """Who one message of an application was from and to, as its header says."""
 
@@ -143,7 +227,7 @@ def _one_house(one: str, other: str) -> bool:
 def _carries(domain: str, company: str) -> bool:
     """Whether a domain carries a company's name: the first word of the name is one of
     the domain's parts, or the whole name is written in it without its spaces."""
-    words = company.split()
+    words = company_words(company).split()
     if not words:
         return False
     parts = set(re.split(r"[.-]", domain))
@@ -168,8 +252,8 @@ def doubtful(
     it is an employer's answer to an application on record that comes out of nowhere:
     from a domain that nothing of the application came from or went to before, and
     that does not carry the company's name either. `earlier` are the application's other
-    messages, or None for an application this message begins. `company` is the
-    company's name as it is compared (`company_key`).
+    messages, or None for an application this message begins. `company` is the company's
+    name as the reading of the message gives it.
 
     This lowers the chance and does not remove it. A domain made to carry the company's
     name passes, and so does the service the employer answers through.

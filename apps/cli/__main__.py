@@ -29,6 +29,15 @@ For a mailbox with `triage: true` the email agent sorts each new message. This s
 it said about the latest ones:
 
     af --space personal mail triage
+
+Your job applications, how each one stands, and the two commands that change that. `set`
+has your word beat what the mail says; `merge` shows the applications that are read as the
+same job today and joins them once you type the word, because a join moves mail from one
+application to another and no command puts it back:
+
+    af --space personal jobs
+    af --space personal jobs set <id> rejected
+    af --space personal jobs merge
 """
 
 import argparse
@@ -62,6 +71,9 @@ DRAFT_ID_START = re.compile(r"[0-9a-f]{8,64}")
 SHOWN_ID_CHARS = 12
 # What you type to have a draft sent.
 SEND_WORD = "send"
+# What you type to have the applications read as one job joined. A join moves the mail of
+# one application onto another and no command undoes it, so it is asked for in words.
+MERGE_WORD = "join"
 RULE = "-" * 60
 Printer = Callable[[str], None]
 Asker = Callable[[str], str]
@@ -143,6 +155,9 @@ def _parser() -> argparse.ArgumentParser:
         choices=[*_JOB_STATUS, "auto"],
         help="auto: go back to what the mail says",
     )
+    job.add_parser(
+        "merge", help="read which applications are the same job and, if you say so, join them"
+    )
     digest = commands.add_parser(
         "digest", help="a day of your mail: what needs you, what was filed"
     )
@@ -214,6 +229,10 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
     if args.command == "jobs" and args.action == "set":
         wanted = None if args.status == "auto" else args.status
         return "POST", "/jobs/status", {"id_prefix": args.id, "status": wanted}
+    if args.command == "jobs" and args.action == "merge":
+        # Only what would be joined. The join itself is asked for in words, and --json
+        # is for a machine, which cannot be asked.
+        return "POST", "/jobs/merge?apply=false", None
     if args.command == "jobs":
         return "GET", "/jobs", None
     if args.command == "digest":
@@ -453,6 +472,48 @@ def _job_status_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[
         f"{company} | {role}: {said}, because you said so. Mail cannot change it back,"
         " and `af jobs set {0} auto` undoes this.".format(args.id)
     ]
+
+
+def _merge_lines(answer: dict[str, Any]) -> list[str]:
+    """What is read as one job, or what was joined. Company and role are a model's words
+    about mail somebody else wrote."""
+    if answer["outcome"] == "off":
+        return [
+            "The job tracker is off, so nothing was looked at. It is switched on with"
+            " `enabled: true` in job_tracker.yaml, next to mailboxes.yaml."
+        ]
+    if answer["outcome"] != "ok":
+        return [f"Not joined: {answer['outcome']}."]
+    groups = answer["groups"]
+    if not groups:
+        return ["Nothing to join: no two of your applications are read as the same job."]
+    lines: list[str] = []
+    for group in groups:
+        company = _one_line(group["company"]) or "(no company named)"
+        role = _one_line(group["role"]) or "(no role named)"
+        short = str(group["kept"])[:_ID_CHARS]
+        lines.append(f"{short}  {company}  |  {role}")
+        if group["left_alone"]:
+            lines.append(
+                f"    LEFT ALONE: you set a status on more than one of these"
+                f" {group['joined'] + 1}. Say which one stands with `af jobs set`,"
+                " put the others back to auto, and ask again."
+            )
+        elif answer["applied"]:
+            lines.append(
+                f"    joined {group['joined']} other(s) into this one,"
+                f" {group['messages']} message(s) moved"
+            )
+        else:
+            lines.append(
+                f"    would join {group['joined']} other(s) into this one,"
+                f" {group['messages']} message(s) would move"
+            )
+    doing = "Joined" if answer["applied"] else "Would join"
+    left = sum(1 for group in groups if group["left_alone"])
+    done = len(groups) - left
+    lines.append(f"{doing} {done} group(s)." + (f" {left} left alone." if left else ""))
+    return lines
 
 
 def _jobs_lines(answer: dict[str, Any]) -> list[str]:
@@ -798,6 +859,8 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         return [_JOB_REPORT.get(answer["outcome"]) or f"Not written: {answer['outcome']}."]
     if args.command == "jobs" and args.action == "set":
         return _job_status_lines(args, answer)
+    if args.command == "jobs" and args.action == "merge":
+        return _merge_lines(answer)
     if args.command == "audit":
         return _audit_lines(answer)
     if args.command == "status":
@@ -962,6 +1025,38 @@ def _send_draft(
     )
 
 
+def _merge_applications(
+    http: httpx.Client,
+    headers: dict[str, str],
+    out: Printer,
+    ask: Asker,
+) -> httpx.Response | None:
+    """Show which applications are read as the same job and join them if the owner says
+    so. None if he left them as they are.
+
+    Asked in words and not with a flag: joining moves the mail of one application onto
+    another, and no command puts it back."""
+    looked = http.post("/jobs/merge?apply=false", headers=headers, timeout=TIMEOUT_S)
+    if looked.status_code >= 400:
+        return looked
+    would = looked.json()
+    if would["outcome"] != "ok":
+        # Nothing was looked at, so there is nothing to ask about. The answer says why.
+        return looked
+    for line in _merge_lines(would):
+        out(line)
+    joinable = [group for group in would["groups"] if not group["left_alone"]]
+    if not joinable:
+        return None
+    out(RULE)
+    out("Joining moves the mail of the others onto the first one. No command undoes it.")
+    answer = ask(f"Type {MERGE_WORD} to join these {len(joinable)} group(s): ")
+    if answer.strip() != MERGE_WORD:
+        out("not joined: left as they are")
+        return None
+    return http.post("/jobs/merge?apply=true", headers=headers, timeout=TIMEOUT_S)
+
+
 def _inside_wsl(release: str | None = None, environ: Mapping[str, str] | None = None) -> bool:
     """Whether this is Linux running inside Windows (WSL). It has no browser of its own:
     trying to open one only prints a failure. The address is copied into the browser of
@@ -991,6 +1086,11 @@ def main(
                 response = _authorise(args, http, headers, out, open_browser, inside_wsl)
             elif args.command == "mail" and args.action == "send":
                 answered = _send_draft(args, http, headers, out, ask)
+                if answered is None:
+                    return 0
+                response = answered
+            elif args.command == "jobs" and args.action == "merge" and not args.json:
+                answered = _merge_applications(http, headers, out, ask)
                 if answered is None:
                     return 0
                 response = answered
@@ -1028,6 +1128,9 @@ def main(
         # The gateway answered, and the answer may be that no file was written.
         written = isinstance(answer, dict) and answer.get("outcome") in ("written", "unchanged")
         return 0 if written else 1
+    if args.command == "jobs" and args.action == "merge":
+        # The gateway answered, and the answer may be that the tracker is off.
+        return 0 if isinstance(answer, dict) and answer.get("outcome") == "ok" else 1
     if args.command == "mailbox" and args.action == "check":
         # The gateway answered, and the answer may be that the server said no.
         usable = isinstance(answer, dict) and (answer.get("outcome"), answer.get("sent"))

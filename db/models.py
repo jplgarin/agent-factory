@@ -644,8 +644,7 @@ class JobApplicationRow(Base):
     __tablename__ = "job_applications"
     __table_args__ = (
         CheckConstraint(
-            "char_length(company) <= 120 AND char_length(role) <= 120"
-            " AND char_length(company_key) <= 120 AND char_length(role_key) <= 120",
+            "char_length(company) <= 120 AND char_length(role) <= 120",
             name="lengths",
         ),
         CheckConstraint(
@@ -657,16 +656,12 @@ class JobApplicationRow(Base):
             "(owner_status IS NULL) = (owner_status_at IS NULL)",
             name="owner_status_together",
         ),
-        Index(None, "space", "company_key"),
     )
 
     space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
     id: Mapped[UUID] = mapped_column(primary_key=True)
     company: Mapped[str] = mapped_column(Text)
     role: Mapped[str] = mapped_column(Text)
-    # The names as they are compared when a message is linked.
-    company_key: Mapped[str] = mapped_column(Text)
-    role_key: Mapped[str] = mapped_column(Text)
     needs_review: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     # What the owner said this application is, which wins over what the messages say,
     # and when he said it. NULL in both: he has said nothing (migration 0021).

@@ -319,8 +319,8 @@ async def _job_scan(conn: asyncpg.Connection, space: Space) -> None:
 
 async def _job_application(conn: asyncpg.Connection, space: Space) -> None:
     await conn.execute(
-        "INSERT INTO job_applications (space, id, company, role, company_key, role_key)"
-        " VALUES ($1, $2, 'Acme', 'Engineer', 'acme', 'engineer')",
+        "INSERT INTO job_applications (space, id, company, role)"
+        " VALUES ($1, $2, 'Acme', 'Engineer')",
         space.value,
         uuid.uuid4(),
     )

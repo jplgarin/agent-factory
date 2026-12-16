@@ -82,9 +82,14 @@ Every five minutes, for each personal mailbox, after the sync:
    told to leave empty what the message does not say.
 3. **Which application the message belongs to** is decided by code
    (`core/jobs/track.py`): the application another message of the same thread belongs
-   to; else the one with the same company and role, compared without case, accents or
-   "Ltd"; else, for a message that names a company and no role, that company's
-   application if it has exactly one. Across both mailboxes.
+   to; else the one with the same company and role, compared without case, accents,
+   punctuation, legal forms ("Ltd", "S.L.", "GmbH"), bracketed additions ("(ARX)"),
+   words that say nothing about which employer this is ("Group", "Technologies",
+   "Holdings", "Global") or the spaces between the words, so that "Acme Robotics" and
+   "Acme Robotics Technologies" are one employer; else, for a message that names a
+   company and no role, that company's application if it has exactly one. Across both
+   mailboxes. The compared forms are worked out from the names each time and stored
+   nowhere ([below](#joining-what-is-read-as-one-job)).
 4. **How the application stands** is worked out by code from its messages, each time it
    is shown, and is stored nowhere: applied, application confirmed, assessment,
    interview, offer, rejected, or no response.
@@ -253,6 +258,34 @@ wins over that, because some news never arrives by mail at all.
 | How he undoes it | `af jobs set <id> auto`, which clears both columns |
 | How an application is named | The first 8 characters of its id, as `af jobs` prints them at the start of its line. Fewer is refused, and a start that several applications share is refused with how many: nothing is written unless it is exactly one |
 
+## Joining what is read as one job
+
+The compared forms of a company and a role are not stored. They used to be, in
+`company_key` and `role_key`, written when an application was first heard of; migration
+`0022` dropped both columns. A key written months ago says how names were compared then,
+and after the comparison is improved it would go on sending that employer's mail to an
+application of its own: the same employer twice on the owner's list.
+
+That leaves the applications made before the improvement, which are still two.
+`af jobs merge` joins them:
+
+```
+af --space personal jobs merge
+```
+
+| | |
+|---|---|
+| What it reads first | Nothing is changed. It prints each group of applications that are now read as one employer and one job, which one the mail would end up on, and how many messages would move |
+| What it then asks | The word `join`, typed. Anything else leaves them as they are. A join moves mail from one application to another and no command puts it back, which is why it is asked for in words, as sending a reply is |
+| What is joined | What the second reading finds, which is not quite the first: mail can arrive in between. The answer prints what was joined, group by group, and not what was offered |
+| Which one is kept | The one made first. The messages of the others move onto it; they keep their row, with no message, which takes them off every list and out of the report |
+| What the owner said | A status he set on one of them comes with it ([above](#saying-how-an-application-stands)). A group he set a status on in more than one place is shown and left alone: which of them he meant is his to say |
+| An application with no role | Is never joined into another. A company has more jobs than one, and which of them a nameless application is cannot be told |
+| With the tracker off | Nothing is looked at and nothing is joined |
+
+Two applications of one job are also what the owner gets when he applies twice to the
+same job from his two mailboxes. The join reads those as one, which is what they are.
+
 ## When it does not work
 
 | What happened | What is stored | What happens next |
@@ -270,8 +303,10 @@ for a message that may be about an application: the state, the tries, the task o
 latest run, what the reader said, and the application ([DATABASE.md](DATABASE.md)).
 `job_applications` has one row for an application: the company and the role, whether the
 owner should check it, and the status he set himself if he set one
-([above](#saying-how-an-application-stands)). How it stands is otherwise not stored: it
-is worked out from its messages each time it is asked for. The run itself is in `tasks`, `runs`, `steps` and the audit
+([above](#saying-how-an-application-stands)). How it stands is otherwise not stored, and
+neither are the forms the names are compared by
+([above](#joining-what-is-read-as-one-job)): both are worked out each time they are
+asked for. The run itself is in `tasks`, `runs`, `steps` and the audit
 log like any run. The worker's log gets a state and nothing of a message.
 
 ## Not verified

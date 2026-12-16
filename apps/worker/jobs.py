@@ -28,17 +28,22 @@ from apps.shared.space_config import ConfigFileError
 from apps.worker.job_report import report_of
 from apps.worker.jobs_messages import (
     JOBS_LIST,
+    JOBS_MERGE,
     JOBS_PENDING,
     JOBS_REPORT,
     JOBS_SCAN,
     JOBS_SET_STATUS,
     JOBS_STORE,
     MAX_LISTED,
+    MAX_MERGED,
+    ApplicationsMerged,
     JobLine,
     JobsListed,
     JobsScanned,
     JobStatusSet,
     ListJobs,
+    MergeApplications,
+    MergedGroup,
     ReadingStored,
     ReportOutcome,
     ReportWritten,
@@ -55,7 +60,13 @@ from core.domain.space import Space
 from core.domain.task import RunStatus
 from core.jobs.detect import is_candidate
 from core.jobs.reading import Reading, reading_brief_for
-from core.jobs.track import Happened, company_key, doubtful, link, role_key, standing
+from core.jobs.track import (
+    Happened,
+    doubtful,
+    link,
+    same_applications,
+    standing,
+)
 from core.mail.models import MessageContent
 from core.mail.provider import (
     MailAuthError,
@@ -67,10 +78,12 @@ from core.runtime.state import RunResult
 from db.jobs import (
     JobApplication,
     add_application,
-    applications_of,
     awaited,
+    carry_owner_status,
     claim_mail,
     fail_reading,
+    join_applications,
+    known_applications,
     lock_linking,
     named_application,
     not_yet_scanned,
@@ -206,7 +219,15 @@ class JobTrackerActivities:
         self._now = now
 
     def all(self) -> Sequence[Callable[..., Any]]:
-        return [self.scan, self.pending, self.store, self.listed, self.report, self.set_status]
+        return [
+            self.scan,
+            self.pending,
+            self.store,
+            self.listed,
+            self.report,
+            self.set_status,
+            self.merge,
+        ]
 
     def _own(self, space: Space) -> None:
         if space is not self._space:
@@ -351,8 +372,7 @@ class JobTrackerActivities:
                 same_thread = await thread_application(
                     conn, self._space, request.mailbox_id, thread_id
                 )
-                company, role = company_key(reading.company), role_key(reading.role)
-                known = await applications_of(conn, self._space, company) if company else []
+                known = await known_applications(conn, self._space)
                 linked = link(reading, same_thread, known)
                 application_id, needs_review = linked.application, linked.needs_review
                 if not sent_by_owner and (linked.new or application_id is not None):
@@ -368,7 +388,11 @@ class JobTrackerActivities:
                             else await parties_of(conn, self._space, application_id)
                         )
                         needs_review = needs_review or doubtful(
-                            reading.event, message.sender, message.sender_check, earlier, company
+                            reading.event,
+                            message.sender,
+                            message.sender_check,
+                            earlier,
+                            reading.company,
                         )
                 if linked.new:
                     application_id = uuid4()
@@ -378,8 +402,6 @@ class JobTrackerActivities:
                         application_id,
                         company=reading.company,
                         role=reading.role,
-                        company_key=company,
-                        role_key=role,
                         needs_review=needs_review,
                     )
                 elif application_id is not None:
@@ -388,7 +410,6 @@ class JobTrackerActivities:
                         self._space,
                         application_id,
                         role=reading.role,
-                        role_key=role,
                         needs_review=needs_review,
                     )
             await store_reading(
@@ -447,6 +468,74 @@ class JobTrackerActivities:
             company=named[0] if named else "",
             role=named[1] if named else "",
             found=1,
+        )
+
+    @activity.defn(name=JOBS_MERGE)
+    async def merge(self, request: MergeApplications) -> ApplicationsMerged:
+        """Which applications the tracker now reads as the same one, and, if the owner
+        says so, join them: the messages of each double move onto the application made
+        first, and the doubles are left without any.
+
+        Without `apply` nothing is written. That is what the owner reads before he
+        decides, and it is the same reading the join is then made from. A group he set a
+        status on in more than one place is shown and left alone: which of them he meant
+        is his to say, not something to guess at while joining.
+        """
+        self._own(request.space)
+        try:
+            tracking = self._tracking()
+        except ConfigFileError:
+            tracking = OFF
+        if not tracking.enabled:
+            return ApplicationsMerged(outcome=SetOutcome.OFF)
+        now = self._now()
+        groups: list[MergedGroup] = []
+        async with self._engine.begin() as conn:
+            if request.apply:
+                # Nothing else may link a message while the messages are moving.
+                await lock_linking(conn, self._space)
+            applications, _ = await tracked(conn, self._space)
+            with_messages = {one.id: one for one in applications}
+            for same in same_applications(await known_applications(conn, self._space)):
+                # An application an earlier join emptied is nobody's double any more:
+                # it has no message left to move.
+                members = [
+                    with_messages[one] for one in (same.kept, *same.joined) if one in with_messages
+                ]
+                if len(members) < 2 or len(groups) >= MAX_MERGED:
+                    continue
+                kept, joined = members[0], members[1:]
+                said = [one for one in members if one.owner_status is not None]
+                alone = len(said) > 1
+                moving = sum(len(one.messages) for one in joined)
+                if request.apply and not alone:
+                    moving = await join_applications(
+                        conn, self._space, kept.id, [one.id for one in joined]
+                    )
+                    if said and said[0].id != kept.id and said[0].owner_status is not None:
+                        await carry_owner_status(
+                            conn, self._space, kept.id, said[0].owner_status.value, now
+                        )
+                groups.append(
+                    MergedGroup(
+                        company=kept.company,
+                        role=kept.role,
+                        kept=kept.id,
+                        joined=len(joined),
+                        messages=moving,
+                        left_alone=alone,
+                    )
+                )
+        # Counts only. No company, role or anything else out of a message.
+        log.info(
+            "job_applications_merged",
+            space=self._space.value,
+            applied=request.apply,
+            groups=len(groups),
+            left_alone=sum(1 for one in groups if one.left_alone),
+        )
+        return ApplicationsMerged(
+            outcome=SetOutcome.OK, applied=request.apply, groups=tuple(groups)
         )
 
     @activity.defn(name=JOBS_REPORT)

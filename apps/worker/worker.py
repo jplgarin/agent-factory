@@ -9,6 +9,7 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxR
 from apps.worker.activities import RunActivities, ping
 from apps.worker.jobs import JobTrackerActivities
 from apps.worker.jobs_workflows import (
+    JobApplicationsMergedWorkflow,
     JobApplicationStatusSetWorkflow,
     JobTrackerListedWorkflow,
     JobTrackerReportedWorkflow,
@@ -84,6 +85,7 @@ WORKFLOWS = (
     JobTrackerListedWorkflow,
     JobTrackerReportedWorkflow,
     JobApplicationStatusSetWorkflow,
+    JobApplicationsMergedWorkflow,
     LostRunsClosedWorkflow,
 )
 
