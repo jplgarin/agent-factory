@@ -31,15 +31,19 @@ from apps.worker.jobs_messages import (
     JOBS_PENDING,
     JOBS_REPORT,
     JOBS_SCAN,
+    JOBS_SET_STATUS,
     JOBS_STORE,
     MAX_LISTED,
     JobLine,
     JobsListed,
     JobsScanned,
+    JobStatusSet,
     ListJobs,
     ReadingStored,
     ReportOutcome,
     ReportWritten,
+    SetJobStatus,
+    SetOutcome,
     StoreReading,
     TrackMailbox,
 )
@@ -68,11 +72,13 @@ from db.jobs import (
     claim_mail,
     fail_reading,
     lock_linking,
+    named_application,
     not_yet_scanned,
     note_scanned,
     parties_of,
     read_since,
     scanned_until,
+    set_owner_status,
     store_reading,
     thread_application,
     to_read,
@@ -132,25 +138,41 @@ def read_as(result: RunResult | None) -> tuple[Reading | None, str | None, bool]
 
 def line_of(application: JobApplication, now: datetime, no_response_days: int) -> JobLine:
     """One application as the owner sees it, with how it stands today. The link and the
-    next step are the latest a message gave."""
+    next step are the latest a message gave.
+
+    A status the owner set himself wins over what the messages say: some things never
+    arrive by mail. Mail that arrived after he said so is not overruled quietly, it
+    marks the application for him to look at again.
+    """
     messages = application.messages
     stands = standing(
         [Happened(m.event, m.occurred_at, m.sent_by_owner) for m in messages],
         now,
         no_response_days=no_response_days,
     )
+    said = application.owner_status
+    news_since = (
+        said is not None
+        and application.owner_status_at is not None
+        and stands.last_at > application.owner_status_at
+    )
     return JobLine(
+        id=application.id,
         company=application.company,
         role=application.role,
-        status=stands.status,
+        status=said or stands.status,
         applied_at=stands.applied_at,
         last_at=stands.last_at,
         responded=stands.responded,
         response=stands.response,
         link=next((m.link for m in reversed(messages) if m.link), ""),
         next_step=next((m.next_step for m in reversed(messages) if m.next_step), ""),
-        needs_review=application.needs_review or any(m.needs_review for m in messages),
+        needs_review=application.needs_review
+        or any(m.needs_review for m in messages)
+        or news_since,
         messages=len(messages),
+        set_by_owner=said is not None,
+        news_since=news_since,
     )
 
 
@@ -184,7 +206,7 @@ class JobTrackerActivities:
         self._now = now
 
     def all(self) -> Sequence[Callable[..., Any]]:
-        return [self.scan, self.pending, self.store, self.listed, self.report]
+        return [self.scan, self.pending, self.store, self.listed, self.report, self.set_status]
 
     def _own(self, space: Space) -> None:
         if space is not self._space:
@@ -398,6 +420,33 @@ class JobTrackerActivities:
         lines.sort(key=lambda line: line.last_at, reverse=True)
         return JobsListed(
             enabled=tracking.enabled, waiting=waiting, lines=tuple(lines[:MAX_LISTED])
+        )
+
+    @activity.defn(name=JOBS_SET_STATUS)
+    async def set_status(self, request: SetJobStatus) -> JobStatusSet:
+        """Write the status the owner gave one application, or clear it. Nothing is
+        written unless exactly one application begins with the id he typed."""
+        self._own(request.space)
+        async with self._engine.begin() as conn:
+            found, count = await set_owner_status(
+                conn, self._space, request.id_prefix, request.status, now=self._now()
+            )
+            if found is None:
+                outcome = SetOutcome.NOT_FOUND if count == 0 else SetOutcome.AMBIGUOUS
+                return JobStatusSet(outcome=outcome, found=count)
+            named = await named_application(conn, self._space, found)
+        log.info(
+            "job_status_set",
+            space=self._space.value,
+            application_id=str(found),
+            status=None if request.status is None else request.status.value,
+        )
+        return JobStatusSet(
+            outcome=SetOutcome.OK,
+            application_id=found,
+            company=named[0] if named else "",
+            role=named[1] if named else "",
+            found=1,
         )
 
     @activity.defn(name=JOBS_REPORT)

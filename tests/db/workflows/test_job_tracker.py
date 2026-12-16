@@ -25,6 +25,7 @@ from apps.shared.job_tracker import JobTracking
 from apps.shared.space_config import ConfigFileError
 from apps.worker.jobs import AGAIN_AFTER, MAX_ATTEMPTS, JobTrackerActivities
 from apps.worker.jobs_messages import (
+    ID_PREFIX_CHARS,
     JOBS_WORKFLOW,
     READER_AGENT,
     TRACKER_ACTOR,
@@ -34,6 +35,8 @@ from apps.worker.jobs_messages import (
     ListJobs,
     ReadingStored,
     ReportOutcome,
+    SetJobStatus,
+    SetOutcome,
     StoreReading,
     TrackMailbox,
 )
@@ -740,6 +743,111 @@ async def test_a_mailbox_that_is_not_there_or_cannot_be_reached_is_reported_as_t
         tracking=lambda: JobTracking(enabled=True),
     )
     assert (await silent.scan(wanted(harness, box))).outcome is TriageOutcome.NOT_CONFIGURED
+
+
+async def test_a_status_the_owner_sets_wins_over_what_the_mail_says(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    """Some things never arrive by mail: a rejection read in a portal, a job he stopped
+    wanting. He says what it is, and the mail cannot quietly put it back."""
+    company = f"Initech {uuid.uuid4().hex[:8]}"
+    mail_auth.gmail.deliver(
+        "confirm", days_old=2, sender=WORKDAY, subject="Application received", body="Thanks."
+    )
+    await sync(mail_auth, box)
+    harness.llm.script(READER, read(company=company))
+    assert (await track(harness, box)).read == 1
+    (line,) = await listed(mail_auth, harness, company)
+    assert (line.status, line.set_by_owner, line.news_since) == (Status.ACKNOWLEDGED, False, False)
+
+    # He names it by the start of the id his list prints. He says so a day before the
+    # next message arrives.
+    prefix = str(line.id)[:ID_PREFIX_CHARS]
+    yesterday = JobTrackerActivities(
+        space=harness.space,
+        engine=harness.engine,
+        reach=mail_auth.reach(),
+        tracking=lambda: JobTracking(enabled=True),
+        now=lambda: gmail_fake.NOW - timedelta(days=1),
+    )
+    said = await yesterday.set_status(
+        SetJobStatus(space=harness.space, id_prefix=prefix, status=Status.REJECTED)
+    )
+    assert (said.outcome, said.application_id, said.company) == (SetOutcome.OK, line.id, company)
+    (his,) = await listed(mail_auth, harness, company)
+    assert (his.status, his.set_by_owner, his.news_since) == (Status.REJECTED, True, False)
+    assert his.needs_review is False
+    stored = await harness.conn.fetchrow(
+        "SELECT owner_status, owner_status_at FROM job_applications WHERE id = $1", line.id
+    )
+    assert stored is not None
+    assert stored["owner_status"] == "rejected"
+    assert stored["owner_status_at"] is not None
+
+    # Mail that comes afterwards does not overrule him, it asks him to look again.
+    mail_auth.gmail.deliver(
+        "invite", days_old=0, sender=WORKDAY, subject="Interview", body="Can you meet Friday?"
+    )
+    await sync(mail_auth, box)
+    harness.llm.script(READER, read(event="interview_invite", company=company, link=""))
+    assert (await track(harness, box)).read == 1
+    (after,) = await listed(mail_auth, harness, company)
+    assert (after.status, after.set_by_owner) == (Status.REJECTED, True)
+    assert (after.news_since, after.needs_review) == (True, True)
+
+    # He hands it back to its mail.
+    back = await mail_auth.jobs.set_status(
+        SetJobStatus(space=harness.space, id_prefix=prefix, status=None)
+    )
+    assert back.outcome is SetOutcome.OK
+    (again,) = await listed(mail_auth, harness, company)
+    assert (again.status, again.set_by_owner, again.needs_review) == (
+        Status.INTERVIEW,
+        False,
+        False,
+    )
+
+
+async def test_an_id_that_is_no_application_of_his_or_more_than_one_changes_nothing(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    company = f"Hooli {uuid.uuid4().hex[:8]}"
+    mail_auth.gmail.deliver(
+        "confirm", days_old=2, sender=WORKDAY, subject="Application received", body="Thanks."
+    )
+    await sync(mail_auth, box)
+    harness.llm.script(READER, read(company=company))
+    assert (await track(harness, box)).read == 1
+    (line,) = await listed(mail_auth, harness, company)
+
+    missing = await mail_auth.jobs.set_status(
+        SetJobStatus(space=harness.space, id_prefix="ffffffff", status=Status.REJECTED)
+    )
+    assert (missing.outcome, missing.application_id, missing.found) == (
+        SetOutcome.NOT_FOUND,
+        None,
+        0,
+    )
+    # The start of an id that several applications share names none of them.
+    for last in (1, 2):
+        await harness.conn.execute(
+            "INSERT INTO job_applications (space, id, company, role, company_key, role_key)"
+            " VALUES ($1, $2, 'Other', '', 'other', '')",
+            harness.space.value,
+            uuid.UUID(f"abcdef00-0000-4000-8000-00000000000{last}"),
+        )
+    several = await mail_auth.jobs.set_status(
+        SetJobStatus(space=harness.space, id_prefix="abcdef00", status=Status.REJECTED)
+    )
+    assert (several.outcome, several.found) == (SetOutcome.AMBIGUOUS, 2)
+    kept = await harness.conn.fetch(
+        "SELECT owner_status FROM job_applications WHERE id = ANY($1::uuid[])",
+        [line.id, uuid.UUID("abcdef00-0000-4000-8000-000000000001")],
+    )
+    assert [row["owner_status"] for row in kept] == [None, None]
+    # The one application he does have is untouched by either.
+    (unchanged,) = await listed(mail_auth, harness, company)
+    assert (unchanged.id, unchanged.set_by_owner) == (line.id, False)
 
 
 async def test_the_tracker_of_one_space_is_not_run_by_the_other_spaces_worker(

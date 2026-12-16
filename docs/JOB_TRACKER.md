@@ -34,7 +34,7 @@ af --space personal jobs
 ```
 
 ```
-Acme Robotics  |  Machine Learning Engineer  |  INTERVIEW
+a1b2c3d4  Acme Robotics  |  Machine Learning Engineer  |  INTERVIEW
     applied 2026-12-01, last news 2026-12-09, 3 message(s)
     next: Pick a time for the call
     https://jobs.acme.example/a/1
@@ -44,6 +44,25 @@ Acme Robotics  |  Machine Learning Engineer  |  INTERVIEW
 
 Switching it on sends what those messages say to the model's provider, and each message
 costs a little. That is why it is the owner's switch.
+
+### Saying how one stands
+
+Some things never arrive by mail: a rejection read in a portal, an interview he turned
+down, a job he stopped wanting. The eight characters at the start of a line are the
+application's name for this:
+
+```
+af --space personal jobs set a1b2c3d4 rejected
+```
+
+A status he set this way wins over everything its mail says, and is marked
+`(you said so)` in the list and in the report. Mail that arrives afterwards does not put
+it back quietly: the application is marked `CHECK THIS ONE` with the line "mail about it
+arrived after you set that status", and he decides. `af jobs set a1b2c3d4 auto` hands it
+back to its mail.
+
+The statuses are `applied`, `acknowledged`, `assessment`, `interview`, `offer`,
+`rejected` and `no_response`, plus `auto`.
 
 ## How it works
 
@@ -221,6 +240,19 @@ A company name or a link is the model's words about mail, and may be anything, i
 text made to look like a spreadsheet formula. They are stored as the text they are, and
 the command prints them with nothing a terminal would act on.
 
+## Saying how an application stands
+
+How an application stands is worked out from its messages. What the owner says it is
+wins over that, because some news never arrives by mail at all.
+
+| | |
+|---|---|
+| Where it is kept | `job_applications.owner_status` and `owner_status_at` (migration `0021`), the only columns of the tracker he writes himself |
+| What it changes | The status in `af jobs` and in the report. Nothing else: the messages, the dates, the timeline and whether the employer answered stay as the mail says |
+| Mail that arrives afterwards | Is read and recorded as always. It does not change the status; it marks the application `CHECK THIS ONE` and says that mail arrived after he set it |
+| How he undoes it | `af jobs set <id> auto`, which clears both columns |
+| How an application is named | The first 8 characters of its id, as `af jobs` prints them at the start of its line. Fewer is refused, and a start that several applications share is refused with how many: nothing is written unless it is exactly one |
+
 ## When it does not work
 
 | What happened | What is stored | What happens next |
@@ -236,8 +268,10 @@ the command prints them with nothing a terminal would act on.
 `job_scan` is how far the tracker has looked through each mailbox. `job_mail` has one row
 for a message that may be about an application: the state, the tries, the task of the
 latest run, what the reader said, and the application ([DATABASE.md](DATABASE.md)).
-`job_applications` has one row for an application: the company and the role, and whether
-the owner should check it. The run itself is in `tasks`, `runs`, `steps` and the audit
+`job_applications` has one row for an application: the company and the role, whether the
+owner should check it, and the status he set himself if he set one
+([above](#saying-how-an-application-stands)). How it stands is otherwise not stored: it
+is worked out from its messages each time it is asked for. The run itself is in `tasks`, `runs`, `steps` and the audit
 log like any run. The worker's log gets a state and nothing of a message.
 
 ## Not verified
@@ -249,7 +283,9 @@ log like any run. The worker's log gets a state and nothing of a message.
   other mail with it.** The lists were written from knowledge of these systems, not
   measured on a mailbox.
 - **Linking on real mail.** Employers name themselves and their jobs in more ways than
-  the tests do. Applications that should be one may show as two, marked or not.
+  the tests do. Applications that should be one may show as two, marked or not. On the
+  owner's own mail this has happened: the same employer written two ways, such as a name
+  with and without `Inc` or a bracketed acronym, is two applications.
 - **What looking back costs on a real mailbox.**
 - **The report in Excel itself.** The tests read the file back with the library that
   wrote it, and one sample was opened in LibreOffice. Nobody has said yet how it looks
@@ -317,6 +353,7 @@ these, and six steering messages say little about the next one.
 | The synthetic set, how a run is counted, the report | `tests/unit/test_job_eval.py` |
 | Messages written to steer the reader: a reader that is taken in runs no tool, hands nothing on, and cannot choose the application its answer lands in | `tests/unit/test_job_injection.py` |
 | The gateway's routes and the commands | `tests/db/test_gateway_api.py`, `tests/unit/test_gateway_runs.py`, `tests/unit/test_cli_jobs.py` |
+| A status the owner set: that it wins, that mail afterwards marks it instead of putting it back, that an id naming none or several writes nothing | `tests/db/workflows/test_job_tracker.py`, `tests/unit/test_job_report.py`, `tests/db/workflows/test_job_report.py` |
 | The report: the rows and figures, text that stays text, links, the owner's columns, a file that is open or is no report | `tests/unit/test_job_report.py` |
 | The report through the real activities: written when something is new, left alone otherwise, and never stopping the tracker | `tests/db/workflows/test_job_report.py` |
 | The one writable folder of the personal worker, in the built stack | `tests/integration/test_stack.py`, `tests/unit/test_compose_credentials.py` |

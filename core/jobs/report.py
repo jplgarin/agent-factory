@@ -69,6 +69,8 @@ class ApplicationRow:
     messages: int
     cv: str
     needs_review: bool
+    # The status is what the owner said it is, not what the messages say.
+    set_by_owner: bool = False
 
 
 @dataclass(frozen=True)

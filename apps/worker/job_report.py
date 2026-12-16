@@ -48,6 +48,12 @@ def _application_row(
         now,
         no_response_days=no_response_days,
     )
+    said = application.owner_status
+    news_since = (
+        said is not None
+        and application.owner_status_at is not None
+        and stands.last_at > application.owner_status_at
+    )
     applied_on = stands.applied_at.astimezone(zone).date()
     last_news = stands.last_at.astimezone(zone).date()
     answered_on = stands.first_response_at and stands.first_response_at.astimezone(zone).date()
@@ -56,7 +62,7 @@ def _application_row(
         id=str(application.id),
         company=cell_text(application.company),
         role=cell_text(application.role),
-        status=stands.status,
+        status=said or stands.status,
         responded=stands.responded,
         response=stands.response,
         applied_on=applied_on,
@@ -75,7 +81,10 @@ def _application_row(
         applied_from=", ".join(sorted({m.mailbox_id for m in sent or messages})),
         messages=len(messages),
         cv=cell_text(_latest(sent, "cv_file")),
-        needs_review=application.needs_review or any(m.needs_review for m in messages),
+        needs_review=application.needs_review
+        or any(m.needs_review for m in messages)
+        or news_since,
+        set_by_owner=said is not None,
     )
 
 

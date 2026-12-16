@@ -12,9 +12,12 @@ from temporalio.service import RPCError, RPCStatusCode
 from apps.worker.jobs_messages import (
     JOBS_LIST_WORKFLOW,
     JOBS_REPORT_WORKFLOW,
+    JOBS_SET_STATUS_WORKFLOW,
     JobsListed,
+    JobStatusSet,
     ListJobs,
     ReportWritten,
+    SetJobStatus,
 )
 from apps.worker.mail_digest_messages import (
     DIGEST_WORKFLOW,
@@ -119,6 +122,10 @@ class Runs(Protocol):
 
     async def write_job_report(self, request: ListJobs) -> ReportWritten:
         """Have the space's worker write the report of the job applications now."""
+        ...
+
+    async def set_job_status(self, request: SetJobStatus) -> JobStatusSet:
+        """Have the space's worker write the status the owner gave an application."""
         ...
 
     async def show_draft(self, request: ShowDraft) -> DraftShown:
@@ -278,6 +285,18 @@ class TemporalRuns:
             id=f"job-tracker-listed-{uuid4()}",
             task_queue=self._space.task_queue,
             result_type=JobsListed,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def set_job_status(self, request: SetJobStatus) -> JobStatusSet:
+        if request.space is not self._space:
+            raise ValueError("a space's job applications are set in that space")
+        return await self._client.execute_workflow(
+            JOBS_SET_STATUS_WORKFLOW,
+            request,
+            id=f"job-status-set-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=JobStatusSet,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
 

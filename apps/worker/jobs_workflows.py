@@ -21,17 +21,21 @@ from apps.worker.jobs_messages import (
     JOBS_REPORT,
     JOBS_REPORT_WORKFLOW,
     JOBS_SCAN,
+    JOBS_SET_STATUS,
+    JOBS_SET_STATUS_WORKFLOW,
     JOBS_STORE,
     JOBS_WORKFLOW,
     READER_AGENT,
     TRACKER_ACTOR,
     JobsListed,
     JobsScanned,
+    JobStatusSet,
     JobsTracked,
     ListJobs,
     ReadingStored,
     ReportOutcome,
     ReportWritten,
+    SetJobStatus,
     StoreReading,
     TrackMailbox,
 )
@@ -143,6 +147,21 @@ class JobTrackerListedWorkflow:
             JOBS_LIST,
             request,
             result_type=JobsListed,
+            start_to_close_timeout=LIST_TIMEOUT,
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )
+
+
+@workflow.defn(name=JOBS_SET_STATUS_WORKFLOW)
+class JobApplicationStatusSetWorkflow:
+    """The owner says how one application stands, whatever the mail says."""
+
+    @workflow.run
+    async def run(self, request: SetJobStatus) -> JobStatusSet:
+        return await workflow.execute_activity(
+            JOBS_SET_STATUS,
+            request,
+            result_type=JobStatusSet,
             start_to_close_timeout=LIST_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=2),
         )

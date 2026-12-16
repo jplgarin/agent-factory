@@ -23,6 +23,11 @@ JOBS_STORE = "af.jobs_store"
 JOBS_LIST = "af.jobs_list"
 JOBS_REPORT_WORKFLOW = "JobTrackerReported"
 JOBS_REPORT = "af.jobs_report"
+JOBS_SET_STATUS_WORKFLOW = "JobApplicationStatusSet"
+JOBS_SET_STATUS = "af.jobs_set_status"
+# How much of an application's id the owner types to name it. Eight is enough to tell
+# apart the few hundred an owner has, and short enough to copy by hand.
+ID_PREFIX_CHARS = 8
 
 # The agent that reads, by the name of its folder in `agents/`.
 READER_AGENT = "job_reader"
@@ -100,10 +105,39 @@ class ListJobs(_Message):
     space: Space
 
 
+class SetOutcome(StrEnum):
+    OK = "ok"
+    # No application begins with that, or more than one does.
+    NOT_FOUND = "not_found"
+    AMBIGUOUS = "ambiguous"
+    # The space has no job tracker, or its file cannot be read.
+    OFF = "off"
+
+
+class SetJobStatus(_Message):
+    space: Space
+    # The start of the application's id, as the owner reads it off his list.
+    id_prefix: str = Field(min_length=ID_PREFIX_CHARS, max_length=36, pattern=r"^[0-9a-fA-F-]+$")
+    # What he says it is, or None to go back to what the messages say.
+    status: Status | None = None
+
+
+class JobStatusSet(_Message):
+    outcome: SetOutcome
+    # Which application it was, when exactly one begins with the prefix.
+    application_id: UUID | None = None
+    company: str = Field(default="", max_length=MAX_NAME_CHARS)
+    role: str = Field(default="", max_length=MAX_NAME_CHARS)
+    # How many applications begin with the prefix, when it was not exactly one.
+    found: int = Field(default=0, ge=0)
+
+
 class JobLine(_Message):
     """One application as the owner sees it. Company, role, link and next step are a
     model's words about mail somebody else wrote."""
 
+    # The whole id. The owner names an application by the first ID_PREFIX_CHARS of it.
+    id: UUID
     company: str = Field(max_length=MAX_NAME_CHARS)
     role: str = Field(max_length=MAX_NAME_CHARS)
     status: Status
@@ -115,6 +149,10 @@ class JobLine(_Message):
     next_step: str = Field(default="", max_length=MAX_STEP_CHARS)
     needs_review: bool = False
     messages: int = Field(ge=1)
+    # The status is what the owner said it is, not what the messages say.
+    set_by_owner: bool = False
+    # He said so, and mail about this application arrived afterwards.
+    news_since: bool = False
 
 
 class JobsListed(_Message):

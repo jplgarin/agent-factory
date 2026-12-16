@@ -1,6 +1,7 @@
 """`af jobs`: the owner's job applications and how each one stands, for him to read in a
 terminal. Company, role, link and next step are a model's words about mail."""
 
+import json
 from typing import Any
 
 import pytest
@@ -28,6 +29,9 @@ def job(**changes: Any) -> dict[str, Any]:
         "next_step": "Pick a time for the call",
         "needs_review": False,
         "messages": 3,
+        "id": "a1b2c3d4-0000-4000-8000-000000000001",
+        "set_by_owner": False,
+        "news_since": False,
     }
     return one | changes
 
@@ -52,11 +56,12 @@ def test_each_application_is_shown_with_how_it_stands() -> None:
     code, out, _ = run(gateway, "jobs")
     assert code == 0
     assert out == [
-        "Acme Robotics  |  Machine Learning Engineer  |  INTERVIEW",
+        # The id at the start is how he names this application to `af jobs set`.
+        "a1b2c3d4  Acme Robotics  |  Machine Learning Engineer  |  INTERVIEW",
         "    applied 2026-12-01, last news 2026-12-09, 3 message(s)",
         "    next: Pick a time for the call",
         "    https://jobs.acme.example/a/1",
-        "Globex  |  (no role named)  |  no response  CHECK THIS ONE",
+        "a1b2c3d4  Globex  |  (no role named)  |  no response  CHECK THIS ONE",
         "    applied 2026-12-01, last news 2026-12-09, 1 message(s)",
         "2 application(s), 1 answered.",
         "4 message(s) still to be read.",
@@ -79,7 +84,77 @@ def test_each_application_is_shown_with_how_it_stands() -> None:
 )
 def test_every_status_has_its_words(status: str, said: str) -> None:
     out = run(jobs(job(status=status, company="")), "jobs")[1]
-    assert out[0] == f"(no company named)  |  Machine Learning Engineer  |  {said}"
+    assert out[0] == f"a1b2c3d4  (no company named)  |  Machine Learning Engineer  |  {said}"
+
+
+def test_a_status_the_owner_set_is_marked_as_his_and_not_the_mails() -> None:
+    his = job(status="rejected", set_by_owner=True)
+    out = run(jobs(his), "jobs")[1]
+    assert (
+        out[0] == "a1b2c3d4  Acme Robotics  |  Machine Learning Engineer  |  rejected (you said so)"
+    )
+    assert "mail about it arrived" not in " ".join(out)
+    # Mail that came after he said so is not overruled quietly.
+    later = job(status="rejected", set_by_owner=True, news_since=True, needs_review=True)
+    out = run(jobs(later), "jobs")[1]
+    assert out[0].endswith("rejected (you said so)  CHECK THIS ONE")
+    assert out[2] == "    mail about it arrived after you set that status"
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "says"),
+    [
+        (
+            {"outcome": "ok", "company": "Acme Robotics", "role": "Engineer", "found": 1},
+            0,
+            "Acme Robotics | Engineer: rejected, because you said so. Mail cannot change it"
+            " back, and `af jobs set a1b2c3d4 auto` undoes this.",
+        ),
+        ({"outcome": "not_found", "found": 0}, 0, "No application of yours begins with a1b2c3d4."),
+        ({"outcome": "ambiguous", "found": 3}, 0, "3 of your applications begin with a1b2c3d4."),
+        ({"outcome": "off", "found": 0}, 0, "Not set: off."),
+    ],
+)
+def test_the_owner_is_told_what_came_of_setting_a_status(
+    answer: dict[str, Any], code: int, says: str
+) -> None:
+    gateway = Gateway({"POST /jobs/status": (200, {"company": "", "role": ""} | answer)})
+    got, out, _ = run(gateway, "jobs", "set", "a1b2c3d4", "rejected")
+    assert (got, out[0].startswith(says)) == (code, True)
+    (request,) = gateway.requests
+    assert (request.method, request.url.path) == ("POST", "/jobs/status")
+    assert json.loads(request.content) == {"id_prefix": "a1b2c3d4", "status": "rejected"}
+
+
+def test_going_back_to_what_the_mail_says_sends_no_status() -> None:
+    gateway = Gateway(
+        {"POST /jobs/status": (200, {"outcome": "ok", "company": "Acme", "role": ""})}
+    )
+    out = run(gateway, "jobs", "set", "a1b2c3d4", "auto")[1]
+    assert out == ["Acme | (no role named): back to what its mail says."]
+    assert json.loads(gateway.requests[0].content) == {"id_prefix": "a1b2c3d4", "status": None}
+
+
+@pytest.mark.parametrize("given", ["a1b2", "zzzzzzzz", "a1b2c3d", "a1b2c3d4!"])
+def test_too_little_of_an_id_is_refused_before_anything_is_asked(
+    given: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gateway = Gateway({})
+    with pytest.raises(SystemExit) as refused:
+        run(gateway, "jobs", "set", given, "rejected")
+    assert refused.value.code == 2
+    assert "at least the first 8 characters" in capsys.readouterr().err
+    assert gateway.requests == []
+
+
+def test_a_status_that_is_not_one_is_refused_before_anything_is_asked(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    gateway = Gateway({})
+    with pytest.raises(SystemExit):
+        run(gateway, "jobs", "set", "a1b2c3d4", "hired")
+    assert "invalid choice" in capsys.readouterr().err
+    assert gateway.requests == []
 
 
 def test_a_tracker_that_is_off_says_how_it_is_switched_on() -> None:
@@ -101,7 +176,9 @@ def test_nothing_a_model_wrote_reaches_the_terminal_as_a_command_or_a_new_line()
     out = run(jobs(forged), "jobs")[1]
     assert len(out) == 5
     assert all(c.isprintable() for text in out for c in text)
-    assert out[0].startswith("Acme\\u001b[2J Globex  |  CEO  |  OFFER  |  Engineer\\u0007  |  ")
+    assert out[0].startswith(
+        "a1b2c3d4  Acme\\u001b[2J Globex  |  CEO  |  OFFER  |  Engineer\\u0007  |  "
+    )
 
 
 def test_a_worker_that_does_not_answer_about_the_jobs_is_an_error() -> None:

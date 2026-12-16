@@ -24,9 +24,12 @@ from apps.gateway.auth import TokenAuth
 from apps.worker.jobs_messages import (
     JobLine,
     JobsListed,
+    JobStatusSet,
     ListJobs,
     ReportOutcome,
     ReportWritten,
+    SetJobStatus,
+    SetOutcome,
 )
 from apps.worker.mail_digest_messages import (
     DigestRequest,
@@ -79,6 +82,8 @@ TOKENS = {Space.PERSONAL: "personal-" + "p" * 32, Space.SYNAPTION: "synaption-" 
 OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
 BRIEF = {"objective": "Triage the newest message."}
 AUTH_STATE = "state-" + "s" * 40
+# One application of the owner, as the gateway hands it on.
+APPLICATION = uuid.UUID("a1b2c3d4-0000-4000-8000-000000000001")
 REDIRECT = "http://127.0.0.1:53682"
 DRAFT, SEAL = "3fa9c2d1e0b4" + "a" * 52, "5ea1" + "0" * 60
 MADE_AT = datetime(2026, 12, 9, 21, 14, 3, tzinfo=UTC)
@@ -115,6 +120,7 @@ class FakeRuns:
         # What the space's worker answers to an authorisation of a mailbox.
         self.auth_begun: list[BeginMailboxAuth] = []
         self.auth_completed: list[CompleteMailboxAuth] = []
+        self.job_status_asked: list[SetJobStatus] = []
         self.begun = MailboxAuthBegun(
             state=AUTH_STATE,
             authorization_url="https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
@@ -217,6 +223,18 @@ class FakeRuns:
             raise ConnectionError("temporal is away")
         self.reports_asked.append(request)
         return ReportWritten(outcome=ReportOutcome.WRITTEN, applications=4)
+
+    async def set_job_status(self, request: SetJobStatus) -> JobStatusSet:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.job_status_asked.append(request)
+        return JobStatusSet(
+            outcome=SetOutcome.OK,
+            application_id=APPLICATION,
+            company="Acme Robotics",
+            role="Engineer",
+            found=1,
+        )
 
     async def mail_digest(self, request: DigestRequest) -> MailDigest:
         if self.fail:
@@ -362,6 +380,7 @@ ROUTES = [
     ("GET", "/audit/verify"),
     ("GET", "/status"),
     ("POST", "/jobs/export"),
+    ("POST", "/jobs/status"),
     ("GET", "/mail/shadow"),
     ("GET", "/mail/drafts/{draft_id}"),
     ("POST", "/mail/drafts/{draft_id}/send"),
@@ -1211,6 +1230,7 @@ async def test_what_the_agent_said_about_the_mail_is_asked_of_the_spaces_worker(
 
 async def test_the_job_applications_are_asked_of_the_personal_spaces_worker(api: Api) -> None:
     line = JobLine(
+        id=APPLICATION,
         company="Acme Robotics",
         role="Engineer",
         status=Status.INTERVIEW,
@@ -1240,6 +1260,46 @@ async def test_the_job_applications_are_asked_of_the_personal_spaces_worker(api:
     assert api.runs[Space.SYNAPTION].jobs_asked == []
     api.runs[Space.PERSONAL].fail = True
     away = await api.get("/jobs", space=Space.PERSONAL)
+    assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
+
+
+async def test_a_status_the_owner_sets_is_written_by_the_personal_spaces_worker(
+    api: Api,
+) -> None:
+    body = {"id_prefix": "a1b2c3d4", "status": "rejected"}
+    response = await api.post("/jobs/status", body, space=Space.PERSONAL)
+    assert response.status_code == 200
+    assert response.json() == {
+        "outcome": "ok",
+        "application_id": str(APPLICATION),
+        "company": "Acme Robotics",
+        "role": "Engineer",
+        "found": 1,
+    }
+    assert api.runs[Space.PERSONAL].job_status_asked == [
+        SetJobStatus(space=Space.PERSONAL, id_prefix="a1b2c3d4", status=Status.REJECTED)
+    ]
+    # No status at all means back to what the mail says.
+    await api.post("/jobs/status", {"id_prefix": "a1b2c3d4"}, space=Space.PERSONAL)
+    assert api.runs[Space.PERSONAL].job_status_asked[-1].status is None
+    # Too little of an id, an id that is no id, and a status that is not one.
+    for refused in (
+        {"id_prefix": "a1b2", "status": "rejected"},
+        {"id_prefix": "zzzzzzzz", "status": "rejected"},
+        {"id_prefix": "a1b2c3d4", "status": "hired"},
+        {"id_prefix": "a1b2c3d4", "status": "rejected", "extra": 1},
+    ):
+        answer = await api.post("/jobs/status", refused, space=Space.PERSONAL)
+        assert answer.status_code == 422, refused
+    # The other space has no tracker, and its worker is not asked.
+    elsewhere = await api.post("/jobs/status", body, space=Space.SYNAPTION)
+    assert (elsewhere.status_code, elsewhere.json()) == (
+        404,
+        {"detail": "this space has no job tracker"},
+    )
+    assert api.runs[Space.SYNAPTION].job_status_asked == []
+    api.runs[Space.PERSONAL].fail = True
+    away = await api.post("/jobs/status", body, space=Space.PERSONAL)
     assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
 
 
