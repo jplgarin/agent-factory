@@ -202,6 +202,33 @@ def test_the_latest_news_comes_first_and_approaches_stand_apart() -> None:
     assert (made.summary.approaches, made.summary.unread, made.summary.total) == (1, 5, 2)
 
 
+def test_a_status_the_owner_set_is_the_rows_status_and_is_marked_as_his() -> None:
+    """Some things never arrive by mail. What he said wins, and mail that came after he
+    said it marks the row for him to look at again."""
+    told = application(
+        ACME,
+        message(JobEvent.APPLICATION_CONFIRMATION, 3),
+        owner_status=Status.REJECTED,
+        owner_status_at=NOW - timedelta(days=2),
+    )
+    (row,) = report(told).applications
+    assert (row.status, row.set_by_owner, row.needs_review) == (Status.REJECTED, True, False)
+
+    after = application(
+        GLOBEX,
+        message(JobEvent.APPLICATION_CONFIRMATION, 3),
+        message(JobEvent.INTERVIEW_INVITE, 1),
+        company="Globex",
+        owner_status=Status.REJECTED,
+        owner_status_at=NOW - timedelta(days=2),
+    )
+    (later,) = report(after).applications
+    assert (later.status, later.set_by_owner, later.needs_review) == (Status.REJECTED, True, True)
+    # Without a word from him the messages decide, as before.
+    (plain,) = report(application(ACME, message(JobEvent.INTERVIEW_INVITE, 1))).applications
+    assert (plain.status, plain.set_by_owner) == (Status.INTERVIEW, False)
+
+
 def test_an_application_or_a_message_marked_to_check_is_marked_in_its_row() -> None:
     marked = application(ACME, message(JobEvent.APPLICATION_SENT, 1), needs_review=True)
     doubtful = application(

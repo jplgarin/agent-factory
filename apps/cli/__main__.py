@@ -130,11 +130,18 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("mailbox_id", help="for example personal_icloud")
     commands.add_parser("mailboxes", help="how each mailbox of the space is doing")
     jobs = commands.add_parser("jobs", help="your job applications and how each one stands")
-    jobs.add_argument(
-        "action",
-        nargs="?",
-        choices=["export"],
-        help="export: write the Excel report into your reports folder now",
+    job = jobs.add_subparsers(dest="action")
+    job.add_parser("export", help="write the Excel report into your reports folder now")
+    status_set = job.add_parser(
+        "set", help="say how one application stands, whatever its mail says"
+    )
+    status_set.add_argument(
+        "id", type=_application_id, help="the id at the start of the application's line"
+    )
+    status_set.add_argument(
+        "status",
+        choices=[*_JOB_STATUS, "auto"],
+        help="auto: go back to what the mail says",
     )
     digest = commands.add_parser(
         "digest", help="a day of your mail: what needs you, what was filed"
@@ -204,6 +211,9 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "POST", f"/mailboxes/{args.mailbox_id}/check", None
     if args.command == "jobs" and args.action == "export":
         return "POST", "/jobs/export", None
+    if args.command == "jobs" and args.action == "set":
+        wanted = None if args.status == "auto" else args.status
+        return "POST", "/jobs/status", {"id_prefix": args.id, "status": wanted}
     if args.command == "jobs":
         return "GET", "/jobs", None
     if args.command == "digest":
@@ -378,6 +388,21 @@ _TRIAGE_REASONS = {
 }
 
 
+# How much of an application's id names it, as the gateway asks for it.
+_ID_CHARS = 8
+
+
+def _application_id(given: str) -> str:
+    """The id of an application as the owner types it: the start of the id `af jobs`
+    prints, long enough to be his and not another's."""
+    if not re.fullmatch(r"[0-9a-fA-F-]+", given) or len(given) < _ID_CHARS:
+        raise argparse.ArgumentTypeError(
+            f"an application is named by at least the first {_ID_CHARS} characters of the"
+            " id that `af jobs` prints at the start of its line"
+        )
+    return given
+
+
 _JOB_STATUS = {
     "applied": "applied",
     "acknowledged": "application confirmed",
@@ -408,6 +433,28 @@ _JOB_REPORT = {
 }
 
 
+def _job_status_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
+    """What came of saying how one application stands."""
+    outcome = answer["outcome"]
+    if outcome == "not_found":
+        return [f"No application of yours begins with {args.id}. `af jobs` lists them."]
+    if outcome == "ambiguous":
+        return [
+            f"{answer['found']} of your applications begin with {args.id}. Type more of the id."
+        ]
+    if outcome != "ok":
+        return [f"Not set: {outcome}."]
+    company = _one_line(answer["company"]) or "(no company named)"
+    role = _one_line(answer["role"]) or "(no role named)"
+    if args.status == "auto":
+        return [f"{company} | {role}: back to what its mail says."]
+    said = _JOB_STATUS.get(args.status) or args.status
+    return [
+        f"{company} | {role}: {said}, because you said so. Mail cannot change it back,"
+        " and `af jobs set {0} auto` undoes this.".format(args.id)
+    ]
+
+
 def _jobs_lines(answer: dict[str, Any]) -> list[str]:
     """The applications on record, for a person to read. Company, role, link and next
     step are a model's words about mail somebody else wrote."""
@@ -419,14 +466,25 @@ def _jobs_lines(answer: dict[str, Any]) -> list[str]:
         )
     for job in answer["lines"]:
         status = _JOB_STATUS.get(job["status"]) or str(job["status"])
+        if job.get("set_by_owner"):
+            status += " (you said so)"
         check = "  CHECK THIS ONE" if job["needs_review"] else ""
         company = _one_line(job["company"]) or "(no company named)"
         role = _one_line(job["role"]) or "(no role named)"
-        lines.append(f"{company}  |  {role}  |  {status}{check}")
+        # The id is how he names this application to `af jobs set`. A gateway older
+        # than this command sends none.
+        short = str(job.get("id", ""))[:_ID_CHARS]
+        lines.append(
+            f"{short}  {company}  |  {role}  |  {status}{check}"
+            if short
+            else f"{company}  |  {role}  |  {status}{check}"
+        )
         lines.append(
             f"    applied {job['applied_at'][:10]}, last news {job['last_at'][:10]},"
             f" {job['messages']} message(s)"
         )
+        if job.get("news_since"):
+            lines.append("    mail about it arrived after you set that status")
         if job["next_step"]:
             lines.append(f"    next: {_one_line(job['next_step'])}")
         if job["link"]:
@@ -738,6 +796,8 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         return [_outcome_line(answer)]
     if args.command == "jobs" and args.action == "export":
         return [_JOB_REPORT.get(answer["outcome"]) or f"Not written: {answer['outcome']}."]
+    if args.command == "jobs" and args.action == "set":
+        return _job_status_lines(args, answer)
     if args.command == "audit":
         return _audit_lines(answer)
     if args.command == "status":

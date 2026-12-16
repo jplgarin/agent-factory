@@ -648,6 +648,15 @@ class JobApplicationRow(Base):
             " AND char_length(company_key) <= 120 AND char_length(role_key) <= 120",
             name="lengths",
         ),
+        CheckConstraint(
+            "owner_status IS NULL OR owner_status IN ('applied', 'acknowledged',"
+            " 'assessment', 'interview', 'offer', 'rejected', 'no_response')",
+            name="owner_status_known",
+        ),
+        CheckConstraint(
+            "(owner_status IS NULL) = (owner_status_at IS NULL)",
+            name="owner_status_together",
+        ),
         Index(None, "space", "company_key"),
     )
 
@@ -659,6 +668,10 @@ class JobApplicationRow(Base):
     company_key: Mapped[str] = mapped_column(Text)
     role_key: Mapped[str] = mapped_column(Text)
     needs_review: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # What the owner said this application is, which wins over what the messages say,
+    # and when he said it. NULL in both: he has said nothing (migration 0021).
+    owner_status: Mapped[str | None] = mapped_column(Text)
+    owner_status_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
 
 

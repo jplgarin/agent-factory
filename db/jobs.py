@@ -13,14 +13,14 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, text, tuple_, update
+from sqlalchemy import Text, and_, cast, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from core.domain.space import Space
 from core.jobs.reading import JobEvent, Reading
-from core.jobs.track import Known, Party
+from core.jobs.track import Known, Party, Status
 from core.mail.models import MessageMeta
 from db.mail import MESSAGE_COLUMNS, as_meta
 from db.models import JobApplicationRow, JobMailRow, JobScanRow, MailMessageRow
@@ -287,6 +287,54 @@ async def thread_application(
     )
 
 
+async def set_owner_status(
+    conn: AsyncConnection,
+    space: Space,
+    id_prefix: str,
+    status: Status | None,
+    *,
+    now: datetime,
+) -> tuple[UUID | None, int]:
+    """Write the status the owner gave one application, or clear it with None, and
+    return which application it was. `id_prefix` is the start of an application's id, as
+    the owner reads it off his list. The count says how many applications begin with it:
+    nothing is written unless it is exactly one."""
+    rows = await conn.execute(
+        select(JobApplicationRow.id)
+        .where(
+            JobApplicationRow.space == space,
+            cast(JobApplicationRow.id, Text).startswith(id_prefix.lower()),
+        )
+        .limit(2)
+    )
+    found = [row.id for row in rows]
+    if len(found) != 1:
+        return None, len(found)
+    await conn.execute(
+        update(JobApplicationRow)
+        .where(JobApplicationRow.space == space, JobApplicationRow.id == found[0])
+        .values(
+            owner_status=None if status is None else status.value,
+            owner_status_at=None if status is None else now,
+        )
+    )
+    return found[0], 1
+
+
+async def named_application(
+    conn: AsyncConnection, space: Space, application_id: UUID
+) -> tuple[str, str] | None:
+    """The company and role of one application, as a model wrote them."""
+    row = (
+        await conn.execute(
+            select(JobApplicationRow.company, JobApplicationRow.role).where(
+                JobApplicationRow.space == space, JobApplicationRow.id == application_id
+            )
+        )
+    ).first()
+    return None if row is None else (row.company, row.role)
+
+
 async def applications_of(conn: AsyncConnection, space: Space, company_key: str) -> list[Known]:
     """The applications on record at one company, the first made first."""
     rows = await conn.execute(
@@ -444,6 +492,9 @@ class JobApplication:
     role: str
     needs_review: bool
     messages: tuple[JobMessage, ...]
+    # What the owner said this application is, and when, if he has said anything.
+    owner_status: Status | None = None
+    owner_status_at: datetime | None = None
 
 
 def _message(row: Any) -> JobMessage:
@@ -480,6 +531,8 @@ async def tracked(
             JobApplicationRow.company,
             JobApplicationRow.role,
             JobApplicationRow.needs_review,
+            JobApplicationRow.owner_status,
+            JobApplicationRow.owner_status_at,
         )
         .where(JobApplicationRow.space == space)
         .order_by(JobApplicationRow.created_at, JobApplicationRow.id)
@@ -531,6 +584,8 @@ async def tracked(
             role=row.role,
             needs_review=row.needs_review,
             messages=tuple(of.get(row.id, ())),
+            owner_status=Status(row.owner_status) if row.owner_status else None,
+            owner_status_at=row.owner_status_at,
         )
         for row in applications
     ]

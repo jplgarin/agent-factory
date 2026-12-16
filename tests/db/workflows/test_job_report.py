@@ -16,10 +16,18 @@ from apps.gateway.runs import TemporalRuns
 from apps.shared.job_tracker import JobTracking
 from apps.shared.space_config import ConfigFileError
 from apps.worker import jobs as jobs_module
-from apps.worker.jobs_messages import ListJobs, ReportOutcome, ReportWritten
+from apps.worker.jobs_messages import (
+    ID_PREFIX_CHARS,
+    ListJobs,
+    ReportOutcome,
+    ReportWritten,
+    SetJobStatus,
+    SetOutcome,
+)
 from apps.worker.mail_triage_messages import TriageOutcome
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
+from core.jobs.track import Status
 from integrations.sheets.job_workbook import APPLICATIONS, FILE_NAME, ID, NOTES, open_marker
 from tests.db.workflows.conftest import Harness, MailAuth
 from tests.db.workflows.test_job_tracker import READER, WORKDAY, read, track
@@ -193,6 +201,32 @@ async def test_a_report_that_cannot_be_written_now_does_not_stop_the_tracker(
     monkeypatch.setattr(jobs_module, "write", broken)
     tracked = await track(harness, box)
     assert (tracked.outcome, tracked.report) == (TriageOutcome.OK, ReportOutcome.FAILED)
+
+
+async def test_a_status_the_owner_set_is_in_the_report_marked_as_his(
+    harness: Harness, mail_auth: MailAuth, box: str
+) -> None:
+    company = await an_application(harness, mail_auth, box)
+    assert (await track(harness, box)).report is ReportOutcome.WRITTEN
+    assert lines(mail_auth, company)[0]["Status"] == "Received by them"
+    (found,) = [
+        line
+        for line in (await mail_auth.jobs.listed(ListJobs(space=harness.space))).lines
+        if line.company == company
+    ]
+    said = await mail_auth.jobs.set_status(
+        SetJobStatus(
+            space=harness.space,
+            id_prefix=str(found.id)[:ID_PREFIX_CHARS],
+            status=Status.REJECTED,
+        )
+    )
+    assert said.outcome is SetOutcome.OK
+    runs = TemporalRuns(harness.client, harness.space)
+    assert (await runs.write_job_report(ListJobs(space=harness.space))).outcome is (
+        ReportOutcome.WRITTEN
+    )
+    assert lines(mail_auth, company)[0]["Status"] == "Rejected (you said so)"
 
 
 async def test_the_owner_has_the_report_written_when_he_asks(

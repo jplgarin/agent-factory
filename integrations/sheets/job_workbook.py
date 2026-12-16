@@ -78,7 +78,7 @@ _OWN_FILL = PatternFill("solid", start_color="E2EFDA")
 _WIDTHS = {
     "Company": 26,
     "Role": 34,
-    "Status": 18,
+    "Status": 24,
     "Next step": 40,
     "Tracking link": 46,
     "Link": 46,
@@ -239,7 +239,7 @@ def _applications(sheet: Worksheet, report: Report, kept: Kept) -> None:
         values = (
             row.company or "(no company named)",
             row.role or "(no role named)",
-            STATUS_WORDS[row.status],
+            STATUS_WORDS[row.status] + (" (you said so)" if row.set_by_owner else ""),
             row.responded,
             EVENT_WORDS[row.response] if row.response else "",
             row.applied_on,

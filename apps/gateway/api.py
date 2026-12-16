@@ -18,7 +18,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import Runs
-from apps.worker.jobs_messages import TRACKED_SPACES, JobsListed, ListJobs, ReportWritten
+from apps.worker.jobs_messages import (
+    ID_PREFIX_CHARS,
+    TRACKED_SPACES,
+    JobsListed,
+    JobStatusSet,
+    ListJobs,
+    ReportWritten,
+    SetJobStatus,
+)
 from apps.worker.mail_digest_messages import (
     MAX_SHADOW_LINES,
     DigestRequest,
@@ -53,6 +61,7 @@ from core.domain.budget import Budget
 from core.domain.mail import MAILBOX_ID_PATTERN
 from core.domain.space import Space
 from core.domain.task import Task, TaskOrigin, TaskStatus
+from core.jobs.track import Status
 from core.orchestration.brief import TaskBrief
 from core.orchestration.registry import AgentRegistry
 from db.approvals import ApprovalConflictError, ApprovalNotFoundError
@@ -117,6 +126,15 @@ class DecisionOut(_Body):
     approval: ApprovalView
     # False when no run was there to hear the decision: it had ended already.
     delivered: bool
+
+
+class SetJobStatusBody(_Body):
+    """What the owner says one of his applications is. The id is the start of the
+    application's id, as `af jobs` prints it; no status at all clears what he said and
+    hands the application back to its mail."""
+
+    id_prefix: str = Field(min_length=ID_PREFIX_CHARS, max_length=36, pattern=r"^[0-9a-fA-F-]+$")
+    status: Status | None = None
 
 
 class MailboxAuthStartIn(_Body):
@@ -549,6 +567,25 @@ async def export_jobs(gateway: Caller) -> ReportWritten:
         return await gateway.runs.write_job_report(ListJobs(space=gateway.space))
     except Exception:
         log.exception("job_report_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.post("/jobs/status")
+async def set_job_status(gateway: Caller, request: SetJobStatusBody) -> JobStatusSet:
+    """Write the status the owner gives one of his applications, which wins over what
+    its mail says, or clear it with no status at all. The application is named by the
+    start of its id, as `af jobs` prints it. The answer says whether exactly one
+    application begins with that. `404` in a space that has no job tracker."""
+    if gateway.space not in TRACKED_SPACES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this space has no job tracker")
+    try:
+        return await gateway.runs.set_job_status(
+            SetJobStatus(space=gateway.space, id_prefix=request.id_prefix, status=request.status)
+        )
+    except Exception:
+        log.exception("job_status_unanswered", space=gateway.space.value)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
         ) from None
