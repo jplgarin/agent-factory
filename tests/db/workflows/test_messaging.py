@@ -6,12 +6,15 @@ shadow mode carries nothing; a day has one brief however often a schedule starts
 whose end nobody knows is not made again; and nothing anybody wrote reaches the message.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import suppress
 from datetime import date, timedelta
 from typing import cast
 from uuid import uuid4
 
 import asyncpg
 import pytest
+from temporalio.service import RPCError
 
 from apps.gateway.runs import TemporalRuns
 from apps.shared.messaging import Messaging
@@ -227,9 +230,25 @@ async def test_the_brief_goes_through_the_spaces_own_workflow(
     assert read.lines[0].covers == covers
 
 
+@pytest.fixture
+async def clean_schedules(harness: Harness) -> AsyncIterator[Harness]:
+    """A harness whose namespace is left without a brief schedule.
+
+    The namespace outlives one test, and another test lists every schedule in it and
+    compares the list exactly. A schedule one of these tests made must not outlive it,
+    however the test ended.
+    """
+    try:
+        yield harness
+    finally:
+        with suppress(RPCError):
+            await harness.client.get_schedule_handle(BRIEF_SCHEDULE).delete()
+
+
 async def test_a_space_whose_channel_is_off_has_no_morning_schedule(
-    harness: Harness, mail_auth: MailAuth
+    clean_schedules: Harness, mail_auth: MailAuth
 ) -> None:
+    harness = clean_schedules
     changes = await set_up_brief_schedule(
         harness.client, mail_auth.space, lambda: mail_auth.channel_settings[0]
     )
@@ -240,8 +259,9 @@ async def test_a_space_whose_channel_is_off_has_no_morning_schedule(
 
 
 async def test_switching_the_channel_on_gives_the_space_its_morning_schedule(
-    harness: Harness, mail_auth: MailAuth
+    clean_schedules: Harness, mail_auth: MailAuth
 ) -> None:
+    harness = clean_schedules
     mail_auth.channel_settings[0] = on()
     changes = await set_up_brief_schedule(
         harness.client, mail_auth.space, lambda: mail_auth.channel_settings[0]
