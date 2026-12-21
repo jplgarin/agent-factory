@@ -74,14 +74,18 @@ def upgrade() -> None:
             " AND (state = 'done') = (finished_at IS NOT NULL)",
             name=op.f("ck_outbound_messages_done_iff_outcome"),
         ),
-        sa.CheckConstraint("attempts BETWEEN 0 AND 100", name=op.f("ck_outbound_messages_attempts")),
+        sa.CheckConstraint(
+            "attempts BETWEEN 0 AND 100", name=op.f("ck_outbound_messages_attempts")
+        ),
         sa.CheckConstraint(
             "char_length(text) <= 4000 AND coalesce(char_length(detail), 0) <= 200",
             name=op.f("ck_outbound_messages_lengths"),
         ),
         sa.PrimaryKeyConstraint("space", "id", name=op.f("pk_outbound_messages")),
         # One morning is told once.
-        sa.UniqueConstraint("space", "kind", "covers", name=op.f("uq_outbound_messages_space_kind_covers")),
+        sa.UniqueConstraint(
+            "space", "kind", "covers", name=op.f("uq_outbound_messages_space_kind_covers")
+        ),
     )
     op.create_index(
         op.f("ix_outbound_messages_space_created_at"),
