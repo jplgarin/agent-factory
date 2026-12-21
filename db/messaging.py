@@ -13,6 +13,7 @@ This is the same rule the tool journal keeps for a tool that is not idempotent
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, func, select, update
@@ -50,13 +51,15 @@ class Attempt:
         return self.outcome is None
 
 
-def _attempt(row: OutboundMessageRow) -> Attempt:
+def _attempt(row: Any) -> Attempt:
+    """One row as the record has it. The connection is a core one, so a row is its
+    columns and `text` is the column's own name."""
     return Attempt(
         id=row.id,
         channel=Channel(row.channel),
         kind=row.kind,
         covers=row.covers,
-        text=row.text_,
+        text=row.text,
         attempts=row.attempts,
         outcome=Outcome(row.outcome) if row.outcome else None,
         detail=row.detail,
@@ -111,7 +114,7 @@ async def _one(conn: AsyncConnection, space: Space, *, kind: str, covers: date) 
             )
         )
     )
-    return _attempt(rows.one()[0])
+    return _attempt(rows.one())
 
 
 async def start_attempt(conn: AsyncConnection, space: Space, message_id: UUID) -> int:
@@ -185,4 +188,4 @@ async def recent_messages(conn: AsyncConnection, space: Space, limit: int) -> li
         .order_by(OutboundMessageRow.created_at.desc(), OutboundMessageRow.id)
         .limit(limit)
     )
-    return [_attempt(row[0]) for row in rows]
+    return [_attempt(row) for row in rows]

@@ -6,7 +6,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -68,6 +68,12 @@ from apps.worker.mailbox_messages import (
     MailboxAuthResult,
 )
 from apps.worker.messages import ApprovalDecision, RunRequest
+from apps.worker.messaging_messages import (
+    BriefSent,
+    RecentMessages,
+    SendBrief,
+    WhatWasSaid,
+)
 from core.audit.chain import ChainHead
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
@@ -75,6 +81,7 @@ from core.jobs.reading import JobEvent
 from core.jobs.track import Status
 from core.mail.models import SyncPhase
 from core.mail.triage import Category, TriageState, Verdict
+from core.messaging.models import Channel, Outcome
 from db.engine import create_engine
 from db.pauses import is_paused
 from tests.db import seeds
@@ -125,6 +132,8 @@ class FakeRuns:
         self.auth_completed: list[CompleteMailboxAuth] = []
         self.job_status_asked: list[SetJobStatus] = []
         self.merges_asked: list[MergeApplications] = []
+        self.briefs_asked: list[SendBrief] = []
+        self.said_asked: list[RecentMessages] = []
         self.begun = MailboxAuthBegun(
             state=AUTH_STATE,
             authorization_url="https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
@@ -270,6 +279,23 @@ class FakeRuns:
         self.shadow_asked.append(request)
         return self.shadowed
 
+    async def send_brief(self, request: SendBrief) -> BriefSent:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.briefs_asked.append(request)
+        return BriefSent(
+            outcome=Outcome.SHADOW if request.dry_run else Outcome.SENT,
+            channel=Channel.TELEGRAM,
+            covers=date(2026, 12, 21),
+            text="Mail of 2026-12-21.",
+        )
+
+    async def what_was_said(self, request: RecentMessages) -> WhatWasSaid:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.said_asked.append(request)
+        return WhatWasSaid(space=request.space, channel=Channel.TELEGRAM, shadow=True)
+
     async def show_draft(self, request: ShowDraft) -> DraftShown:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -398,6 +424,8 @@ ROUTES = [
     ("GET", "/mail/drafts"),
     ("GET", "/mail/triage"),
     ("GET", "/mail/digest"),
+    ("POST", "/brief"),
+    ("GET", "/brief"),
     ("GET", "/jobs"),
     ("GET", "/audit/verify"),
     ("GET", "/status"),
@@ -1324,6 +1352,32 @@ async def test_a_status_the_owner_sets_is_written_by_the_personal_spaces_worker(
     api.runs[Space.PERSONAL].fail = True
     away = await api.post("/jobs/status", body, space=Space.PERSONAL)
     assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
+
+
+async def test_looking_at_the_brief_is_not_saying_it(api: Api) -> None:
+    looked = await api.post("/brief?dry_run=true", None, space=Space.PERSONAL)
+    assert looked.status_code == 200
+    assert looked.json()["outcome"] == "shadow"
+    assert api.runs[Space.PERSONAL].briefs_asked == [SendBrief(space=Space.PERSONAL, dry_run=True)]
+    said = await api.post("/brief", None, space=Space.PERSONAL)
+    assert (said.status_code, said.json()["outcome"]) == (200, "sent")
+    assert api.runs[Space.PERSONAL].briefs_asked[-1].dry_run is False
+    # Each space asks its own worker and no other.
+    await api.post("/brief", None, space=Space.SYNAPTION)
+    assert len(api.runs[Space.SYNAPTION].briefs_asked) == 1
+    api.runs[Space.PERSONAL].fail = True
+    away = await api.post("/brief", None, space=Space.PERSONAL)
+    assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
+
+
+async def test_what_the_channel_has_done_is_read_from_the_spaces_worker(api: Api) -> None:
+    read = await api.get("/brief?limit=5", space=Space.PERSONAL)
+    assert read.status_code == 200
+    assert read.json()["channel"] == "telegram"
+    assert api.runs[Space.PERSONAL].said_asked == [RecentMessages(space=Space.PERSONAL, limit=5)]
+    assert (await api.get("/brief?limit=0", space=Space.PERSONAL)).status_code == 422
+    api.runs[Space.PERSONAL].fail = True
+    assert (await api.get("/brief", space=Space.PERSONAL)).status_code == 503
 
 
 async def test_a_join_of_applications_only_happens_when_the_owner_asks_for_it(

@@ -2,6 +2,7 @@ from datetime import time
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from apps.shared.messaging import DEFAULT_BRIEF_AT, OFF, Messaging, load_messaging
 from apps.shared.space_config import ConfigFileError
@@ -117,5 +118,5 @@ def test_nothing_of_the_file_reaches_the_message_of_an_error(tmp_path: Path) -> 
 
 def test_the_settings_cannot_be_changed_once_read() -> None:
     read = Messaging()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError, match=r"[Ff]rozen"):
         read.enabled = True  # type: ignore[misc]
