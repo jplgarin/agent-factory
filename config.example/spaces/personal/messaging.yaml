@@ -1,0 +1,25 @@
+# How this space tells its owner things (docs/MESSAGING.md).
+#
+# Without this file the space says nothing. With it, it starts in shadow mode: every
+# message is built and recorded and carried nowhere, and `af brief sent` is how you read
+# what would have been sent. Turn `shadow` off when what it says is what you want.
+#
+# The token of the bot is not here. It is a secret and lives in `.env`, as
+# AF_TELEGRAM_TOKEN_PERSONAL.
+
+enabled: false
+
+# telegram or whatsapp. One bot per space: a token one worker holds must not reach the
+# other space.
+channel: telegram
+
+# Where the messages go. For Telegram this is your chat id, which is a whole number, not
+# a username. For WhatsApp it is a telephone number as +441632960123.
+to: ""
+
+# While this is on nothing is carried anywhere.
+shadow: true
+
+# When the morning brief goes, on London's clock, which is the clock a day of mail is
+# counted on. This one is read when the worker starts, so changing it takes a `make up`.
+brief_at: "08:00"

@@ -57,6 +57,13 @@ from apps.worker.mail_send_messages import (
 from apps.worker.mail_triage_messages import MAX_LISTED, ListTriage, TriageListed
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
 from apps.worker.messages import ApprovalDecision, RunRequest
+from apps.worker.messaging_messages import (
+    MAX_SHOWN,
+    BriefSent,
+    RecentMessages,
+    SendBrief,
+    WhatWasSaid,
+)
 from core.audit.chain import verify_chain
 from core.domain.approval import ApprovalStatus
 from core.domain.budget import Budget
@@ -630,6 +637,43 @@ async def mail_digest(gateway: Caller, now: bool = False) -> MailDigest:
             status.HTTP_503_SERVICE_UNAVAILABLE, {"outcome": SendOutcome.NOT_CONFIGURED.value}
         )
     return digest
+
+
+@router.post("/brief")
+async def owner_brief(gateway: Caller, dry_run: bool = False) -> BriefSent:
+    """Say the owner's brief of the last whole day through the channel his space has
+    switched on, which is what the morning schedule does.
+
+    With `dry_run` the brief is built and given back and nothing is recorded or carried:
+    looking at it is not saying it. Without it, four things still stand in the way and
+    the answer says which one: the channel switched off, shadow mode, a day that already
+    had its brief, and the day's limit. Nothing here can send a second brief for a day.
+    """
+    try:
+        return await gateway.runs.send_brief(SendBrief(space=gateway.space, dry_run=dry_run))
+    except Exception:
+        log.exception("brief_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.get("/brief")
+async def owner_messages(
+    gateway: Caller, limit: Annotated[int, Query(ge=1, le=MAX_SHOWN)] = MAX_SHOWN
+) -> WhatWasSaid:
+    """What the channel to the owner has done in this space, the latest first: the day
+    each message was about, how the attempt ended, and the message as it was built.
+
+    It is what shadow mode is read with: while a space is in shadow mode every brief is
+    here and none of them was carried anywhere."""
+    try:
+        return await gateway.runs.what_was_said(RecentMessages(space=gateway.space, limit=limit))
+    except Exception:
+        log.exception("messages_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
 
 
 @router.get("/mail/shadow")

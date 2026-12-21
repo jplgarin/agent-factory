@@ -165,6 +165,14 @@ def _parser() -> argparse.ArgumentParser:
         "--now", action="store_true", help="today so far, and not the last whole day"
     )
 
+    brief = commands.add_parser(
+        "brief", help="the short message Synora sends you in the morning, and what it has sent"
+    )
+    briefs = brief.add_subparsers(dest="action", required=True)
+    briefs.add_parser("show", help="build today's brief and show it, sending nothing")
+    briefs.add_parser("sent", help="what the channel has done, the latest first")
+    briefs.add_parser("now", help="say the brief now, as the morning schedule would")
+
     mail = commands.add_parser(
         "mail", help="see how your mail was sorted and the drafts in your mailboxes, and send one"
     )
@@ -237,6 +245,12 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "GET", "/jobs", None
     if args.command == "digest":
         return "GET", "/mail/digest?now=true" if args.now else "/mail/digest", None
+    if args.command == "brief" and args.action == "sent":
+        return "GET", "/brief", None
+    if args.command == "brief":
+        # `show` builds it and carries nothing. `now` goes through everything that stands
+        # between a schedule and a message, and the answer says what stopped it.
+        return "POST", f"/brief?dry_run={'true' if args.action == 'show' else 'false'}", None
     if args.command == "mail" and args.action == "shadow":
         return "GET", f"/mail/shadow?limit={args.limit}", None
     if args.command == "mail" and args.action == "triage":
@@ -582,6 +596,57 @@ def _one_line(text: str | None) -> str:
     return _visible(text or "").replace("\n", " ").replace("\t", " ")
 
 
+# What each ending of an attempt means, in words the owner can act on.
+_OUTCOMES = {
+    "sent": "sent",
+    "shadow": "recorded, not sent (shadow mode is on)",
+    "not_configured": "nothing was sent: the channel is switched off in messaging.yaml",
+    "day_limit_reached": "nothing was sent: as many messages went today as a day allows",
+    "refused": "the provider refused it",
+    "unreachable": "the provider could not be reached",
+    "outcome_unknown": "a call never came back, so whether it arrived is not known."
+    " It was not sent again",
+}
+
+
+def _brief_lines(answer: dict[str, Any]) -> list[str]:
+    """What was said, or would have been. The text is the system's own words about
+    counts, so it is printed as it is."""
+    lines = [_one_line(part) for part in answer.get("text", "").split("\n")]
+    outcome = _OUTCOMES.get(answer["outcome"], answer["outcome"])
+    lines += [RULE, outcome if not answer.get("already") else f"{outcome} (said earlier)"]
+    if answer.get("detail"):
+        lines.append(f"    {_one_line(answer['detail'])}")
+    if answer["outcome"] == "shadow" and not answer.get("already"):
+        lines.append("Turn shadow off in messaging.yaml when what it says is what you want.")
+    return lines
+
+
+def _said_lines(answer: dict[str, Any]) -> list[str]:
+    """What the channel of this space has done."""
+    if not answer["configured"]:
+        return [
+            "No channel: this space has no messaging.yaml, or it is switched off.",
+            "See docs/MESSAGING.md for what goes in it.",
+        ]
+    where = f"{answer['channel']}, {'shadow mode' if answer['shadow'] else 'sending'}"
+    lines = [
+        f"{where}. {answer['sent_today']} of {answer['day_limit']} messages sent in the last day."
+    ]
+    if not answer["lines"]:
+        return [*lines, "Nothing said yet."]
+    for said in answer["lines"]:
+        outcome = _OUTCOMES.get(said["outcome"] or "", said["outcome"] or "not finished")
+        tries = f", {said['attempts']} tries" if said["attempts"] > 1 else ""
+        lines.append(f"{said['covers']}  {said['kind']}  {outcome}{tries}")
+        if said.get("detail"):
+            lines.append(f"    {_one_line(said['detail'])}")
+        for part in said["text"].split("\n"):
+            if part.strip():
+                lines.append(f"    {_one_line(part)}")
+    return lines
+
+
 def _digest_message(line: dict[str, Any]) -> list[str]:
     sender = _one_line(line.get("sender") or "(no longer in the copy)")
     lines = [
@@ -869,6 +934,10 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         return _jobs_lines(answer)
     if args.command == "digest":
         return _digest_lines(answer)
+    if args.command == "brief" and args.action == "sent":
+        return _said_lines(answer)
+    if args.command == "brief":
+        return _brief_lines(answer)
     if args.command == "mail" and args.action == "shadow":
         return [text for line in answer["lines"] for text in _shadow_lines(line)] or [
             "nothing is on record as only recorded in shadow mode"
