@@ -1,0 +1,78 @@
+"""What the system says to its owner, and through what.
+
+The owner is told things: his mail of the day, and in time whatever else a space is asked
+to watch. What is said and how it is carried are kept apart on purpose.
+
+A `Brief` is the thing itself, as numbers and short lines. It is not text. Two channels
+cannot take the same text: Telegram takes a message written freely, and WhatsApp, outside
+the day its owner last wrote, takes an approved template whose holes may not hold a line
+break. A brief that was built as a block of text would have to be written again for the
+second channel; built as data, each channel renders what it can carry.
+
+Nothing here reaches a provider by itself. The channel is a platform-owned interface and
+no agent is given a tool for it: there is no tool to deny, so a run that has read somebody
+else's mail cannot write to the owner however it is talked into trying.
+"""
+
+from datetime import date
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+# How many short lines about what needs the owner are carried. Beyond this the brief says
+# how many were left out, because a message he does not read is worse than a shorter one.
+MAX_ATTENTION_LINES = 5
+# One of those lines. Long enough for a mailbox and what is wrong with it.
+MAX_LINE_CHARS = 120
+# What a whole rendered message may run to. Telegram refuses more than 4096 characters.
+MAX_MESSAGE_CHARS = 3500
+
+
+class Channel(StrEnum):
+    """Where a message to the owner goes."""
+
+    TELEGRAM = "telegram"
+    WHATSAPP = "whatsapp"
+
+
+class Outcome(StrEnum):
+    """How an attempt to say something to the owner ended."""
+
+    SENT = "sent"
+    # The space is in shadow mode: the message was recorded and carried nowhere.
+    SHADOW = "shadow"
+    # The channel is not configured for this space: no token, no destination.
+    NOT_CONFIGURED = "not_configured"
+    # As many messages were sent today as a day allows.
+    DAY_LIMIT_REACHED = "day_limit_reached"
+    # The provider refused it. The reason is stored next to this word.
+    REFUSED = "refused"
+    # The provider could not be reached.
+    UNREACHABLE = "unreachable"
+    # The provider was called and the answer never arrived. Whether it went out is not
+    # known, so it is not sent again: see docs/MESSAGING.md.
+    OUTCOME_UNKNOWN = "outcome_unknown"
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Brief(_Model):
+    """One morning's worth of what the owner's mail did, as data.
+
+    The counts come from the record and not from a model. Nothing a sender wrote is in
+    here: no address, no subject, no summary. A provider that carries this learns that the
+    owner had mail, and nothing about who wrote it or what it said. That is a decision and
+    not an oversight ([docs/MESSAGING.md](../../docs/MESSAGING.md)).
+    """
+
+    day: date
+    sorted_today: int = Field(ge=0)
+    waiting_for_reply: int = Field(ge=0)
+    urgent: int = Field(ge=0)
+    # What the owner has to do something about, in the system's own words: a mailbox that
+    # needs authorising again, sorting that stopped for the day. Never a line of mail.
+    attention: tuple[str, ...] = Field(default=(), max_length=MAX_ATTENTION_LINES)
+    # How many such lines there were beyond the ones carried.
+    attention_left_out: int = Field(default=0, ge=0)
