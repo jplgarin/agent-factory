@@ -66,7 +66,7 @@ services:
       retries: 30
 
   temporal-schema:
-    image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
+    image: temporalio/admin-tools:1.33.0@sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f
     restart: on-failure:6
     depends_on:
       postgres:
@@ -98,7 +98,7 @@ services:
       start_period: 20s
 
   temporal-namespaces:
-    image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
+    image: temporalio/admin-tools:1.33.0@sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f
     restart: on-failure:6
     depends_on:
       temporal:
