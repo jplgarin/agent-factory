@@ -81,7 +81,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("space", "id", name=op.f("pk_outbound_messages")),
         # One morning is told once.
-        sa.UniqueConstraint("space", "kind", "covers", name=op.f("uq_outbound_messages_covers")),
+        sa.UniqueConstraint("space", "kind", "covers", name=op.f("uq_outbound_messages_space_kind_covers")),
     )
     op.create_index(
         op.f("ix_outbound_messages_space_created_at"),

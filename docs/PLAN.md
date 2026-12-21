@@ -288,12 +288,40 @@ does it through the mail tools' own code, never the model.
 **M5b-3** (done) drafts a reply to mail that wants one: a second agent without tools
 writes the text, code makes the draft, one per message (G12), and nothing sends it. **M5b-4** (done) is the daily digest
 and the command that shows what was recorded in shadow mode. The digest is worked out
-when the owner asks for it. Bringing it to him at seven needs a channel, which is not
-built. **M5b-5** (built) is the injection
+when the owner asks for it. Bringing it to him in the morning needed a channel, which M8
+built ([MESSAGING.md](MESSAGING.md)). **M5b-5** (built) is the injection
 tests as a set and the evaluation on 40 synthetic messages per space. The injection tests
 pass. The evaluation prints counts with intervals (G20). The owner ran it with the real
 model on 2026-12-11, and the report is in [MAIL_TRIAGE.md](MAIL_TRIAGE.md#measuring-it), which
 meets M5b's second exit criterion.
+
+**M8** (built) is the channel each space tells its owner things through, and the spine of
+everything that comes after. A Telegram bot today, WhatsApp behind the same interface
+next. What it says first is the morning brief of what his mail did, built by code from
+the record, so a morning costs nothing in tokens and carries no address, no subject and
+nothing a model wrote. No agent has a tool that reaches it, nothing is read from it, and
+the system still has no public surface.
+
+What M8 leaves for later, each its own decision and not a to-do:
+
+- **Reading what the owner writes.** Telegram works by long polling, so it takes no
+  public endpoint; WhatsApp needs a webhook, which would be the first public surface of
+  the whole system and gets its own ADR. Either way what arrives is untrusted data,
+  parsed by code into a short fixed list of commands, never handed to a model with tools.
+- **Approving a send from the telephone.** Today a channel announces and every decision
+  goes through the gateway. Letting a channel approve means whoever holds that channel
+  can make a mail of the owner's go out, so it stays a terminal command until he decides
+  otherwise.
+- **More to say than mail.** The news of the day from a fixed list of the owner's own
+  sources, the markets, a fact a day, what to eat and train. Each is a producer with its
+  own schedule, its own budget and its own evaluation, and every one of them leaves
+  through this channel. The honest part of the news one is not fetching it but saying
+  where each line came from and what is not confirmed; the honest part of the fact a day
+  is finding it in three independent places or not sending it.
+- **What each agent costs, by the day and by the month.** Every model call already
+  stores its cost and which agent made it, so this is a reader and a command and not new
+  machinery. It comes before the producers do, because that is when the bill starts to
+  grow.
 
 ### Follow-ups recorded while implementing
 

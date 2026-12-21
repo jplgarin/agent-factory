@@ -50,8 +50,11 @@ def test_a_channel_switched_on_without_a_destination_is_refused(tmp_path: Path) 
     write(tmp_path, "enabled: true\nchannel: telegram\n")
     with pytest.raises(ConfigFileError) as refusal:
         load_messaging(tmp_path, Space.PERSONAL)
-    assert "messaging.yaml" in str(refusal.value)
-    assert "destination" in str(refusal.value)
+    # Its own sentence: a field nobody filled in is not a field filled in wrongly, and
+    # "a chat id is a whole number" explains nothing to somebody who wrote none.
+    assert str(refusal.value) == (
+        "spaces/personal/messaging.yaml: to: a destination is needed once the channel is enabled"
+    )
 
 
 @pytest.mark.parametrize("to", ["+44 1632 960123", "@joan", "", "not a chat"])

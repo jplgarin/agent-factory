@@ -6,6 +6,8 @@ import json
 import os
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import date, timedelta
+from itertools import count
 
 import asyncpg
 
@@ -276,6 +278,20 @@ async def _mail_action(conn: asyncpg.Connection, space: Space) -> None:
     )
 
 
+# A day of its own for each seeded message: one space says one thing about one day.
+_DAYS = count()
+
+
+async def _outbound_message(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO outbound_messages (space, id, channel, kind, covers, text)"
+        " VALUES ($1, $2, 'telegram', 'brief', $3, 'Mail of a day.')",
+        space.value,
+        uuid.uuid4(),
+        date(2026, 1, 1) + timedelta(days=next(_DAYS)),
+    )
+
+
 async def _mail_draft(conn: asyncpg.Connection, space: Space) -> None:
     await conn.execute(
         "INSERT INTO mail_drafts (space, mailbox_id, draft_key, shadow, reply_to, body_hash,"
@@ -395,4 +411,5 @@ SEEDS: dict[str, Seed] = {
     "job_scan": _job_scan,
     "job_applications": _job_application,
     "job_mail": _job_mail,
+    "outbound_messages": _outbound_message,
 }
