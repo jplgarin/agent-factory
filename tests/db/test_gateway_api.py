@@ -83,7 +83,15 @@ from core.jobs.track import Status
 from core.mail.models import SyncPhase
 from core.mail.triage import Category, TriageState, Verdict
 from core.messaging.models import Channel, Outcome
-from core.spend.models import SPEND_ZONE, DaySpend, MonthSpend
+from core.spend.models import (
+    DEFAULT_DAYS,
+    DEFAULT_MONTHS,
+    MAX_DAYS,
+    MAX_MONTHS,
+    SPEND_ZONE,
+    DaySpend,
+    MonthSpend,
+)
 from db.engine import create_engine
 from db.pauses import is_paused
 from tests.db import seeds
@@ -1394,6 +1402,69 @@ async def test_what_the_channel_has_done_is_read_from_the_spaces_worker(api: Api
     assert (await api.get("/brief?limit=0", space=Space.PERSONAL)).status_code == 422
     api.runs[Space.PERSONAL].fail = True
     assert (await api.get("/brief", space=Space.PERSONAL)).status_code == 503
+
+
+async def test_the_bill_is_asked_of_the_spaces_worker_over_the_period_given(api: Api) -> None:
+    read = await api.get("/spend?days=3&months=2", space=Space.PERSONAL)
+    assert read.status_code == 200
+    assert api.runs[Space.PERSONAL].spend_asked == [
+        SpendRequest(space=Space.PERSONAL, days=3, months=2)
+    ]
+    answer = read.json()
+    assert (answer["space"], answer["zone"], answer["today"]) == (
+        "personal",
+        SPEND_ZONE,
+        "2026-12-22",
+    )
+    # An amount crosses as text, so that no figure passes through a float on its way.
+    assert answer["days"][0]["cost_usd"] == "0.000168"
+    assert answer["months"][0] == {
+        "month": "2026-12-01",
+        "cost_usd": "0.04",
+        "calls": 212,
+        "input_tokens": 0,
+        "output_tokens": 0,
+    }
+    # Each space asks its own worker and no other.
+    assert api.runs[Space.SYNAPTION].spend_asked == []
+
+
+async def test_a_bill_asked_for_without_a_period_is_the_usual_one(api: Api) -> None:
+    assert (await api.get("/spend", space=Space.PERSONAL)).status_code == 200
+    assert api.runs[Space.PERSONAL].spend_asked == [
+        SpendRequest(space=Space.PERSONAL, days=DEFAULT_DAYS, months=DEFAULT_MONTHS)
+    ]
+
+
+@pytest.mark.parametrize(
+    "period",
+    [
+        "days=0",
+        f"days={MAX_DAYS + 1}",
+        "months=0",
+        f"months={MAX_MONTHS + 1}",
+        "days=a",
+        "days=-1",
+    ],
+)
+async def test_a_bill_cannot_be_asked_for_over_a_period_nobody_can_read(
+    api: Api, period: str
+) -> None:
+    # The longest period is a limit of the answer too: asked for more, the worker is not
+    # asked at all.
+    assert (await api.get(f"/spend?{period}", space=Space.PERSONAL)).status_code == 422
+    assert api.runs[Space.PERSONAL].spend_asked == []
+
+
+async def test_the_longest_bill_that_can_be_asked_for_is_asked_for(api: Api) -> None:
+    read = await api.get(f"/spend?days={MAX_DAYS}&months={MAX_MONTHS}", space=Space.PERSONAL)
+    assert read.status_code == 200
+
+
+async def test_a_worker_that_does_not_answer_is_not_a_bill_of_nothing(api: Api) -> None:
+    api.runs[Space.PERSONAL].fail = True
+    away = await api.get("/spend", space=Space.PERSONAL)
+    assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
 
 
 async def test_a_join_of_applications_only_happens_when_the_owner_asks_for_it(

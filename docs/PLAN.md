@@ -327,6 +327,40 @@ What M8 leaves for later, each its own decision and not a to-do:
   allows and what a month has cost still know nothing of each other; joining them is its
   own decision, recorded at the end of SPEND.md.
 
+**M8, reviewed on 2026-12-22**, before the channel leaves shadow mode and before
+anything is built on the bill. What the review found and changed:
+
+- The Telegram request had never been read by Telegram, and it carried a `parse_mode`
+  of null and an option Telegram no longer documents. It now carries only what the
+  documentation names ([MESSAGING.md](MESSAGING.md)).
+- A send that left and was never answered was recorded as `unreachable`, which says
+  nothing was carried. It is `outcome_unknown` now, and so are a success that cannot be
+  read and a provider that broke while answering. A token that cannot be put in an
+  address is a refusal in words and no longer an unhandled error.
+- An attempt written off as not known while it was still out is put right by the
+  attempt itself when it comes back.
+- The log redactor did not know the shape of a Telegram token. Only httpx's silence,
+  which was put there for noise, kept the token out of the logs. Now there are two lines.
+- The parts of one bill were read one statement at a time, so a call recorded meanwhile
+  could be in one figure and missing from another, which the code said could not
+  happen. They are read in one snapshot now, and a period has a ceiling, because the day
+  is the worker's clock and the stamps are the database's ([SPEND.md](SPEND.md)).
+- Every amount of one bill is written to the same number of places and under the others.
+  The bill says under every answer that it is not the provider's invoice, and why.
+- Two modules of messages were missing from the list of what a workflow shares with its
+  process. A test now holds that list to the files that exist.
+
+- A test listed Temporal's schedules the instant after making one and compared at
+  once. Temporal answers a listing from its visibility store, which hears of a schedule a
+  moment later, so the test failed now and then with nothing wrong. The tests of the
+  sync already waited for the listing; four others did not. One wait is shared by all of
+  them now (`schedules_settle`, in the workflow tests' harness).
+
+Looked at and left as they are: the steps a bill is read from are never deleted by
+retention, so an old month does not shrink; a run that was lost is closed without
+writing a step, so nothing is counted twice; nothing in the stack sends telemetry that
+could carry an address; and the token reaches the two workers and not the gateway.
+
 ### Follow-ups recorded while implementing
 
 Work that belongs to a later milestone and was found while building an earlier one. Each is done

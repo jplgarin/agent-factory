@@ -19,7 +19,7 @@ from core.domain.space import Space
 from core.domain.task import RunStatus
 from core.runtime.state import RunResult
 from db.audit import load_chain
-from tests.db.workflows.conftest import EMAIL, Harness
+from tests.db.workflows.conftest import EMAIL, Harness, schedules_settle
 from tests.unit.runtime_fakes import call, final, reply
 
 LATER = timedelta(minutes=3)
@@ -201,5 +201,5 @@ async def test_a_worker_that_starts_sets_the_schedule_up_and_a_pass_runs_at_once
     # Set up again, as at every start, it is the same one schedule.
     again = await set_up_lost_runs_schedule(client, harness.space)
     assert (again.created, again.updated) == ([], [LOST_RUNS_SCHEDULE])
-    ids = [listed.id async for listed in await client.list_schedules()]
+    ids = await schedules_settle(client, lambda ids: ids.count(LOST_RUNS_SCHEDULE) == 1)
     assert ids.count(LOST_RUNS_SCHEDULE) == 1

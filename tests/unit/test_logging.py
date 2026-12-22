@@ -42,6 +42,8 @@ def test_redacts_secret_keys_at_any_depth() -> None:
         "google ya29.a0FAKEFAKE",
         "refresh 1//0gFAKEFAKEFAKEFAKEFAKEFAKE",
         "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl",
+        "telegram 123456789:FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK",
+        "POST https://api.telegram.org/bot123456789:FAKE-FAKE_FAKEFAKEFAKEFAKEFAKEFAKEFA/sendMessage",
     ],
 )
 def test_redacts_token_shaped_values_under_ordinary_keys(text: str) -> None:
@@ -49,6 +51,32 @@ def test_redacts_token_shaped_values_under_ordinary_keys(text: str) -> None:
     assert REDACTED in out["event"]
     assert REDACTED in out["detail"][0]
     assert "FAKE" not in out["event"]
+
+
+def test_a_telegram_address_keeps_everything_but_the_token() -> None:
+    # Telegram wants the token in the path. What is left says where the request went
+    # and what it asked for, which is what a log line is for.
+    token = "123456789:FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK"
+    said = f'HTTP Request: POST https://api.telegram.org/bot{token}/sendMessage "200 OK"'
+    out = redact_secrets(None, "info", {"event": said})
+    assert out["event"] == (
+        f'HTTP Request: POST https://api.telegram.org/{REDACTED}/sendMessage "200 OK"'
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Things a log line is full of, and none of them a token.
+        "last run 2026-12-22T13:25:00.787132Z: ok",
+        "tool 3f2a9c1e-0000-4000-8000-123456789012:0:mail.search",
+        "chat 1000000001: 75 messages sorted",
+        "listening on 127.0.0.1:8080",
+        "a number, 123456789: and then words that go on for quite a while after it",
+    ],
+)
+def test_what_only_looks_a_little_like_a_token_is_left_as_it_is(text: str) -> None:
+    assert redact_secrets(None, "info", {"event": text})["event"] == text
 
 
 def test_redacts_credentials_in_urls() -> None:
@@ -131,6 +159,22 @@ def test_a_line_per_http_request_is_not_written(capsys: pytest.CaptureFixture[st
     assert logging.getLogger("httpx").level == logging.ERROR
     configure_logging("DEBUG", service="test")
     assert logging.getLogger("httpx").level == logging.WARNING
+
+
+def test_a_request_line_that_got_through_would_still_not_hold_the_token(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The silence above is what keeps httpx's line per request out of the logs. This is
+    the second line: the same text written by anything at all, at a level that is let
+    through, comes out with the token masked."""
+    configure_logging("INFO", service="test")
+    token = "123456789:FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK"
+    logging.getLogger("httpx").warning(
+        'HTTP Request: POST https://api.telegram.org/bot%s/sendMessage "500"', token
+    )
+    (line,) = _lines(capsys)
+    assert "FAKE" not in json.dumps(line)
+    assert f"api.telegram.org/{REDACTED}/sendMessage" in str(line["event"])
 
 
 def test_what_the_imap_library_sends_and_receives_is_not_written(

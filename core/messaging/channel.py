@@ -1,8 +1,9 @@
 """The interface a channel to the owner is reached through.
 
-One method, and two kinds of failure told apart, because they are acted on differently:
-a provider that refused the message will refuse it again, and one that could not be
-reached might take it in a minute.
+One method, and three kinds of failure told apart, because they are acted on
+differently: a provider that refused the message will refuse it again, one that could
+not be reached might take it in a minute, and one that was asked and never answered may
+have carried it already, so asking again could say it twice.
 
 What a channel is given is a `Brief` and where it goes. How a brief becomes words is the
 channel's own, since a message written freely and the holes of an approved template are
@@ -28,8 +29,17 @@ class ChannelRefusedError(ChannelError):
 
 
 class ChannelUnreachableError(ChannelError):
-    """The provider could not be reached, or answered that it is busy. The same message
-    may well go through later."""
+    """The provider could not be reached, or answered that it is busy. Nothing was
+    carried, and the same message may well go through later."""
+
+
+class ChannelUnknownError(ChannelError):
+    """The message left for the provider and what became of it is not known: no answer
+    came back, or the answer could not be read. It may have arrived.
+
+    This is told apart from `ChannelUnreachableError` because of what each allows. A
+    message that never left can be tried again. One that may have arrived cannot, without
+    the risk of saying it twice."""
 
 
 class Channel(Protocol):
@@ -38,7 +48,8 @@ class Channel(Protocol):
     async def send(self, brief: Brief, *, to: str) -> str:
         """Carry the brief to the owner and give back the provider's id for it.
 
-        Raises `ChannelRefusedError` when the provider will not carry it, and
-        `ChannelUnreachableError` when it could not be reached.
+        Raises `ChannelRefusedError` when the provider will not carry it,
+        `ChannelUnreachableError` when it could not be reached, and `ChannelUnknownError`
+        when it was asked and what it did is not known.
         """
         ...

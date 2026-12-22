@@ -28,7 +28,7 @@ from apps.worker.schedules import BRIEF_SCHEDULE, set_up_brief_schedule
 from core.domain.space import Space
 from core.messaging.models import Channel, Outcome
 from db.messaging import BRIEF, intend_message, start_attempt
-from tests.db.workflows.conftest import FakeChannel, Harness, MailAuth
+from tests.db.workflows.conftest import FakeChannel, Harness, MailAuth, schedules_settle
 from tests.db.workflows.test_mail_triage import sync
 
 CHAT = "1000000001"
@@ -154,6 +154,80 @@ async def test_a_provider_that_could_not_be_reached_is_told_from_one_that_refuse
     assert (await say(mail_auth, covers=a_day())).outcome is Outcome.UNREACHABLE
 
 
+async def test_a_send_that_left_and_was_never_answered_is_on_record_as_not_known(
+    mail_auth: MailAuth,
+) -> None:
+    """The request was on its way and no answer came back. It may have arrived, so the
+    record does not say unreachable, and the day is not tried again."""
+    mail_auth.channel_settings[0] = on()
+    channel(mail_auth).unknown = "telegram was asked and did not answer"
+    covers = a_day()
+    said = await say(mail_auth, covers=covers)
+    assert (said.outcome, said.detail) == (
+        Outcome.OUTCOME_UNKNOWN,
+        "telegram was asked and did not answer",
+    )
+    (recorded,) = (await mail_auth.messaging.recent(RecentMessages(space=mail_auth.space))).lines
+    assert (recorded.outcome, recorded.attempts) == (Outcome.OUTCOME_UNKNOWN, 1)
+    channel(mail_auth).unknown = None
+    assert (await say(mail_auth, covers=covers)).already is True
+    assert channel(mail_auth).carried == []
+
+
+async def test_an_adapter_that_breaks_closes_the_attempt_and_its_words_go_nowhere(
+    mail_auth: MailAuth,
+) -> None:
+    """An adapter fails a way it did not foresee, with a text that holds its token. The
+    attempt is closed at once as not known, since the provider may have been called, and
+    nothing of the error's text is kept or given back."""
+    mail_auth.channel_settings[0] = on()
+    token = "1234567890:a-token-that-is-not-one"
+    channel(mail_auth).breaks = RuntimeError(f"https://api.telegram.org/bot{token}/sendMessage")
+    covers = a_day()
+    said = await say(mail_auth, covers=covers)
+    assert (said.outcome, said.detail) == (
+        Outcome.OUTCOME_UNKNOWN,
+        "the channel broke while it was sending",
+    )
+    (recorded,) = (await mail_auth.messaging.recent(RecentMessages(space=mail_auth.space))).lines
+    assert recorded.outcome is Outcome.OUTCOME_UNKNOWN
+    assert token not in f"{recorded.detail} {recorded.text} {said.text}"
+    # Closed, and so not waiting for the next start to find it open.
+    channel(mail_auth).breaks = None
+    assert (await say(mail_auth, covers=covers)).already is True
+    assert channel(mail_auth).carried == []
+
+
+async def test_an_attempt_written_off_while_it_was_out_is_put_right_when_it_comes_back(
+    mail_auth: MailAuth,
+) -> None:
+    """The owner asks for the brief at the very moment the schedule is carrying it.
+
+    The second asker finds an attempt that was counted and has no end, which is also
+    what a dead worker leaves, so it is told the end is not known and nothing is sent
+    twice. That was true when it was said. Then the first attempt comes back with a yes,
+    and it is the one that called the provider: what it found out is what stays on
+    record, and the message counts against the day like any other that left.
+    """
+    mail_auth.channel_settings[0] = on()
+    covers = a_day()
+    asked_meanwhile: list[BriefSent] = []
+
+    async def somebody_asks() -> None:
+        asked_meanwhile.append(await say(mail_auth, covers=covers))
+
+    channel(mail_auth).meanwhile = somebody_asks
+    said = await say(mail_auth, covers=covers)
+    (second,) = asked_meanwhile
+    assert second.outcome is Outcome.OUTCOME_UNKNOWN
+    assert len(channel(mail_auth).carried) == 1
+    assert said.outcome is Outcome.SENT
+    record = await mail_auth.messaging.recent(RecentMessages(space=mail_auth.space))
+    (recorded,) = record.lines
+    assert (recorded.outcome, recorded.attempts) == (Outcome.SENT, 1)
+    assert record.sent_today == 1
+
+
 async def test_a_send_whose_end_nobody_knows_is_never_made_again(mail_auth: MailAuth) -> None:
     """A worker that died between the call and the record leaves a try that was counted
     and never closed. Whether the message went out cannot be told, so it is not sent
@@ -254,7 +328,8 @@ async def test_a_space_whose_channel_is_off_has_no_morning_schedule(
     )
     assert changes is not None
     assert changes.created == []
-    listed = {one.id async for one in await harness.client.list_schedules()}
+    # A schedule another test just deleted can still be listed for a moment.
+    listed = await schedules_settle(harness.client, lambda ids: BRIEF_SCHEDULE not in ids)
     assert BRIEF_SCHEDULE not in listed
 
 

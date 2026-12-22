@@ -35,7 +35,7 @@ from apps.worker.schedules import (
 )
 from apps.worker.worker import DATA_CONVERTER, workflow_runner
 from core.domain.mail import Mailbox, MailProviderKind
-from tests.db.workflows.conftest import Harness, MailAuth
+from tests.db.workflows.conftest import Harness, MailAuth, schedule_ids, schedules_settle
 from tests.db.workflows.sync_before_time_bound import MailSyncBeforeTimeBound
 from tests.fixtures.gmail_fake import ADDRESS
 from tests.fixtures.google_fake import CLIENT_SECRET, REFRESH_TOKEN
@@ -75,16 +75,13 @@ async def _runs(harness: Harness, workflow_type: str) -> list[tuple[str, str]]:
 
 
 async def _schedules(harness: Harness) -> list[str]:
-    return sorted([listed.id async for listed in await harness.client.list_schedules()])
+    return await schedule_ids(harness.client)
 
 
 async def _schedules_become(harness: Harness, expected: Sequence[str]) -> None:
     """The list of schedules follows what exists with a small delay."""
-    async with asyncio.timeout(30):
-        while True:
-            if await _schedules(harness) == sorted(expected):
-                return
-            await asyncio.sleep(0.1)
+    wanted = sorted(expected)
+    assert await schedules_settle(harness.client, lambda ids: ids == wanted) == wanted
 
 
 def _payloads(value: Any) -> list[str]:

@@ -16,22 +16,24 @@ growing rather than after.
 
 ```
 personal. A day begins and ends in Europe/London.
-  today, 2026-12-22          0.000168 USD  1 call
-  this month, 2026-12        0.034512 USD  212 calls
+  today, 2026-12-22         0.000168 USD  1 call
+  this month, 2026-12       0.034512 USD  212 calls
 By agent today:
-  email                      0.000168 USD  1 call
+  email                     0.000168 USD  1 call
 By agent this month:
-  email                      0.021000 USD  180 calls
-  email_writer               0.013512 USD  32 calls
+  email                     0.021000 USD  180 calls
+  email_writer              0.013512 USD  32 calls
 Each day:
-  2026-12-22                 0.000168 USD  1 call
-  2026-12-21                 0.004100 USD  36 calls
+  2026-12-22                0.000168 USD  1 call
+  2026-12-21                0.004100 USD  36 calls
 Each month:
-  2026-12                    0.034512 USD  212 calls
-  2026-11                    0.112000 USD  940 calls
+  2026-12                   0.034512 USD  212 calls
+  2026-11                   0.112000 USD  940 calls
 ------------------------------------------------------------
-What agents spent inside a run. `make llm-smoke` and the evaluations are run by hand,
-write no step, and are not counted here.
+What agents spent inside a run, as this system recorded it. `make llm-smoke` and the
+evaluations are run by hand, write no step, and are not counted here.
+A call the provider answered and this system never got to record is billed and is not
+here either: the provider's own console is the invoice.
 ```
 
 An agent is named without its space, because the command already knows which space it is
@@ -46,8 +48,13 @@ zeros that adds up to a bill, which is a lie told by rounding rather than by any
 
 So an amount is written with two decimal places at least and as many more as the figure
 needs, up to the six the record keeps (`core/spend/money.py`). `1.50` stays `1.50` and
-`0.000168` stays `0.000168`. The columns do not line up as prettily as they would
-otherwise, and that is the right trade.
+`0.000168` stays `0.000168`.
+
+A bill is read by running an eye down a column, so every amount of one answer is written
+to the same number of places, the most that any one of them needs, and under the others.
+An answer in whole cents reads `12.34` and `1.50`; one with a single small figure in it
+reads `12.340000` and `0.000168`. Zeros are added and nothing is ever taken away: asked
+to write a figure with fewer places than it needs, the function writes what it needs.
 
 ## Where a day begins
 
@@ -58,6 +65,20 @@ bill that is a day out is worse than one that says which day it means.
 The times themselves are the database's own: `steps.created_at` is set by the database
 and no space's role may write it (migration 0001). A worker cannot move a cost to
 another day, by accident or otherwise.
+
+That makes two clocks: the database stamps each step, and the worker says which day is
+today. Around midnight a step can be stamped on a day the worker has not reached yet. So
+a period has a ceiling as well as a floor, and nothing stamped after the worker's today
+is counted: it belongs to tomorrow's bill, and without the ceiling it would add a day to
+an answer that was asked for by its length.
+
+## One answer, one snapshot
+
+Agents keep working while a bill is read. The four groupings of one answer are read in
+one snapshot of the database (`REPEATABLE READ`, the way the audit log is read), so a
+call recorded between two of the readings cannot be in the breakdown by agent and
+missing from the day it belongs to. The parts of one answer add up to each other, and
+the call that landed meanwhile is in the next answer.
 
 ## What is counted, and what is not
 
@@ -73,6 +94,17 @@ answer itself rather than left to be discovered.
 
 A day or a month on which nothing was spent has no row at all rather than a row of
 zeros. The record knows what was spent, not what every day of the calendar was.
+
+### It is not the invoice
+
+This is what the system recorded, and the provider bills what it answered. The two can
+differ, always in the same direction: a step is written after the model's answer has
+arrived, so a call that was answered and never recorded is billed and is not here. That
+happens when the answer arrives after this side stopped waiting for it, and when the
+record cannot be written and the call is made again, which is one step for two answers.
+Both are rare and neither is prevented by anything here. The figures above are for
+seeing which agent costs what and how that moves; the provider's console is what is
+owed, and the command says so under every answer.
 
 ## How it is asked for
 

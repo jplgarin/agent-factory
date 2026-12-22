@@ -40,7 +40,11 @@ from apps.worker.messaging_messages import (
 )
 from core.domain.space import Space
 from core.messaging.channel import Channel as ChannelPort
-from core.messaging.channel import ChannelRefusedError, ChannelUnreachableError
+from core.messaging.channel import (
+    ChannelRefusedError,
+    ChannelUnknownError,
+    ChannelUnreachableError,
+)
 from core.messaging.models import MAX_ATTENTION_LINES, Brief, Channel, Outcome
 from core.messaging.render import written_message
 from db.messaging import BRIEF, finish_message, intend_message, recent_messages, sent_since
@@ -218,8 +222,17 @@ class MessagingActivities:
 
         outcome, detail = await self._carry(settings, brief)
         async with self.engine.begin() as conn:
+            # This is the one attempt that called the provider, so it has the last word
+            # on how the attempt ended: if somebody asked meanwhile and wrote the
+            # attempt off as not known, what really happened replaces that.
             await finish_message(
-                conn, self.space, attempt.id, outcome=outcome, detail=detail, now=self._now()
+                conn,
+                self.space,
+                attempt.id,
+                outcome=outcome,
+                detail=detail,
+                now=self._now(),
+                came_back=True,
             )
         # Counts and one word. Nothing of the message.
         log.info(
@@ -246,6 +259,20 @@ class MessagingActivities:
             return Outcome.REFUSED, str(refusal)
         except ChannelUnreachableError as away:
             return Outcome.UNREACHABLE, str(away)
+        except ChannelUnknownError as unknown:
+            return Outcome.OUTCOME_UNKNOWN, str(unknown)
+        except Exception as error:
+            # An adapter that breaks in a way it did not foresee. By now the provider may
+            # have been called, so the honest record is that the end is not known, and it
+            # is written at once and not left for the next start to find. Only the kind
+            # of error is kept: its text is the adapter's, and an adapter holds a token.
+            log.error(
+                "channel_broke",
+                space=self.space.value,
+                channel=settings.channel.value,
+                error=type(error).__name__,
+            )
+            return Outcome.OUTCOME_UNKNOWN, "the channel broke while it was sending"
         return Outcome.SENT, None
 
     @activity.defn(name=RECENT_MESSAGES)

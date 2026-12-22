@@ -46,6 +46,10 @@ from core.domain.space import Space
 # that is not deterministic. These modules are shared with the process instead: `core` and
 # pydantic are pure and slow to load, the messages are plain data, and the catalog is the
 # one piece of process state a workflow reads (apps/worker/catalog.py).
+#
+# Every module of messages belongs here. One that is left out still works, which is why
+# two were once missed: it is only loaded again for each run and is no longer the same
+# class inside a workflow as outside it. A test holds the list to the files that exist.
 PASSTHROUGH_MODULES = (
     "core",
     "pydantic",
@@ -60,6 +64,8 @@ PASSTHROUGH_MODULES = (
     "apps.worker.mail_digest_messages",
     "apps.worker.jobs_messages",
     "apps.worker.lost_runs_messages",
+    "apps.worker.messaging_messages",
+    "apps.worker.spend_messages",
 )
 # Workflows, activities and clients all read and write the same models.
 DATA_CONVERTER: DataConverter = pydantic_data_converter
