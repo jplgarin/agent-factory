@@ -1,0 +1,66 @@
+# The news of the day, from the outlets you choose (docs/NEWS.md). Without this file, or
+# with `enabled: false`, nothing is read from the web and nothing is told.
+#
+# Every headline is the outlet's own, read from the feed it publishes. A model is asked
+# only which items of different outlets are the same story; it writes nothing you read.
+
+enabled: false
+
+# A shadow mode of the news alone. While it is on the news is gathered and recorded, and
+# not sent, whatever messaging.yaml says. `af news` shows it.
+shadow: true
+
+# When, in London time. Up to three. A change here needs `make up`; the rest of this file
+# is read every time.
+at: ["08:15"]
+
+# The sections, in the order they are told, and how many stories of each at most.
+sections: [world, politics, economy, science, environment, spain]
+per_section: 2
+
+# The outlets, in your order: where several report a story, the first one's words are
+# shown. These addresses are the only ones the worker asks for. `af news feeds` says which
+# of them answer; an outlet moves or closes a feed without telling anybody.
+outlets:
+  - name: BBC News
+    feeds:
+      - {section: world, url: "https://feeds.bbci.co.uk/news/world/rss.xml"}
+      - {section: politics, url: "https://feeds.bbci.co.uk/news/politics/rss.xml"}
+      - {section: economy, url: "https://feeds.bbci.co.uk/news/business/rss.xml"}
+      - {section: science, url: "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"}
+  - name: Financial Times
+    feeds:
+      - {section: world, url: "https://www.ft.com/world?format=rss"}
+      - {section: economy, url: "https://www.ft.com/global-economy?format=rss"}
+      - {section: environment, url: "https://www.ft.com/climate-capital?format=rss"}
+  - name: Al Jazeera
+    feeds:
+      - {section: world, url: "https://www.aljazeera.com/xml/rss/all.xml"}
+  - name: Bloomberg
+    feeds:
+      - {section: economy, url: "https://www.bloomberg.com/feeds/markets/news.rss"}
+      - {section: economy, url: "https://www.bloomberg.com/feeds/economics/news.rss"}
+      - {section: politics, url: "https://www.bloomberg.com/feeds/politics/news.rss"}
+  - name: CNBC
+    feeds:
+      - {section: economy, url: "https://www.cnbc.com/id/20910258/device/rss/rss.html"}
+      - {section: economy, url: "https://www.cnbc.com/id/10000664/device/rss/rss.html"}
+      - {section: world, url: "https://www.cnbc.com/id/100727362/device/rss/rss.html"}
+  - name: The Economist
+    feeds:
+      - {section: world, url: "https://www.economist.com/the-world-this-week/rss.xml"}
+      - {section: economy, url: "https://www.economist.com/finance-and-economics/rss.xml"}
+      - {section: science, url: "https://www.economist.com/science-and-technology/rss.xml"}
+  - name: Nature
+    feeds:
+      - {section: science, url: "https://www.nature.com/nature.rss"}
+  - name: Science
+    feeds:
+      - {section: science, url: "https://www.science.org/rss/news_current.xml"}
+  - name: The Guardian
+    feeds:
+      - {section: environment, url: "https://www.theguardian.com/uk/environment/rss"}
+  - name: RTVE
+    feeds:
+      - {section: spain, url: "https://api2.rtve.es/rss/temas_noticias.xml"}
+      - {section: spain, url: "https://api2.rtve.es/rss/temas_espana.xml"}

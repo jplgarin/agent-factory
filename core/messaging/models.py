@@ -29,6 +29,8 @@ MAX_LINE_CHARS = 120
 MAX_MESSAGE_CHARS = 3500
 
 
+# How many outlets a line of the news names. The rest are counted.
+MAX_OUTLETS_NAMED = 5
 # How many sites a fact names. How many more there are is said, and they are in the record.
 MAX_SITES = 10
 
@@ -104,5 +106,33 @@ class Brief(_Model):
     attention_left_out: int = Field(default=0, ge=0)
 
 
+class NewsLine(_Model):
+    """One story: an outlet's own headline, the line under it, and who reports it."""
+
+    headline: str = Field(min_length=1, max_length=200)
+    summary: str = Field(default="", max_length=240)
+    outlets: tuple[str, ...] = Field(min_length=1, max_length=20)
+
+
+class NewsSection(_Model):
+    name: str = Field(min_length=1, max_length=30)
+    lines: tuple[NewsLine, ...] = Field(min_length=1, max_length=4)
+
+
+class News(_Model):
+    """The news of a day from the owner's own outlets (docs/NEWS.md).
+
+    The headlines are the outlets' words and nobody else's: no model wrote or rewrote a
+    line of this. Each is one plain line that holds no address, and the names in it are
+    the names the owner gave his outlets.
+    """
+
+    day: date
+    sections: tuple[NewsSection, ...] = Field(min_length=1, max_length=10)
+    # How many of the owner's feeds there are, and how many gave nothing this time.
+    feeds: int = Field(default=0, ge=0)
+    feeds_silent: int = Field(default=0, ge=0)
+
+
 # What a channel can be asked to carry.
-Message = Brief | Fact
+Message = Brief | Fact | News

@@ -6,9 +6,13 @@ from pydantic import ValidationError
 from core.messaging.models import (
     MAX_ATTENTION_LINES,
     MAX_LINE_CHARS,
+    MAX_MESSAGE_CHARS,
     Brief,
     Channel,
     Fact,
+    News,
+    NewsLine,
+    NewsSection,
     Outcome,
 )
 from core.messaging.render import (
@@ -153,6 +157,41 @@ def test_the_longest_fact_fits_in_a_message_whole() -> None:
     site = f"{'s' * 90}.example"
     fact = Fact(topic="t" * 60, claim="c" * 320, details=("d" * 320,) * 6, sites=(site,) * 10)
     assert written_message(fact).endswith(site)
+
+
+def news(lines: int = 1, summary: str = "After nine years.", **more: int) -> News:
+    line = NewsLine(headline="A bridge opens", summary=summary, outlets=("Alpha", "Beta"))
+    alone = NewsLine(headline="A comet passes", outlets=tuple(f"Outlet {n}" for n in range(7)))
+    return News(
+        day=date(2026, 12, 23),
+        sections=(
+            NewsSection(name="world", lines=(line,) * lines),
+            NewsSection(name="science", lines=(alone,)),
+        ),
+        **more,
+    )
+
+
+def test_the_news_reads_by_section_with_who_reports_each_story() -> None:
+    assert written_message(news(feeds=22, feeds_silent=3)) == (
+        "News of 2026-12-23.\n\n"
+        "WORLD\n- A bridge opens\n  After nine years.\n  (Alpha, Beta)\n\n"
+        "SCIENCE\n- A comet passes\n"
+        "  (Outlet 0, Outlet 1, Outlet 2, Outlet 3, Outlet 4 and 2 more)\n\n"
+        "Each headline is the outlet's own. In brackets: who reports the story.\n"
+        "3 of 22 feeds gave nothing: af news feeds"
+    )
+    assert "feeds gave nothing" not in written_message(news(feeds=22))
+
+
+def test_news_too_long_for_a_message_loses_the_lines_under_the_headlines_first() -> None:
+    long = written_message(news(lines=4, summary="s" * 240))
+    assert "sss" in long
+    crowd = News(day=date(2026, 12, 23), sections=news(lines=4, summary="s" * 240).sections * 5)
+    short = written_message(crowd)
+    assert len(short) <= MAX_MESSAGE_CHARS
+    assert "sss" not in short
+    assert short.count("- A bridge opens") == 20
 
 
 def test_a_fact_with_fewer_than_three_sites_is_no_fact() -> None:

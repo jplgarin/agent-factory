@@ -34,6 +34,7 @@ from apps.gateway.runs import TemporalRuns
 from apps.shared.facts import Facts
 from apps.shared.job_tracker import JobTracking
 from apps.shared.messaging import Messaging
+from apps.shared.news import News
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
@@ -48,6 +49,7 @@ from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from apps.worker.messaging import MessagingActivities
+from apps.worker.news import NewsActivities
 from apps.worker.spend import SpendActivities
 from apps.worker.worker import DATA_CONVERTER, build_worker
 from core.domain.agent import AgentSpec
@@ -68,6 +70,7 @@ from core.messaging.channel import (
     ChannelUnreachableError,
 )
 from core.messaging.models import Channel, Message
+from core.news.feeds import Fetched
 from core.orchestration.brief import TaskBrief
 from core.orchestration.registry import AgentRegistry
 from core.runtime.machine import RuntimeSettings
@@ -185,6 +188,7 @@ def build_catalog(space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Catalog
             "agents.outputs:JobReading": agents.outputs.JobReading,
             "agents.outputs:FactProposal": agents.outputs.FactProposal,
             "agents.outputs:FactCheck": agents.outputs.FactCheck,
+            "agents.outputs:NewsGrouping": agents.outputs.NewsGrouping,
         },
         prices=MODEL_PRICES,
         settings=RuntimeSettings(),
@@ -425,6 +429,20 @@ class FakeWeb:
         return answer
 
 
+class FakeFeeds:
+    """The web the news is read from: a document for each address a test puts in, or the
+    word for why there is none. It remembers what was asked for."""
+
+    def __init__(self) -> None:
+        self.documents: dict[str, bytes | str] = {}
+        self.asked: list[str] = []
+
+    async def read(self, url: str) -> Fetched:
+        self.asked.append(url)
+        answer = self.documents.get(url, "http_404")
+        return Fetched(problem=answer) if isinstance(answer, str) else Fetched(body=answer)
+
+
 @dataclass
 class MailAuth:
     """What authorises and syncs mailboxes in the bench's space, with Google, Gmail and an
@@ -474,6 +492,11 @@ class MailAuth:
     facts: FactActivities
     fact_settings: list[Facts]
     web: FakeWeb
+    # What tells the owner's news, what he decided about it, and the feeds it is read
+    # from. A test changes the one entry of `news_settings`.
+    news: NewsActivities
+    news_settings: list[News]
+    feeds: FakeFeeds
     # Where the tracker writes its report. The folder is not there until a test makes it.
     reports_dir: Path | None = None
     # The database, where a test has it, to log in to as the space's gateway role: the
@@ -680,6 +703,7 @@ def mail_auth_for(
     channel_settings = [Messaging()]
     carried: list[Message] = []
     fact_settings, web = [Facts()], FakeWeb()
+    news_settings, feeds = [News()], FakeFeeds()
     digests = MailDigestActivities(space=space, engine=engine, sync=sync)
     return MailAuth(
         space,
@@ -730,6 +754,9 @@ def mail_auth_for(
         FactActivities(space=space, engine=engine, facts=lambda: fact_settings[0], search=web),
         fact_settings,
         web,
+        NewsActivities(space=space, engine=engine, news=lambda: news_settings[0], feeds=feeds),
+        news_settings,
+        feeds,
         reports_dir,
     )
 
@@ -765,6 +792,7 @@ async def harness(
             mail_auth.messaging,
             SpendActivities(space=bench.space, engine=bench.engine),
             mail_auth.facts,
+            mail_auth.news,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

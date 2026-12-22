@@ -9,6 +9,7 @@ from core.facts.models import Verdict as SourceVerdict
 from core.jobs.reading import Reading
 from core.mail.drafting import DraftedReply
 from core.mail.triage import Verdict
+from core.news.models import Grouping
 
 Line = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
 
@@ -49,3 +50,8 @@ class FactProposal(Proposal):
 class FactCheck(SourceVerdict):
     """What the fact checker answers: which of the numbered sources state each sentence of
     a fact. Numbers and no text. Code counts them and decides."""
+
+
+class NewsGrouping(Grouping):
+    """What the news grouper answers: which of the numbered headlines report the same
+    event. Numbers and no text. Code decides what is told (docs/NEWS.md)."""

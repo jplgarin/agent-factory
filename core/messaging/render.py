@@ -11,7 +11,16 @@ provider with the whole message. So the holes are squeezed by code before they a
 over, and a value that cannot be squeezed to fit is cut.
 """
 
-from core.messaging.models import MAX_LINE_CHARS, MAX_MESSAGE_CHARS, Brief, Fact, Message
+from core.messaging.models import (
+    MAX_LINE_CHARS,
+    MAX_MESSAGE_CHARS,
+    MAX_OUTLETS_NAMED,
+    Brief,
+    Fact,
+    Message,
+    News,
+    NewsLine,
+)
 
 # What the template's holes are called, in the order the template names them. The
 # template's own text is approved by the provider and is not in this repository: changing
@@ -59,6 +68,8 @@ def written_message(message: Message) -> str:
     """A message written freely, for a channel that takes line breaks."""
     if isinstance(message, Fact):
         return _written_fact(message)
+    if isinstance(message, News):
+        return _written_news(message)
     return _written_brief(message)
 
 
@@ -73,6 +84,36 @@ def _written_fact(fact: Fact) -> str:
     # Not every site states every sentence, and the message does not say they do.
     said = "Each sentence is stated by three or more of" if fact.details else "Stated by"
     return "\n".join([*lines, "", f"{said}: {sites}"])[:MAX_MESSAGE_CHARS]
+
+
+def _news_line(line: NewsLine, *, summaries: bool) -> list[str]:
+    named = ", ".join(one_line(outlet) for outlet in line.outlets[:MAX_OUTLETS_NAMED])
+    if len(line.outlets) > MAX_OUTLETS_NAMED:
+        named += f" and {len(line.outlets) - MAX_OUTLETS_NAMED} more"
+    lines = [f"- {one_line(line.headline, limit=len(line.headline))}"]
+    if summaries and line.summary:
+        lines.append(f"  {one_line(line.summary, limit=len(line.summary))}")
+    return [*lines, f"  ({named})"]
+
+
+def _news(news: News, *, summaries: bool) -> str:
+    lines = [f"News of {news.day.isoformat()}."]
+    for section in news.sections:
+        lines += ["", one_line(section.name).upper()]
+        for line in section.lines:
+            lines += _news_line(line, summaries=summaries)
+    lines += ["", "Each headline is the outlet's own. In brackets: who reports the story."]
+    if news.feeds_silent:
+        lines.append(f"{news.feeds_silent} of {news.feeds} feeds gave nothing: af news feeds")
+    return "\n".join(lines)
+
+
+def _written_news(news: News) -> str:
+    """With the line under each headline if the whole fits, and without if it does not."""
+    whole = _news(news, summaries=True)
+    if len(whole) <= MAX_MESSAGE_CHARS:
+        return whole
+    return _news(news, summaries=False)[:MAX_MESSAGE_CHARS]
 
 
 def _written_brief(brief: Brief) -> str:

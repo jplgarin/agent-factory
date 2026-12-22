@@ -5,7 +5,15 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from agents.outputs import FactCheck, FactProposal, JobReading, Reply, Report, Triage
+from agents.outputs import (
+    FactCheck,
+    FactProposal,
+    JobReading,
+    NewsGrouping,
+    Reply,
+    Report,
+    Triage,
+)
 from apps.shared.agent_specs import (
     AGENTS_DIR,
     AgentSpecError,
@@ -21,6 +29,7 @@ from core.facts.models import CHECK_BUDGET, WRITE_BUDGET, StatementVerdict
 from core.jobs.reading import READ_BUDGET, Reading
 from core.mail.drafting import DRAFT_BUDGET, DraftedReply
 from core.mail.triage import RUN_BUDGET, Verdict
+from core.news.models import GROUP_BUDGET, Group
 from core.orchestration.registry import AgentRegistry
 from integrations.llm.anthropic.pricing import PRICES
 
@@ -52,6 +61,7 @@ def test_each_space_has_its_orchestrator() -> None:
         "fact_checker",
         "fact_writer",
         "job_reader",
+        "news_grouper",
         "orchestrator_personal",
         "orchestrator_synaption",
     ]
@@ -117,6 +127,8 @@ def test_the_agents_whose_words_leave_are_shown_only_the_owners_name() -> None:
     # What the fact writer proposes is sent to a web search, and the checker reads pages.
     assert shown.pop("fact_writer") is OwnerData.NAME
     assert shown.pop("fact_checker") is OwnerData.NAME
+    # The news grouper reads headlines anybody may have written.
+    assert shown.pop("news_grouper") is OwnerData.NAME
     assert set(shown.values()) == {OwnerData.FULL}
 
 
@@ -160,6 +172,25 @@ def test_the_agents_of_a_fact_can_only_answer_and_the_checker_only_with_numbers(
         "statement": int,
         "supports": tuple[int, ...],
         "contradicts": tuple[int, ...],
+    }
+
+
+def test_the_news_grouper_can_only_answer_with_numbers() -> None:
+    """It reads headlines other people wrote. It has no tool and nobody to hand work to,
+    and there is no text in its answer for a headline to have put there (docs/NEWS.md)."""
+    specs = {spec.id: spec for spec in load_agent_specs()}
+    grouper = specs["news_grouper"]
+    assert (grouper.tools, grouper.can_delegate_to, grouper.max_delegation_depth) == ((), (), 0)
+    assert grouper.spaces == (Space.PERSONAL,)
+    for spec in specs.values():
+        assert grouper.id not in spec.can_delegate_to
+    assert load_output_models((grouper,))[grouper.output_schema] is NewsGrouping
+    assert grouper.budgets == GROUP_BUDGET
+    assert {name: field.annotation for name, field in NewsGrouping.model_fields.items()} == {
+        "stories": tuple[Group, ...]
+    }
+    assert {name: field.annotation for name, field in Group.model_fields.items()} == {
+        "items": tuple[int, ...]
     }
 
 

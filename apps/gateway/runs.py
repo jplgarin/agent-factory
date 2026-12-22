@@ -74,6 +74,16 @@ from apps.worker.messaging_messages import (
     SendBrief,
     WhatWasSaid,
 )
+from apps.worker.news_messages import (
+    NEWS_FEEDS_WORKFLOW,
+    NEWS_LIST_WORKFLOW,
+    NEWS_WORKFLOW,
+    FeedsRead,
+    ListNews,
+    MakeNews,
+    NewsListed,
+    ReadFeeds,
+)
 from apps.worker.spend_messages import SPEND_WORKFLOW, SpendRead, SpendRequest
 from core.domain.space import Space
 
@@ -90,6 +100,10 @@ MAIL_DRAFTS_TIMEOUT = timedelta(seconds=20)
 FACT_BY_HAND = "owner-fact-by-hand"
 # The same as a fact of the schedule has (apps/worker/schedules.py).
 FACT_WORKFLOW_TIMEOUT = timedelta(minutes=30)
+# The one id the news asked for by hand is told under, and the limits of the schedule's.
+NEWS_BY_HAND = "owner-news-by-hand"
+NEWS_WORKFLOW_TIMEOUT = timedelta(minutes=15)
+FEEDS_TIMEOUT = timedelta(seconds=120)
 # The worker reads the report that is there and writes the new one.
 JOB_REPORT_TIMEOUT = timedelta(seconds=90)
 # The worker asks the mailbox three times: whether it holds the draft, to send it, and
@@ -154,6 +168,19 @@ class Runs(Protocol):
     async def make_fact(self, request: MakeFact) -> bool:
         """Start the making of one fact now and do not wait for it, which takes a minute
         or two. False if one asked for by hand is being made already."""
+        ...
+
+    async def list_news(self, request: ListNews) -> NewsListed:
+        """Ask the space's worker what news it told the owner."""
+        ...
+
+    async def make_news(self, request: MakeNews) -> bool:
+        """Start the telling of the news now and do not wait for it. False if one asked
+        for by hand is being made already."""
+        ...
+
+    async def read_feeds(self, request: ReadFeeds) -> FeedsRead:
+        """Ask the space's worker how each of the owner's feeds answers now."""
         ...
 
     async def read_spend(self, request: SpendRequest) -> SpendRead:
@@ -351,6 +378,46 @@ class TemporalRuns:
         except WorkflowAlreadyStartedError:
             return False
         return True
+
+    async def list_news(self, request: ListNews) -> NewsListed:
+        if request.space is not self._space:
+            raise ValueError("a space's news is read in that space")
+        return await self._client.execute_workflow(
+            NEWS_LIST_WORKFLOW,
+            request,
+            id=f"owner-news-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=NewsListed,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def make_news(self, request: MakeNews) -> bool:
+        if request.space is not self._space:
+            raise ValueError("a space's news is told in that space")
+        try:
+            await self._client.start_workflow(
+                NEWS_WORKFLOW,
+                request,
+                # One at a time: a second start while the first is going is refused.
+                id=NEWS_BY_HAND,
+                task_queue=self._space.task_queue,
+                execution_timeout=NEWS_WORKFLOW_TIMEOUT,
+            )
+        except WorkflowAlreadyStartedError:
+            return False
+        return True
+
+    async def read_feeds(self, request: ReadFeeds) -> FeedsRead:
+        if request.space is not self._space:
+            raise ValueError("a space's feeds are read in that space")
+        return await self._client.execute_workflow(
+            NEWS_FEEDS_WORKFLOW,
+            request,
+            id=f"owner-news-feeds-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=FeedsRead,
+            execution_timeout=FEEDS_TIMEOUT,
+        )
 
     async def read_spend(self, request: SpendRequest) -> SpendRead:
         if request.space is not self._space:

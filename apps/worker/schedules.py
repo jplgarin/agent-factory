@@ -27,6 +27,7 @@ from temporalio.client import (
 
 from apps.shared.facts import Facts
 from apps.shared.messaging import ZONE, Messaging
+from apps.shared.news import News
 from apps.shared.space_config import ConfigFileError
 from apps.worker.facts_messages import FACT_SPACES, FACT_WORKFLOW, MakeFact
 from apps.worker.jobs_messages import JOBS_WORKFLOW, TRACKED_SPACES, TrackMailbox
@@ -35,6 +36,7 @@ from apps.worker.mail_messages import SYNC_WORKFLOW, SyncMailbox
 from apps.worker.mail_sync import SYNCED_PROVIDERS, Mailboxes
 from apps.worker.mail_triage_messages import TRIAGE_WORKFLOW, TriageMailbox
 from apps.worker.messaging_messages import BRIEF_WORKFLOW, SendBrief
+from apps.worker.news_messages import NEWS_SPACES, NEWS_WORKFLOW, MakeNews
 from core.domain.space import Space
 
 log = structlog.get_logger(__name__)
@@ -417,5 +419,70 @@ async def set_up_sync_schedules(
         created=triage.created,
         updated=triage.updated,
         removed=triage.removed,
+    )
+    return changes
+
+
+NEWS_SCHEDULE_PREFIX = "owner-news-"
+# The feeds have a minute and a half and the grouper its own three.
+NEWS_WORKFLOW_TIMEOUT = timedelta(minutes=15)
+# A telling that was missed while the machine was off is made up for if it comes back
+# within this long: the morning's news is still worth having at noon. A fact or the brief
+# of the mail is not made up for at all.
+NEWS_CATCHUP_WINDOW = timedelta(hours=4)
+
+
+def news_schedule_id(slot: int) -> str:
+    return f"{NEWS_SCHEDULE_PREFIX}{slot}"
+
+
+def news_schedule(space: Space, slot: int, at: time) -> Schedule:
+    """One of the day's tellings of the news, at its hour on London's clock. Each hour is
+    a schedule of its own, like a fact's, so that a day cannot be told the same one twice."""
+    return Schedule(
+        action=ScheduleActionStartWorkflow(
+            NEWS_WORKFLOW,
+            MakeNews(space=space, slot=slot),
+            id=news_schedule_id(slot),
+            task_queue=space.task_queue,
+            execution_timeout=NEWS_WORKFLOW_TIMEOUT,
+        ),
+        spec=ScheduleSpec(
+            calendars=[
+                ScheduleCalendarSpec(
+                    hour=[ScheduleRange(at.hour)], minute=[ScheduleRange(at.minute)]
+                )
+            ],
+            time_zone_name=ZONE,
+        ),
+        policy=SchedulePolicy(
+            overlap=ScheduleOverlapPolicy.SKIP,
+            catchup_window=NEWS_CATCHUP_WINDOW,
+        ),
+    )
+
+
+async def set_up_news_schedules(
+    client: Client, space: Space, news: Callable[[], News]
+) -> ScheduleChanges | None:
+    """Make the space's news have one schedule for each hour of its configuration, and
+    none where it is switched off. A file that cannot be read changes nothing."""
+    if space not in NEWS_SPACES:
+        return None
+    try:
+        settings = news()
+    except ConfigFileError as error:
+        log.error("news_unreadable", problem=str(error))
+        return None
+    hours = settings.at if settings.enabled else ()
+    wanted = {
+        news_schedule_id(slot): news_schedule(space, slot, at) for slot, at in enumerate(hours)
+    }
+    changes = await _reconcile(client, NEWS_SCHEDULE_PREFIX, wanted, first_at_once=False)
+    log.info(
+        "news_schedules_ready",
+        created=changes.created,
+        updated=changes.updated,
+        removed=changes.removed,
     )
     return changes

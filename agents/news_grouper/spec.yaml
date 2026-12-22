@@ -1,0 +1,20 @@
+# The news grouper (docs/NEWS.md). It is given numbered headlines of several outlets and
+# answers with the numbers of those that report the same event. It reads text anybody may
+# have written, so it holds no tools, delegates to nobody and answers with numbers only.
+# Code decides which stories are told, in whose words, and who is named as reporting them.
+id: news_grouper
+description: Says which of a list of numbered headlines from several outlets report the same event.
+spaces: [personal]
+version: 0.1.0
+model: claude-sonnet-5-5
+system_prompt_path: prompts/news_grouper.md
+tools: []
+output_schema: agents.outputs:NewsGrouping
+budgets:
+  max_steps: 3
+  max_tokens: 40000
+  max_cost_usd: "0.08"
+  timeout_s: 180
+can_delegate_to: []
+max_delegation_depth: 0
+owner_data: name

@@ -314,8 +314,10 @@ What M8 leaves for later, each its own decision and not a to-do:
   otherwise.
 - **More to say than mail.** ~~A fact a day~~ **BUILT** as three a day, each stated by
   three independent sources or not told ([FACTS.md](FACTS.md)); measuring its checker on
-  a labelled set is still to do. Then the news of the day from a fixed list of the
-  owner's own sources, the markets, what to eat and train. Each is a producer with its
+  a labelled set is still to do. ~~Then the news of the day from a fixed list of the
+  owner's own sources~~ **BUILT** ([NEWS.md](NEWS.md)): the outlets' own headlines, the
+  stories most of them report, and who reports each; measuring its grouper is still to
+  do. Then the markets, what to eat and train. Each is a producer with its
   own schedule, its own budget and its own evaluation, and every one of them leaves
   through this channel. The honest part of the news one is not fetching it but saying
   where each line came from and what is not confirmed; the honest part of the fact a day
