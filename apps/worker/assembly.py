@@ -19,10 +19,12 @@ from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, lo
 from apps.shared.job_tracker import load_job_tracking
 from apps.shared.mail_rules import load_mail_rules
 from apps.shared.mailboxes import load_mailboxes
+from apps.shared.messaging import load_messaging
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
 from apps.worker.jobs import JobTrackerActivities
+from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_sending import MailSendActivities
 from apps.worker.mail_sync import (
     GoogleAccess,
@@ -34,6 +36,7 @@ from apps.worker.mail_sync import (
 from apps.worker.mail_tools import MailTools
 from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
+from apps.worker.messaging import MessagingActivities
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
 from core.domain.tool import ToolDefinition
@@ -41,6 +44,8 @@ from core.llm.models import LLMRequest, LLMResponse
 from core.llm.provider import LLMError, LLMProvider
 from core.mail.sync import SyncLimits
 from core.memory.embedding import EmbeddingProvider
+from core.messaging.channel import Channel as ChannelPort
+from core.messaging.models import Channel
 from core.orchestration.registry import AgentRegistry
 from core.runtime.ports import ToolExecutor
 from core.tools.registry import ToolRegistry
@@ -54,6 +59,8 @@ from integrations.llm.anthropic.provider import AnthropicProvider
 from integrations.mail.server import SERVER_NAME, mail_server
 from integrations.mail.tools import MAIL_TOOLS
 from integrations.mcp_client.client import McpToolExecutor, McpToolServer
+from integrations.messaging.telegram import TIMEOUT_S as TELEGRAM_TIMEOUT_S
+from integrations.messaging.telegram import TelegramChannel
 
 # One attempt at a model call, a little under what the workflow allows an attempt.
 LLM_TIMEOUT_S = 280.0
@@ -336,4 +343,28 @@ def build_activities(
         embedder=LazyEmbeddings(
             DEFAULT_MODEL, lambda: FastembedProvider(DEFAULT_MODEL, models_dir=models_dir)
         ),
+    )
+
+
+def build_messaging(
+    settings: WorkerSettings, engine: AsyncEngine, digests: MailDigestActivities
+) -> MessagingActivities:
+    """What says the owner's brief through the channel his space's messaging.yaml names.
+
+    A channel is built only when its credential is there, so a space with no token has no
+    channel to carry anything and says so. No tool server is given any of this: the
+    channel to the owner is not a tool, and there is nothing for a run to be denied.
+    """
+    channels: dict[Channel, ChannelPort] = {}
+    if settings.telegram_token is not None:
+        channels[Channel.TELEGRAM] = TelegramChannel(
+            httpx.AsyncClient(timeout=TELEGRAM_TIMEOUT_S),
+            settings.telegram_token.get_secret_value(),
+        )
+    return MessagingActivities(
+        space=settings.space,
+        engine=engine,
+        digests=digests,
+        channels=channels,
+        messaging=lambda: load_messaging(settings.config_dir, settings.space),
     )

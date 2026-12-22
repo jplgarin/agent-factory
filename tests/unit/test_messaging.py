@@ -1,0 +1,114 @@
+from datetime import date
+
+import pytest
+from pydantic import ValidationError
+
+from core.messaging.models import MAX_ATTENTION_LINES, MAX_LINE_CHARS, Brief, Channel, Outcome
+from core.messaging.render import (
+    NOTHING_FOR_YOU,
+    TEMPLATE_HOLES,
+    one_line,
+    template_parameters,
+    written_message,
+)
+
+DAY = date(2026, 12, 21)
+
+
+def brief(**changes: object) -> Brief:
+    fields: dict[str, object] = {
+        "day": DAY,
+        "sorted_today": 12,
+        "waiting_for_reply": 3,
+        "urgent": 1,
+    }
+    return Brief.model_validate(fields | changes)
+
+
+def test_a_brief_carries_counts_and_nothing_anybody_wrote() -> None:
+    # Whoever carries the message learns that the owner had mail, and no more than that.
+    assert set(brief().model_dump()) == {
+        "day",
+        "sorted_today",
+        "waiting_for_reply",
+        "urgent",
+        "attention",
+        "attention_left_out",
+    }
+
+
+def test_a_count_cannot_be_negative() -> None:
+    with pytest.raises(ValidationError):
+        brief(urgent=-1)
+
+
+def test_more_lines_than_a_message_carries_are_refused() -> None:
+    with pytest.raises(ValidationError):
+        brief(attention=tuple(f"line {n}" for n in range(MAX_ATTENTION_LINES + 1)))
+
+
+# What a template hole will take
+
+
+@pytest.mark.parametrize(
+    ("value", "squeezed"),
+    [
+        ("one\ntwo", "one two"),
+        ("one\ttwo", "one two"),
+        ("one     two", "one two"),
+        ("one\r\ntwo", "one two"),
+        ("  padded  ", "padded"),
+        ("a\x07b", "a b"),
+    ],
+)
+def test_a_hole_of_a_template_is_given_one_line(value: str, squeezed: str) -> None:
+    # The provider refuses the whole message over a line break in a hole, so no value
+    # reaches it with one.
+    assert one_line(value) == squeezed
+
+
+def test_a_value_too_long_for_a_hole_is_cut() -> None:
+    assert len(one_line("x" * 500)) == MAX_LINE_CHARS
+
+
+def test_every_hole_of_the_template_is_filled_in_its_order() -> None:
+    holes = template_parameters(brief(attention=("personal_gmail needs you again",)))
+    assert len(holes) == len(TEMPLATE_HOLES)
+    assert holes == ("2026-12-21", "12", "3", "1", "personal_gmail needs you again")
+    assert all(hole and "\n" not in hole for hole in holes)
+
+
+def test_a_hole_is_never_left_empty() -> None:
+    # A template refuses an empty hole, so a quiet day says so in words.
+    assert template_parameters(brief())[-1] == NOTHING_FOR_YOU
+
+
+def test_what_needs_the_owner_goes_into_the_one_hole_the_template_has() -> None:
+    holes = template_parameters(brief(attention=("first thing", "second thing")))
+    assert holes[-1] == "first thing; second thing"
+
+
+def test_lines_left_out_are_counted_in_both_renderings() -> None:
+    left_out = brief(attention=("first thing",), attention_left_out=4)
+    assert template_parameters(left_out)[-1] == "first thing; and 4 more"
+    assert "- and 4 more" in written_message(left_out)
+
+
+def test_a_written_message_carries_the_counts_and_each_line_of_its_own() -> None:
+    written = written_message(brief(attention=("first thing", "second thing")))
+    assert "Mail of 2026-12-21." in written
+    assert "Sorted 12. Waiting for your reply 3. Urgent 1." in written
+    assert "- first thing" in written
+    assert "- second thing" in written
+    assert "af digest" in written
+
+
+def test_a_written_message_of_a_quiet_day_says_nothing_about_what_needs_him() -> None:
+    written = written_message(brief())
+    assert "For you:" not in written
+    assert "Sorted 12." in written
+
+
+def test_the_channels_a_space_can_use_are_named() -> None:
+    assert {channel.value for channel in Channel} == {"telegram", "whatsapp"}
+    assert Outcome.OUTCOME_UNKNOWN.value == "outcome_unknown"

@@ -59,6 +59,14 @@ from apps.worker.mailbox_messages import (
     MailboxAuthResult,
 )
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
+from apps.worker.messaging_messages import (
+    BRIEF_WORKFLOW,
+    RECENT_WORKFLOW,
+    BriefSent,
+    RecentMessages,
+    SendBrief,
+    WhatWasSaid,
+)
 from core.domain.space import Space
 
 # How long the gateway waits for the space's worker to answer. A worker that is down does
@@ -117,6 +125,14 @@ class Runs(Protocol):
 
     async def mail_shadow(self, request: ShadowRequest) -> ShadowRecord:
         """Ask the space's worker what it recorded in shadow mode."""
+        ...
+
+    async def send_brief(self, request: SendBrief) -> BriefSent:
+        """Have the space's worker say the owner's brief, or show what it would say."""
+        ...
+
+    async def what_was_said(self, request: RecentMessages) -> WhatWasSaid:
+        """Ask the space's worker what its channel to the owner has done."""
         ...
 
     async def list_jobs(self, request: ListJobs) -> JobsListed:
@@ -256,6 +272,30 @@ class TemporalRuns:
             id=f"mail-digest-{uuid4()}",
             task_queue=self._space.task_queue,
             result_type=MailDigest,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def send_brief(self, request: SendBrief) -> BriefSent:
+        if request.space is not self._space:
+            raise ValueError("a space's brief is said in that space")
+        return await self._client.execute_workflow(
+            BRIEF_WORKFLOW,
+            request,
+            id=f"owner-brief-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=BriefSent,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def what_was_said(self, request: RecentMessages) -> WhatWasSaid:
+        if request.space is not self._space:
+            raise ValueError("a space's messages are read in that space")
+        return await self._client.execute_workflow(
+            RECENT_WORKFLOW,
+            request,
+            id=f"owner-messages-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=WhatWasSaid,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
 

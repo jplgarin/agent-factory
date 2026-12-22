@@ -35,6 +35,8 @@ from apps.worker.mail_workflows import (
 )
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.mailbox_workflows import MailboxAuthBeginWorkflow, MailboxAuthCompleteWorkflow
+from apps.worker.messaging import MessagingActivities
+from apps.worker.messaging_workflows import MessagingBriefWorkflow, MessagingRecentWorkflow
 from apps.worker.workflows import AgentRunWorkflow
 from core.domain.space import Space
 
@@ -87,6 +89,8 @@ WORKFLOWS = (
     JobApplicationStatusSetWorkflow,
     JobApplicationsMergedWorkflow,
     LostRunsClosedWorkflow,
+    MessagingBriefWorkflow,
+    MessagingRecentWorkflow,
 )
 
 
@@ -101,6 +105,7 @@ def build_worker(
     mail_digest: MailDigestActivities,
     jobs: JobTrackerActivities,
     lost_runs: LostRunActivities,
+    messaging: MessagingActivities,
 ) -> Worker:
     """A worker for one space. It polls that space's task queue and nothing else."""
     return Worker(
@@ -116,6 +121,7 @@ def build_worker(
             *mail_digest.all(),
             *jobs.all(),
             *lost_runs.all(),
+            *messaging.all(),
             ping,
         ],
         workflow_runner=workflow_runner(),

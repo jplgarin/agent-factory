@@ -14,6 +14,7 @@ from apps.shared.checks import (
 )
 from apps.shared.logging import configure_logging
 from apps.shared.mailboxes import load_mailboxes
+from apps.shared.messaging import Messaging, load_messaging
 from apps.shared.settings import WorkerSettings
 from apps.worker import catalog as worker_catalog
 from apps.worker.assembly import (
@@ -27,13 +28,18 @@ from apps.worker.assembly import (
     build_mail_sync,
     build_mail_triage,
     build_mailbox_auth,
+    build_messaging,
     build_tool_servers,
     open_tools,
 )
 from apps.worker.health_server import HealthServer
 from apps.worker.lost_runs import LostRunActivities
 from apps.worker.mail_digest import MailDigestActivities
-from apps.worker.schedules import set_up_lost_runs_schedule, set_up_sync_schedules
+from apps.worker.schedules import (
+    set_up_brief_schedule,
+    set_up_lost_runs_schedule,
+    set_up_sync_schedules,
+)
 from apps.worker.worker import DATA_CONVERTER, build_worker
 
 log = structlog.get_logger(__name__)
@@ -68,6 +74,11 @@ async def run(settings: WorkerSettings) -> None:
     )
     mailbox_auth = build_mailbox_auth(settings, engine, google_http)
     mail_sync = build_mail_sync(settings, engine, google_http, mail)
+    digests = MailDigestActivities(space=space, engine=engine, sync=mail_sync)
+
+    def messaging() -> Messaging:
+        return load_messaging(settings.config_dir, space)
+
     worker = build_worker(
         client,
         space,
@@ -76,12 +87,14 @@ async def run(settings: WorkerSettings) -> None:
         mail_sync,
         build_mail_sending(settings, engine, mail),
         build_mail_triage(settings, engine, mail),
-        MailDigestActivities(space=space, engine=engine, sync=mail_sync),
+        digests,
         build_job_tracker(settings, engine, mail),
         LostRunActivities(space=space, engine=engine, client=client),
+        build_messaging(settings, engine, digests),
     )
     await set_up_lost_runs_schedule(client, space)
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))
+    await set_up_brief_schedule(client, space, messaging)
 
     async def worker_running() -> None:
         if not worker.is_running:

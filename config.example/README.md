@@ -103,6 +103,17 @@ The Excel report of the applications is written into the folder that
 `AF_REPORTS_DIR_HOST` names in `.env`. That folder is not part of this configuration and
 belongs in no repository.
 
+## Telling you things
+
+A space tells its owner what his mail did through a channel of its own, which is off
+unless a file `messaging.yaml`, next to `mailboxes.yaml`, says `enabled: true`
+(docs/MESSAGING.md). It holds the channel, where the messages go, and the hour of the
+morning brief. The token that opens the channel is a secret and is not here: it is
+`AF_TELEGRAM_TOKEN_<SPACE>` in `.env`.
+
+Like a mailbox, a channel starts in shadow mode: the message is built and recorded and
+carried nowhere, and `af brief sent` shows what would have been sent.
+
 ## Agent permissions
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private

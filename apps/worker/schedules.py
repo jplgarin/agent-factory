@@ -5,7 +5,7 @@ The worker sets them up when it starts, from its space's configuration: a mailbo
 there gets its schedules, and those of a mailbox no longer there are removed.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -15,20 +15,24 @@ from temporalio.client import (
     Schedule,
     ScheduleActionStartWorkflow,
     ScheduleAlreadyRunningError,
+    ScheduleCalendarSpec,
     ScheduleIntervalSpec,
     ScheduleOverlapPolicy,
     SchedulePolicy,
+    ScheduleRange,
     ScheduleSpec,
     ScheduleUpdate,
     ScheduleUpdateInput,
 )
 
+from apps.shared.messaging import ZONE, Messaging
 from apps.shared.space_config import ConfigFileError
 from apps.worker.jobs_messages import JOBS_WORKFLOW, TRACKED_SPACES, TrackMailbox
 from apps.worker.lost_runs_messages import LOST_RUNS_WORKFLOW, CloseLostRuns
 from apps.worker.mail_messages import SYNC_WORKFLOW, SyncMailbox
 from apps.worker.mail_sync import SYNCED_PROVIDERS, Mailboxes
 from apps.worker.mail_triage_messages import TRIAGE_WORKFLOW, TriageMailbox
+from apps.worker.messaging_messages import BRIEF_WORKFLOW, SendBrief
 from core.domain.space import Space
 
 log = structlog.get_logger(__name__)
@@ -241,6 +245,71 @@ async def set_up_lost_runs_schedule(client: Client, space: Space) -> ScheduleCha
         first_at_once=True,
     )
     log.info("lost_runs_schedule_ready", created=changes.created, updated=changes.updated)
+    return changes
+
+
+BRIEF_SCHEDULE = "owner-brief"
+# Reading the record and one call to a provider.
+BRIEF_WORKFLOW_TIMEOUT = timedelta(minutes=5)
+
+
+def brief_schedule(space: Space, messaging: Messaging) -> Schedule:
+    """The owner's morning brief, once a day at the hour he set, on London's clock.
+
+    The hour is the one thing of `messaging.yaml` that is read when the worker starts,
+    because it is what the schedule is made of. Whether the channel is on, and whether it
+    is in shadow mode, the activity reads each time it runs, so those work without a
+    restart.
+    """
+    return Schedule(
+        action=ScheduleActionStartWorkflow(
+            BRIEF_WORKFLOW,
+            SendBrief(space=space),
+            id=BRIEF_SCHEDULE,
+            task_queue=space.task_queue,
+            execution_timeout=BRIEF_WORKFLOW_TIMEOUT,
+        ),
+        spec=ScheduleSpec(
+            calendars=[
+                ScheduleCalendarSpec(
+                    hour=[ScheduleRange(messaging.brief_at.hour)],
+                    minute=[ScheduleRange(messaging.brief_at.minute)],
+                )
+            ],
+            time_zone_name=ZONE,
+        ),
+        policy=SchedulePolicy(
+            # One at a time, and a start that was missed is not made up for later in the
+            # day: the record holds one brief per day anyway, and a brief that arrives at
+            # four in the afternoon is not a morning brief.
+            overlap=ScheduleOverlapPolicy.SKIP,
+            catchup_window=CATCHUP_WINDOW,
+        ),
+    )
+
+
+async def set_up_brief_schedule(
+    client: Client, space: Space, messaging: Callable[[], Messaging]
+) -> ScheduleChanges | None:
+    """Set up the space's morning brief from its configuration.
+
+    A space whose `messaging.yaml` is missing or switched off has no schedule at all, and
+    one that cannot be read is left exactly as it is: a file with a mistake in it must
+    not take away a schedule that works.
+    """
+    try:
+        settings = messaging()
+    except ConfigFileError as error:
+        log.error("messaging_unreadable", problem=str(error))
+        return None
+    wanted = {BRIEF_SCHEDULE: brief_schedule(space, settings)} if settings.enabled else {}
+    changes = await _reconcile(client, BRIEF_SCHEDULE, wanted, first_at_once=False)
+    log.info(
+        "brief_schedule_ready",
+        created=changes.created,
+        updated=changes.updated,
+        removed=changes.removed,
+    )
     return changes
 
 

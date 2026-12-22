@@ -857,3 +857,49 @@ class MemoryEpisodeRow(Base):
     summary: Mapped[str] = mapped_column(Text)
     trust: Mapped[Trust] = mapped_column(TRUST)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+
+
+class OutboundMessageRow(Base):
+    """One thing the system set out to say to its owner (docs/MESSAGING.md).
+
+    Written before the provider is called and finished after, so an attempt with no
+    outcome is one whose end nobody knows. `covers` with `kind` is unique in a space:
+    one morning is told once, however often a schedule starts.
+    """
+
+    __tablename__ = "outbound_messages"
+    __table_args__ = (
+        UniqueConstraint("space", "kind", "covers"),
+        CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel"),
+        CheckConstraint("kind IN ('brief')", name="kind"),
+        CheckConstraint("state IN ('intended', 'done')", name="state_known"),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN ('sent', 'shadow', 'not_configured',"
+            " 'day_limit_reached', 'refused', 'unreachable', 'outcome_unknown')",
+            name="outcome_known",
+        ),
+        CheckConstraint(
+            "(state = 'done') = (outcome IS NOT NULL)"
+            " AND (state = 'done') = (finished_at IS NOT NULL)",
+            name="done_iff_outcome",
+        ),
+        CheckConstraint("attempts BETWEEN 0 AND 100", name="attempts"),
+        CheckConstraint(
+            "char_length(text) <= 4000 AND coalesce(char_length(detail), 0) <= 200",
+            name="lengths",
+        ),
+        Index(None, "space", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    space: Mapped[Space] = mapped_column(SPACE)
+    channel: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    covers: Mapped[date] = mapped_column(Date)
+    text_: Mapped[str] = mapped_column("text", Text)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'intended'"))
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    outcome: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)

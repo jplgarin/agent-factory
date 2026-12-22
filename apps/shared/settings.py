@@ -69,6 +69,10 @@ class WorkerSettings(Settings):
     # The app-specific password of this space's iCloud mailbox (ADR 0005). It is read from
     # here and kept nowhere else. Without it an iCloud mailbox is not synced.
     icloud_app_password: SecretStr | None = None
+    # The token of this space's own Telegram bot (docs/MESSAGING.md). Without it the
+    # space has no Telegram channel and says nothing through one. It is never logged and
+    # never leaves the worker.
+    telegram_token: SecretStr | None = None
     # A folder of the owner's computer that reports are written into (the job
     # applications, SPEC 5.4). Without one no report is written.
     reports_dir: Path | None = None
@@ -83,6 +87,7 @@ class WorkerSettings(Settings):
         "google_client_id",
         "google_client_secret",
         "icloud_app_password",
+        "telegram_token",
         "reports_dir",
         mode="before",
     )

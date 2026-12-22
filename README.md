@@ -41,7 +41,14 @@ application, a third agent without tools reads each message, and code links the 
 into applications and works out how each one stands. The record is also written as an
 Excel file into a folder of the owner's computer, with every text out of mail stored as
 text and no formula in it. The two orchestrators have nobody to delegate
-to yet. See
+to yet.
+
+Each space can also **tell its owner things** where he is, through a channel of its own
+([docs/MESSAGING.md](docs/MESSAGING.md)): a Telegram bot today, WhatsApp next. The first
+thing it says is a morning brief of what his mail did, which is counts and the system's
+own words and carries no address, no subject and nothing a model wrote. No agent has a
+tool that reaches the channel, nothing is read from it, and the system still has no
+public surface. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
 

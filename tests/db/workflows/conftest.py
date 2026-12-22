@@ -31,6 +31,7 @@ from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import TemporalRuns
 from apps.shared.job_tracker import JobTracking
+from apps.shared.messaging import Messaging
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
@@ -43,6 +44,7 @@ from apps.worker.mail_tools import MailTools
 from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
+from apps.worker.messaging import MessagingActivities
 from apps.worker.worker import DATA_CONVERTER, build_worker
 from core.domain.agent import AgentSpec
 from core.domain.approval import Approval
@@ -55,6 +57,8 @@ from core.llm.pricing import PriceTable
 from core.llm.provider import LLMError
 from core.mail.rules import DEFAULT_RULES, MailRules
 from core.memory.embedding import FakeEmbeddingProvider
+from core.messaging.channel import ChannelRefusedError, ChannelUnreachableError
+from core.messaging.models import Brief, Channel
 from core.orchestration.brief import TaskBrief
 from core.orchestration.registry import AgentRegistry
 from core.runtime.machine import RuntimeSettings
@@ -431,6 +435,12 @@ class MailAuth:
     # entry to switch it on.
     jobs: JobTrackerActivities
     tracking: list[JobTracking]
+    # What tells the owner things, and what he decided about the channel. A test changes
+    # the one entry to switch it on or to leave shadow mode. `carried` holds what the
+    # channel was asked to carry, and `refuse` makes the next send fail.
+    messaging: MessagingActivities
+    channel_settings: list[Messaging]
+    carried: list[Brief]
     # Where the tracker writes its report. The folder is not there until a test makes it.
     reports_dir: Path | None = None
     # The database, where a test has it, to log in to as the space's gateway role: the
@@ -518,6 +528,26 @@ class MailAuth:
             )
 
 
+class FakeChannel:
+    """A channel that carries nothing and remembers what it was given.
+
+    `refuse` and `away` make the next send fail the two ways a real one can.
+    """
+
+    def __init__(self, carried: list[Brief]) -> None:
+        self.carried = carried
+        self.refuse: str | None = None
+        self.away: str | None = None
+
+    async def send(self, brief: Brief, *, to: str) -> str:
+        if self.refuse is not None:
+            raise ChannelRefusedError(self.refuse)
+        if self.away is not None:
+            raise ChannelUnreachableError(self.away)
+        self.carried.append(brief)
+        return f"message-{len(self.carried)}"
+
+
 def mailboxes_of(space: Space) -> list[Mailbox]:
     return [
         Mailbox(id=mailbox_id, space=space, provider=provider, address=address)
@@ -567,6 +597,9 @@ def mail_auth_for(
     )
     rules = [DEFAULT_RULES[space]]
     tracking = [JobTracking()]
+    channel_settings = [Messaging()]
+    carried: list[Brief] = []
+    digests = MailDigestActivities(space=space, engine=engine, sync=sync)
     return MailAuth(
         space,
         engine,
@@ -593,7 +626,7 @@ def mail_auth_for(
             now=lambda: gmail_fake.NOW,
         ),
         rules,
-        MailDigestActivities(space=space, engine=engine, sync=sync),
+        digests,
         JobTrackerActivities(
             space=space,
             engine=engine,
@@ -603,6 +636,16 @@ def mail_auth_for(
             now=lambda: gmail_fake.NOW,
         ),
         tracking,
+        MessagingActivities(
+            space=space,
+            engine=engine,
+            digests=digests,
+            channels={Channel.TELEGRAM: FakeChannel(carried)},
+            messaging=lambda: channel_settings[0],
+            now=lambda: gmail_fake.NOW,
+        ),
+        channel_settings,
+        carried,
         reports_dir,
     )
 
@@ -635,6 +678,7 @@ async def harness(
             mail_auth.digest,
             mail_auth.jobs,
             LostRunActivities(space=bench.space, engine=bench.engine, client=env.client),
+            mail_auth.messaging,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:
