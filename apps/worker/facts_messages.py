@@ -88,6 +88,12 @@ class LookedUp(_Message):
 class TurnedDown(_Message):
     claim: str = Field(max_length=MAX_CLAIM_CHARS)
     why: str = Field(max_length=60)
+    # Every site that was found to say something, with its words: a claim is dropped far
+    # more often than told, and this is what shows whether it was dropped rightly.
+    found: tuple[Source, ...] = ()
+    # The sites counted as stating it, one for each origin, and those that say otherwise.
+    stated_by: tuple[str, ...] = ()
+    against: tuple[str, ...] = ()
 
 
 class FinishFact(_Message):

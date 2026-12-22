@@ -22,11 +22,11 @@ from tests.unit.test_anthropic_provider import Api
 CLAIM = "The first speeding fine in Britain was given in 1896."
 
 
-def cite(url: str, quote: str) -> dict[str, Any]:
+def cite(url: str, quote: str, title: str | None = None) -> dict[str, Any]:
     return {
         "type": "web_search_result_location",
         "url": url,
-        "title": "A TITLE NOBODY CHECKED",
+        "title": title,
         "encrypted_index": "x",
         "cited_text": quote,
     }
@@ -78,9 +78,27 @@ async def test_what_is_taken_is_what_the_search_copied_and_not_what_the_model_wr
         ("https://a.example/1", "Fined in 1896."),
         ("https://b.example/2", "The year was 1896."),
     ]
-    left = found.model_dump_json()
-    assert "MODEL'S OWN" not in left
-    assert "NOBODY CHECKED" not in left
+    assert "MODEL'S OWN" not in found.model_dump_json()
+    assert found.stopped == "end_turn"
+
+
+async def test_the_title_of_a_quoted_page_is_kept_once_and_after_the_quote() -> None:
+    """A quote says "he", and the title says who."""
+    title = "Walter Arnold,\n the first speeding driver"
+    web, _ = search(
+        answer(
+            said("x", cite("https://a.example/1", "He was fined in 1896.", title)),
+            said("y", cite("https://a.example/1", "He did 8 mph.", title)),
+            # A page with nothing quoted from it says nothing, whatever it is called.
+            said("z", cite("https://b.example/1", " ", "Fined in 1896")),
+        )
+    )
+    found = await web.look_up(CLAIM)
+    assert [one.quote for one in found.passages] == [
+        "He was fined in 1896.",
+        "Walter Arnold, the first speeding driver",
+        "He did 8 mph.",
+    ]
 
 
 async def test_the_claim_is_all_that_goes_out() -> None:

@@ -8,6 +8,10 @@ For each source ask one question: if this were all I knew, would I know that the
 claim is true? Only then does its number go in supports. The same subject is not enough,
 a part of the claim is not enough, and "it is said that" is not enough.
 
+It need not use the same words: "the posterior hippocampus" is the rear one. Read the
+lines of a source together: the title of its page often names what the quotes only call
+"he" or "the drivers".
+
 A source that gives another date, another person, another place or another quantity, or
 that calls the claim a myth, goes in contradicts.
 

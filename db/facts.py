@@ -31,6 +31,9 @@ class Rejected:
 
     claim: str
     why: str
+    found: tuple[Source, ...] = ()
+    stated_by: tuple[str, ...] = ()
+    against: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,11 +94,31 @@ async def finish_fact(
             claim=claim,
             reason=reason,
             sources=[source.model_dump(mode="json") for source in sources],
-            rejected=[{"claim": one.claim, "why": one.why} for one in rejected],
+            rejected=[
+                {
+                    "claim": one.claim,
+                    "why": one.why,
+                    "found": [source.model_dump(mode="json") for source in one.found],
+                    "stated_by": list(one.stated_by),
+                    "against": list(one.against),
+                }
+                for one in rejected
+            ],
             finished_at=now,
         )
     )
     return isinstance(result, CursorResult) and result.rowcount == 1
+
+
+def _rejected(one: dict[str, Any]) -> Rejected:
+    # The first rows were written with a claim and a reason and nothing else.
+    return Rejected(
+        claim=one["claim"],
+        why=one["why"],
+        found=tuple(Source.model_validate(source) for source in one.get("found", ())),
+        stated_by=tuple(one.get("stated_by", ())),
+        against=tuple(one.get("against", ())),
+    )
 
 
 def _record(row: Any) -> FactRecord:
@@ -108,7 +131,7 @@ def _record(row: Any) -> FactRecord:
         reason=row.reason,
         claim=row.claim,
         sources=tuple(Source.model_validate(one) for one in row.sources),
-        rejected=tuple(Rejected(claim=one["claim"], why=one["why"]) for one in row.rejected),
+        rejected=tuple(_rejected(one) for one in row.rejected),
         created_at=row.created_at,
     )
 

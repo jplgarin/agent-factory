@@ -46,6 +46,7 @@ from core.domain.space import Space
 from core.domain.task import TaskOrigin
 from core.facts.checking import (
     Why,
+    against,
     checking_brief,
     read_proposal,
     read_verdict,
@@ -106,11 +107,12 @@ class FactWorkflow:
         told: tuple[str, tuple[Source, ...]] | None = None
         for claim in claims:
             seen = (*begun.past, *(one.claim for one in rejected))
-            sources, why = await self._check(space, claim, seen)
-            if why is None:
-                told = claim, sources
-                break
-            rejected.append(TurnedDown(claim=claim, why=why))
+            checked = await self._check(space, claim, seen)
+            if isinstance(checked, TurnedDown):
+                rejected.append(checked)
+                continue
+            told = claim, checked
+            break
         reason = None if told else (NONE_CHECKED if claims else NO_PROPOSAL)
         await workflow.execute_activity(
             FACT_FINISH,
@@ -150,25 +152,33 @@ class FactWorkflow:
 
     async def _check(
         self, space: Space, claim: str, seen: tuple[str, ...]
-    ) -> tuple[tuple[Source, ...], str | None]:
-        """The independent sources that state a claim, and why it may not be told."""
+    ) -> tuple[Source, ...] | TurnedDown:
+        """The independent sources that state a claim, or why it may not be told."""
         why = unfit(claim, seen)
         if why is not None:
-            return (), why.value
+            return TurnedDown(claim=claim, why=why.value)
         found = await self._look_up(space, claim)
         if found.problem is not None:
-            return (), found.problem
+            return TurnedDown(claim=claim, why=found.problem)
         sources = sources_of(found.passages)
         if len(independent(sources)) < NEEDED_SOURCES:
             # Too few whatever the checker would say, so it is not asked.
-            return (), Why.TOO_FEW_SOURCES.value
+            return TurnedDown(claim=claim, why=Why.TOO_FEW_SOURCES.value, found=sources)
         verdict = read_verdict(
             await self._ask(
                 space, CHECKER_AGENT, checking_brief(claim, sources), CHECK_BUDGET, tainted=True
             )
         )
         stating, why = settle(claim, sources, verdict)
-        return stating, None if why is None else why.value
+        if why is None:
+            return stating
+        return TurnedDown(
+            claim=claim,
+            why=why.value,
+            found=sources,
+            stated_by=tuple(source.site for source in stating),
+            against=() if verdict is None else against(sources, verdict),
+        )
 
     async def _look_up(self, space: Space, claim: str) -> LookedUp:
         found = LookedUp(problem="not_looked_up")

@@ -59,6 +59,33 @@ def test_what_was_dropped_is_shown_with_why() -> None:
     assert "    fewer than three independent sources state it" in out
 
 
+def test_what_was_found_about_a_dropped_claim_is_shown_and_its_words_when_asked() -> None:
+    def site(name: str) -> dict[str, Any]:
+        return {"site": name, "url": f"https://{name}/1", "quotes": [f"Said by {name}\x1b[2J."]}
+
+    dropped = {
+        "claim": "Something else.",
+        "why": "contradicted",
+        "found": [site("a.example"), site("b.example")],
+        "stated_by": ["a.example"],
+        "against": ["b.example"],
+    }
+    none_state_it = dropped | {"stated_by": [], "against": []}
+    nothing = fact(
+        outcome="nothing", reason="none_checked", claim=None, rejected=[dropped, none_state_it]
+    )
+    gateway = {LIST: (200, answer(nothing))}
+    out = run(Gateway(gateway), "facts")[1]
+    assert "    found: a.example, b.example" in out
+    assert "    state it: a.example" in out
+    assert "    say otherwise: b.example" in out
+    assert "    state it: none was counted" in out
+    assert not any("Said by" in line for line in out)
+    shown = run(Gateway(gateway), "facts", "--quotes")[1]
+    assert sum("Said by a.example" in line for line in shown) == 2
+    assert not any("\x1b" in line for line in shown)
+
+
 def test_one_that_was_cut_off_says_so() -> None:
     cut = fact(outcome=None, claim=None)
     out = run(Gateway({LIST: (200, answer(cut))}), "facts")[1]

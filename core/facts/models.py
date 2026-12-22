@@ -22,13 +22,18 @@ NEEDED_SOURCES = 3
 # How many claims are proposed for one telling, and so how many are looked up at most.
 MAX_CANDIDATES = 3
 MIN_CLAIM_CHARS = 30
+# What the proposer is asked to keep to. The search gives quotes of 150 characters at
+# most, and a source has to state the whole claim: a claim much longer than a quote is one
+# no source can be seen to state, however true it is.
+ASKED_CLAIM_CHARS = 160
+# What is taken from it all the same.
 MAX_CLAIM_CHARS = 320
 MAX_TOPIC_CHARS = 60
 MAX_SITE_CHARS = 100
 MAX_URL_CHARS = 500
 MAX_QUOTE_CHARS = 300
 # How many passages of one search are kept.
-MAX_PASSAGES = 40
+MAX_PASSAGES = 60
 # How many of the claims already told or turned down the proposer is shown.
 MAX_PAST = 40
 
