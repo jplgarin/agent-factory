@@ -28,7 +28,7 @@ from apps.worker.schedules import BRIEF_SCHEDULE, set_up_brief_schedule
 from core.domain.space import Space
 from core.messaging.models import Channel, Outcome
 from db.messaging import BRIEF, intend_message, start_attempt
-from tests.db.workflows.conftest import FakeChannel, Harness, MailAuth
+from tests.db.workflows.conftest import FakeChannel, Harness, MailAuth, schedules_settle
 from tests.db.workflows.test_mail_triage import sync
 
 CHAT = "1000000001"
@@ -328,7 +328,8 @@ async def test_a_space_whose_channel_is_off_has_no_morning_schedule(
     )
     assert changes is not None
     assert changes.created == []
-    listed = {one.id async for one in await harness.client.list_schedules()}
+    # A schedule another test just deleted can still be listed for a moment.
+    listed = await schedules_settle(harness.client, lambda ids: BRIEF_SCHEDULE not in ids)
     assert BRIEF_SCHEDULE not in listed
 
 

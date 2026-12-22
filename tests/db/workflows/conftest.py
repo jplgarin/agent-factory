@@ -10,6 +10,7 @@ skipped, except on CI, where a missing server is a failure.
 import asyncio
 import json
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -564,6 +565,40 @@ class FakeChannel:
             await asked()
         self.carried.append(brief)
         return f"message-{len(self.carried)}"
+
+
+# How long Temporal is given to show a schedule that was just made or deleted.
+SCHEDULES_SETTLE_S = 30.0
+
+
+async def schedule_ids(client: Client) -> list[str]:
+    """The ids of the namespace's schedules as Temporal lists them now, sorted."""
+    return sorted([found.id async for found in await client.list_schedules()])
+
+
+async def schedules_settle(
+    client: Client,
+    settled: Callable[[list[str]], bool],
+    *,
+    timeout_s: float = SCHEDULES_SETTLE_S,
+) -> list[str]:
+    """The ids of the namespace's schedules, once the listing is what was expected.
+
+    Temporal answers a listing from its visibility store, which hears of a schedule a
+    moment after it was made or deleted. Asked straight after the change, the listing
+    can be one behind: a test that compared it at once failed now and then with nothing
+    wrong, in both directions, a schedule not yet shown and one not yet gone.
+
+    `settled` says what the caller expects. The listing is read again until it says yes
+    or the time is up, and what it last was is given back for the caller to compare, so
+    a real difference still fails and shows what the difference is.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        ids = await schedule_ids(client)
+        if settled(ids) or time.monotonic() >= deadline:
+            return ids
+        await asyncio.sleep(0.1)
 
 
 def mailboxes_of(space: Space) -> list[Mailbox]:

@@ -350,6 +350,12 @@ anything is built on the bill. What the review found and changed:
 - Two modules of messages were missing from the list of what a workflow shares with its
   process. A test now holds that list to the files that exist.
 
+- A test listed Temporal's schedules the instant after making one and compared at
+  once. Temporal answers a listing from its visibility store, which hears of a schedule a
+  moment later, so the test failed now and then with nothing wrong. The tests of the
+  sync already waited for the listing; four others did not. One wait is shared by all of
+  them now (`schedules_settle`, in the workflow tests' harness).
+
 Looked at and left as they are: the steps a bill is read from are never deleted by
 retention, so an old month does not shrink; a run that was lost is closed without
 writing a step, so nothing is counted twice; nothing in the stack sends telemetry that

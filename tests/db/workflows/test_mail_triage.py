@@ -60,7 +60,7 @@ from core.runtime.budget import RunUsage
 from core.runtime.state import RunResult
 from core.untrusted import NOTICE
 from tests.db import seeds
-from tests.db.workflows.conftest import Harness, MailAuth
+from tests.db.workflows.conftest import Harness, MailAuth, schedules_settle
 from tests.fixtures import gmail_fake
 from tests.unit.runtime_fakes import call, reply
 
@@ -564,10 +564,11 @@ async def test_every_synced_mailbox_gets_a_triage_schedule_next_to_its_sync(
 ) -> None:
     mail_auth.mailboxes[:] = [m for m in mail_auth.mailboxes if m.id == box]
     await set_up_sync_schedules(harness.client, harness.space, lambda: mail_auth.mailboxes)
-    listed = sorted([found.id async for found in await harness.client.list_schedules()])
     # The personal space has a job tracker too, with a schedule of its own.
     jobs = [jobs_schedule_id(box)] if harness.space is Space.PERSONAL else []
-    assert listed == sorted([*jobs, sync_schedule_id(box), triage_schedule_id(box)])
+    made = sorted([*jobs, sync_schedule_id(box), triage_schedule_id(box)])
+    # Asked at once, the listing can be a schedule behind what was just made.
+    assert await schedules_settle(harness.client, lambda ids: ids == made) == made
     described = await harness.client.get_schedule_handle(triage_schedule_id(box)).describe()
     (every,) = described.schedule.spec.intervals
     # After the sync of the same five minutes.
@@ -577,8 +578,8 @@ async def test_every_synced_mailbox_gets_a_triage_schedule_next_to_its_sync(
     emptied = await reconcile_triage_schedules(harness.client, harness.space, [])
     assert emptied.removed == [triage_schedule_id(box)]
     # The sync's own schedule is not the triage's to remove.
-    left = sorted([found.id async for found in await harness.client.list_schedules()])
-    assert left == sorted([*jobs, sync_schedule_id(box)])
+    left = sorted([*jobs, sync_schedule_id(box)])
+    assert await schedules_settle(harness.client, lambda ids: ids == left) == left
 
 
 async def _started(harness: Harness, box: str) -> tuple[Any, uuid.UUID]:
