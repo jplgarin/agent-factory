@@ -40,6 +40,7 @@ from apps.worker.schedules import (
     set_up_lost_runs_schedule,
     set_up_sync_schedules,
 )
+from apps.worker.spend import SpendActivities
 from apps.worker.worker import DATA_CONVERTER, build_worker
 
 log = structlog.get_logger(__name__)
@@ -91,6 +92,7 @@ async def run(settings: WorkerSettings) -> None:
         build_job_tracker(settings, engine, mail),
         LostRunActivities(space=space, engine=engine, client=client),
         build_messaging(settings, engine, digests),
+        SpendActivities(space=space, engine=engine),
     )
     await set_up_lost_runs_schedule(client, space)
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))

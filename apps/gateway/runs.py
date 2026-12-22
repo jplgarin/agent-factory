@@ -67,6 +67,7 @@ from apps.worker.messaging_messages import (
     SendBrief,
     WhatWasSaid,
 )
+from apps.worker.spend_messages import SPEND_WORKFLOW, SpendRead, SpendRequest
 from core.domain.space import Space
 
 # How long the gateway waits for the space's worker to answer. A worker that is down does
@@ -133,6 +134,10 @@ class Runs(Protocol):
 
     async def what_was_said(self, request: RecentMessages) -> WhatWasSaid:
         """Ask the space's worker what its channel to the owner has done."""
+        ...
+
+    async def read_spend(self, request: SpendRequest) -> SpendRead:
+        """Ask the space's worker what its agents have cost."""
         ...
 
     async def list_jobs(self, request: ListJobs) -> JobsListed:
@@ -296,6 +301,18 @@ class TemporalRuns:
             id=f"owner-messages-{uuid4()}",
             task_queue=self._space.task_queue,
             result_type=WhatWasSaid,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def read_spend(self, request: SpendRequest) -> SpendRead:
+        if request.space is not self._space:
+            raise ValueError("a space's bill is read in that space")
+        return await self._client.execute_workflow(
+            SPEND_WORKFLOW,
+            request,
+            id=f"owner-spend-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=SpendRead,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
 

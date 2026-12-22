@@ -49,12 +49,15 @@ import sys
 import uuid
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
+from decimal import Decimal
 from typing import Any
 
 import httpx
 
 from apps.cli.loopback import LoopbackListener
 from core.domain.space import Space
+from core.spend.models import DEFAULT_DAYS, DEFAULT_MONTHS, MAX_DAYS, MAX_MONTHS
+from core.spend.money import written_amount
 
 DEFAULT_URL = "http://127.0.0.1:8000"
 TIMEOUT_S = 30.0
@@ -173,6 +176,14 @@ def _parser() -> argparse.ArgumentParser:
     briefs.add_parser("sent", help="what the channel has done, the latest first")
     briefs.add_parser("now", help="say the brief now, as the morning schedule would")
 
+    spend = commands.add_parser("spend", help="what your agents cost, by the day and by the month")
+    spend.add_argument(
+        "--days", type=int, default=DEFAULT_DAYS, help=f"days to show, up to {MAX_DAYS}"
+    )
+    spend.add_argument(
+        "--months", type=int, default=DEFAULT_MONTHS, help=f"months to show, up to {MAX_MONTHS}"
+    )
+
     mail = commands.add_parser(
         "mail", help="see how your mail was sorted and the drafts in your mailboxes, and send one"
     )
@@ -251,6 +262,8 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         # `show` builds it and carries nothing. `now` goes through everything that stands
         # between a schedule and a message, and the answer says what stopped it.
         return "POST", f"/brief?dry_run={'true' if args.action == 'show' else 'false'}", None
+    if args.command == "spend":
+        return "GET", f"/spend?days={args.days}&months={args.months}", None
     if args.command == "mail" and args.action == "shadow":
         return "GET", f"/mail/shadow?limit={args.limit}", None
     if args.command == "mail" and args.action == "triage":
@@ -647,6 +660,76 @@ def _said_lines(answer: dict[str, Any]) -> list[str]:
     return lines
 
 
+# What an amount of money is printed in, wide enough for six decimal places.
+_AMOUNT_WIDTH = 12
+# The narrowest a label column gets, so a short list still lines up with a long one.
+_LABEL_WIDTH = 22
+# A month as it is written to be read: the first seven characters of its first day.
+_MONTH_CHARS = 7
+_NOTHING_SPENT: dict[str, Any] = {"cost_usd": "0", "calls": 0}
+
+
+def _agent_name(agent_id: str, space: str) -> str:
+    """An agent without the space it belongs to, which the command already knows."""
+    suffix = f".{space}"
+    return agent_id[: -len(suffix)] if agent_id.endswith(suffix) else agent_id
+
+
+def _amount_line(label: str, amount: Mapping[str, Any], width: int) -> str:
+    """One label and what it cost. The figure is never rounded to zero, so a cheap
+    model's real spending reads as a figure and not as nothing."""
+    money = written_amount(Decimal(str(amount["cost_usd"])))
+    calls = amount["calls"]
+    made = f"{calls} {'call' if calls == 1 else 'calls'}"
+    return f"  {label:<{width}}{money:>{_AMOUNT_WIDTH}} USD  {made}"
+
+
+def _by_agent(title: str, agents: Sequence[Mapping[str, Any]], space: str) -> list[str]:
+    if not agents:
+        return []
+    width = max(_LABEL_WIDTH, *(len(_agent_name(a["agent"], space)) + 2 for a in agents))
+    return [
+        title,
+        *(_amount_line(_agent_name(a["agent"], space), a, width) for a in agents),
+    ]
+
+
+def _spend_lines(answer: dict[str, Any]) -> list[str]:
+    """What this space's agents cost: today, this month, by agent, and the periods
+    asked for."""
+    space, today = answer["space"], answer["today"]
+    this_month = today[:_MONTH_CHARS]
+    of_today = next((day for day in answer["days"] if day["day"] == today), _NOTHING_SPENT)
+    of_month = next(
+        (month for month in answer["months"] if month["month"][:_MONTH_CHARS] == this_month),
+        _NOTHING_SPENT,
+    )
+    lines = [
+        f"{space}. A day begins and ends in {answer['zone']}.",
+        _amount_line(f"today, {today}", of_today, _LABEL_WIDTH),
+        _amount_line(f"this month, {this_month}", of_month, _LABEL_WIDTH),
+    ]
+    lines += _by_agent("By agent today:", answer["agents_today"], space)
+    lines += _by_agent("By agent this month:", answer["agents_this_month"], space)
+    if answer["days"]:
+        lines.append("Each day:")
+        lines += [_amount_line(day["day"], day, _LABEL_WIDTH) for day in answer["days"]]
+    if answer["months"]:
+        lines.append("Each month:")
+        lines += [
+            _amount_line(month["month"][:_MONTH_CHARS], month, _LABEL_WIDTH)
+            for month in answer["months"]
+        ]
+    if not answer["days"] and not answer["months"]:
+        lines.append("Nothing spent in this space over the period asked for.")
+    lines += [
+        RULE,
+        "What agents spent inside a run. `make llm-smoke` and the evaluations are run by"
+        " hand, write no step, and are not counted here.",
+    ]
+    return lines
+
+
 def _digest_message(line: dict[str, Any]) -> list[str]:
     sender = _one_line(line.get("sender") or "(no longer in the copy)")
     lines = [
@@ -938,6 +1021,8 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         return _said_lines(answer)
     if args.command == "brief":
         return _brief_lines(answer)
+    if args.command == "spend":
+        return _spend_lines(answer)
     if args.command == "mail" and args.action == "shadow":
         return [text for line in answer["lines"] for text in _shadow_lines(line)] or [
             "nothing is on record as only recorded in shadow mode"

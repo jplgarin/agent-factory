@@ -48,7 +48,13 @@ Each space can also **tell its owner things** where he is, through a channel of 
 thing it says is a morning brief of what his mail did, which is counts and the system's
 own words and carries no address, no subject and nothing a model wrote. No agent has a
 tool that reaches the channel, nothing is read from it, and the system still has no
-public surface. See
+public surface.
+
+`af spend` says **what the agents cost**, by the day, by the month and by agent
+([docs/SPEND.md](docs/SPEND.md)). Nothing is stored for it: every model call already
+records its cost and the run it belongs to, so the bill is that record read back. Small
+amounts are written out in full rather than rounded, because a cheap model's real
+spending would otherwise read as nothing. See
 [docs/PLAN.md](docs/PLAN.md) for the milestones and [docs/adr/](docs/adr/) for the accepted
 decisions. [docs/SPEC.md](docs/SPEC.md) is the source of truth.
 
