@@ -16,7 +16,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -139,15 +139,28 @@ async def finish_message(
     outcome: Outcome,
     detail: str | None,
     now: datetime,
+    came_back: bool = False,
 ) -> bool:
-    """Close an attempt with how it ended. False if it was already closed."""
+    """Close an attempt with how it ended. False if it was already closed.
+
+    With `came_back`, the caller is the attempt that called the provider and has now
+    heard how it ended. While it was out, somebody else may have found the attempt open
+    and written it off as `outcome_unknown`, which was true when it was written. What
+    the attempt itself found out replaces that, and replaces nothing else: an attempt
+    that ended as sent, refused or anything else stays as it is.
+    """
+    open_still = OutboundMessageRow.state == INTENDED
+    written_off = and_(
+        OutboundMessageRow.state == DONE,
+        OutboundMessageRow.outcome == Outcome.OUTCOME_UNKNOWN.value,
+    )
     result = await conn.execute(
         update(OutboundMessageRow)
         .where(
             and_(
                 OutboundMessageRow.space == space,
                 OutboundMessageRow.id == message_id,
-                OutboundMessageRow.state == INTENDED,
+                or_(open_still, written_off) if came_back else open_still,
             )
         )
         .values(

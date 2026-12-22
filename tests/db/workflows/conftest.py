@@ -11,7 +11,7 @@ import asyncio
 import json
 import os
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -58,7 +58,11 @@ from core.llm.pricing import PriceTable
 from core.llm.provider import LLMError
 from core.mail.rules import DEFAULT_RULES, MailRules
 from core.memory.embedding import FakeEmbeddingProvider
-from core.messaging.channel import ChannelRefusedError, ChannelUnreachableError
+from core.messaging.channel import (
+    ChannelRefusedError,
+    ChannelUnknownError,
+    ChannelUnreachableError,
+)
 from core.messaging.models import Brief, Channel
 from core.orchestration.brief import TaskBrief
 from core.orchestration.registry import AgentRegistry
@@ -532,19 +536,32 @@ class MailAuth:
 class FakeChannel:
     """A channel that carries nothing and remembers what it was given.
 
-    `refuse` and `away` make the next send fail the two ways a real one can.
+    `refuse`, `away` and `unknown` make the next send fail the three ways a real one
+    can, and `breaks` makes it fail a way no adapter foresaw. `meanwhile` is run once
+    while a send is out, which is how a test asks for the same brief at the moment it is
+    being carried.
     """
 
     def __init__(self, carried: list[Brief]) -> None:
         self.carried = carried
         self.refuse: str | None = None
         self.away: str | None = None
+        self.unknown: str | None = None
+        self.breaks: Exception | None = None
+        self.meanwhile: Callable[[], Awaitable[None]] | None = None
 
     async def send(self, brief: Brief, *, to: str) -> str:
         if self.refuse is not None:
             raise ChannelRefusedError(self.refuse)
         if self.away is not None:
             raise ChannelUnreachableError(self.away)
+        if self.unknown is not None:
+            raise ChannelUnknownError(self.unknown)
+        if self.breaks is not None:
+            raise self.breaks
+        if self.meanwhile is not None:
+            asked, self.meanwhile = self.meanwhile, None
+            await asked()
         self.carried.append(brief)
         return f"message-{len(self.carried)}"
 

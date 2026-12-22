@@ -273,3 +273,80 @@ async def test_the_record_takes_no_channel_or_kind_it_does_not_know(
         day,
     )
     assert refused == CHECK
+
+
+async def _an_attempt_that_went_out(engine: AsyncEngine, day: date) -> uuid.UUID:
+    async with engine.begin() as conn:
+        attempt = await intend_message(
+            conn,
+            OWN,
+            message_id=uuid.uuid4(),
+            channel=Channel.TELEGRAM,
+            kind=BRIEF,
+            covers=day,
+            text="Mail of a day that was asked for twice.",
+        )
+        await start_attempt(conn, OWN, attempt.id)
+    return attempt.id
+
+
+async def _outcome_of(engine: AsyncEngine, message_id: uuid.UUID) -> Outcome | None:
+    async with engine.connect() as conn:
+        return next(
+            one.outcome for one in await recent_messages(conn, OWN, 30) if one.id == message_id
+        )
+
+
+async def test_the_attempt_that_went_out_has_the_last_word_on_how_it_ended(
+    engine: AsyncEngine, day: date
+) -> None:
+    """While an attempt is out, somebody else finds it open and writes it off as not
+    known. When the attempt comes back with what really happened, that is what stays."""
+    message_id = await _an_attempt_that_went_out(engine, day)
+    async with engine.begin() as conn:
+        await finish_message(
+            conn, OWN, message_id, outcome=Outcome.OUTCOME_UNKNOWN, detail="written off", now=NOW
+        )
+    async with engine.begin() as conn:
+        settled = await finish_message(
+            conn, OWN, message_id, outcome=Outcome.SENT, detail=None, now=NOW, came_back=True
+        )
+    assert settled is True
+    assert await _outcome_of(engine, message_id) is Outcome.SENT
+
+
+async def test_nobody_else_may_change_an_attempt_that_was_written_off(
+    engine: AsyncEngine, day: date
+) -> None:
+    # Only the attempt that went out knows more than "not known". Anybody else who
+    # closes it again is guessing, and the record keeps what it has.
+    message_id = await _an_attempt_that_went_out(engine, day)
+    async with engine.begin() as conn:
+        await finish_message(
+            conn, OWN, message_id, outcome=Outcome.OUTCOME_UNKNOWN, detail=None, now=NOW
+        )
+        again = await finish_message(
+            conn, OWN, message_id, outcome=Outcome.SENT, detail=None, now=NOW
+        )
+    assert again is False
+    assert await _outcome_of(engine, message_id) is Outcome.OUTCOME_UNKNOWN
+
+
+@pytest.mark.parametrize("ended", [Outcome.SENT, Outcome.REFUSED, Outcome.UNREACHABLE])
+async def test_coming_back_replaces_a_write_off_and_no_other_ending(
+    engine: AsyncEngine, day: date, ended: Outcome
+) -> None:
+    message_id = await _an_attempt_that_went_out(engine, day)
+    async with engine.begin() as conn:
+        await finish_message(conn, OWN, message_id, outcome=ended, detail=None, now=NOW)
+        replaced = await finish_message(
+            conn,
+            OWN,
+            message_id,
+            outcome=Outcome.DAY_LIMIT_REACHED,
+            detail=None,
+            now=NOW,
+            came_back=True,
+        )
+    assert replaced is False
+    assert await _outcome_of(engine, message_id) is ended
