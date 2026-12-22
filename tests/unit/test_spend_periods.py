@@ -58,9 +58,7 @@ def test_half_a_year_counts_this_month_among_its_months() -> None:
         (date(2026, 12, 22), 24, date(2025, 1, 1)),
     ],
 )
-def test_a_period_of_months_wraps_the_year_correctly(
-    today: date, months: int, first: date
-) -> None:
+def test_a_period_of_months_wraps_the_year_correctly(today: date, months: int, first: date) -> None:
     assert earliest_month(today, months) == first
 
 
