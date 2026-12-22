@@ -1,7 +1,7 @@
 """The activities that make a fact (docs/FACTS.md).
 
 `begin` takes one time of the day and says what to write about. `look_up` asks the web
-about one claim and records it as a run of its own, so its price is on the owner's bill
+about one fact and records it as a run of its own, so its price is on the owner's bill
 like any other. `finish` writes down what came of it. Between them the workflow runs two
 agents that hold no tool, and code decides.
 """
@@ -50,6 +50,7 @@ from core.domain.budget import Budget
 from core.domain.space import Space
 from core.domain.step import Step, StepKind
 from core.domain.task import Run, RunStatus, Task, TaskOrigin, TaskStatus
+from core.facts.checking import numbered
 from core.facts.models import MAX_PAST
 from core.facts.search import FactSearch, Found
 from core.llm.provider import LLMError
@@ -76,7 +77,7 @@ DAY = timedelta(days=1)
 # searches and of output tokens (integrations/llm/anthropic/web_search.py); how much the
 # results bring in cannot be capped from here, so this describes and does not enforce.
 SEARCH_BUDGET = Budget(max_steps=1, max_tokens=200_000, max_cost_usd=Decimal("0.10"), timeout_s=120)
-SEARCH_VERSION = "1.1.0"
+SEARCH_VERSION = "2.0.0"
 _MICRO = Decimal("0.000001")
 
 
@@ -165,7 +166,7 @@ class FactActivities:
 
     @activity.defn(name=FACT_LOOK_UP)
     async def look_up(self, request: LookUp) -> LookedUp:
-        """Ask the web about one claim, once. A search is paid for each time it is made,
+        """Ask the web about one fact, once. A search is paid for each time it is made,
         so whether to make another is decided by the workflow, which counts."""
         self._own(request.space)
         if self.search is None:
@@ -182,17 +183,17 @@ class FactActivities:
             await self._open_run(conn, request, agent_id, run_id, started_at)
         clock = time.monotonic()
         try:
-            found = await self.search.look_up(request.claim)
+            found = await self.search.look_up(request.statements)
         except LLMError as error:
             await self._close_run(request.task_id, run_id, agent_id, None, f"llm_{error.kind}")
             return LookedUp(problem=f"llm_{error.kind}", worth_another_try=error.retryable)
         latency_ms = int((time.monotonic() - clock) * 1000)
         async with self.engine.begin() as conn:
-            await record_step(conn, self._step(request.claim, run_id, found, latency_ms))
+            await record_step(conn, self._step(request, run_id, found, latency_ms))
         await self._close_run(request.task_id, run_id, agent_id, found, None)
         # Counts and one word. Nothing of the claim or of a page.
         log.info(
-            "claim_looked_up",
+            "fact_looked_up",
             space=self.space.value,
             searches=found.searches,
             passages=len(found.passages),
@@ -211,7 +212,7 @@ class FactActivities:
         run_id: UUID,
         started_at: datetime,
     ) -> None:
-        """The search as a run: the claim it was given, and that it reads what anybody
+        """The search as a run: the sentences it was given, and that it reads what anybody
         may have written, which taints it from its start."""
         task = Task(
             id=request.task_id,
@@ -219,7 +220,10 @@ class FactActivities:
             origin=TaskOrigin.SCHEDULE,
             requested_by=FACTS_ACTOR,
             agent_id=agent_id,
-            input={"objective": "Look up one claim on the web.", "context": request.claim},
+            input={
+                "objective": "Look up one fact on the web.",
+                "context": numbered(request.statements),
+            },
             budget=SEARCH_BUDGET,
             created_at=started_at,
         )
@@ -241,7 +245,7 @@ class FactActivities:
             {
                 "agent_id": agent_id,
                 "origin": TaskOrigin.SCHEDULE.value,
-                "claim_sha256": _sha256(request.claim),
+                "statements_sha256": _sha256(numbered(request.statements)),
             },
         )
 
@@ -266,7 +270,7 @@ class FactActivities:
             ),
         )
 
-    def _step(self, claim: str, run_id: UUID, found: Found, latency_ms: int) -> Step:
+    def _step(self, request: LookUp, run_id: UUID, found: Found, latency_ms: int) -> Step:
         return Step(
             id=uuid5(run_id, "step:0"),
             space=self.space,
@@ -276,7 +280,7 @@ class FactActivities:
             name="web_search",
             model=found.model,
             prompt_version=SEARCH_VERSION,
-            input={"claim_sha256": _sha256(claim)},
+            input={"statements_sha256": _sha256(numbered(request.statements))},
             output={
                 "searches": found.searches,
                 "passages": len(found.passages),
@@ -361,6 +365,7 @@ class FactActivities:
                 request.fact_id,
                 claim=request.claim,
                 reason=request.reason,
+                statements=request.statements,
                 sources=request.sources,
                 rejected=[
                     Rejected(
@@ -379,6 +384,8 @@ class FactActivities:
             space=self.space.value,
             checked=request.claim is not None,
             reason=request.reason,
+            told=sum(one.why is None for one in request.statements),
+            left_out=sum(one.why is not None for one in request.statements),
             sources=len(request.sources),
             rejected=len(request.rejected),
         )
@@ -403,6 +410,7 @@ class FactActivities:
                     outcome=one.outcome,
                     reason=one.reason,
                     claim=one.claim,
+                    statements=one.statements,
                     sources=one.sources,
                     rejected=tuple(
                         TurnedDown(

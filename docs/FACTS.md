@@ -1,13 +1,14 @@
 # Facts through the day
 
-A few times a day the owner is told something worth knowing: a line about art, motoring,
-cinema or whatever subject comes next. This page says how one is made, what "checked"
+A few times a day the owner is told something worth knowing about art, motoring, cinema or
+whatever subject comes next: a surprising fact and the story behind it. This page says how one is made, what "checked"
 means here, and what it does not mean.
 
 A model that is asked for a curiosity gives a good one. Some of them are wrong, and the
 wrong ones sound exactly like the right ones, often better. So nothing a model proposes is
-told because it proposed it. It is told if three sources that do not depend on one another
-state it, and if none of the claims of an hour can be checked, that hour is silent.
+told because it proposed it. Each sentence is told if three sources that do not depend on
+one another state it, and if none of the facts of an hour can be checked, that hour is
+silent.
 
 ## What the owner does
 
@@ -30,7 +31,7 @@ switched it off in the provider's console.
 
 ```
 af --space personal facts            # what was told, who states it, and what was dropped
-af --space personal facts --quotes   # and what each site said of what was dropped
+af --space personal facts --quotes   # and what each site was found to say
 af --space personal facts now        # make one more now
 ```
 
@@ -40,34 +41,47 @@ facts are still being read here.
 
 ## How one is made
 
-1. **The writer proposes** up to three claims about the day's next subject. It is an agent
+1. **The writer proposes** two facts about the day's next subject, each a claim and up to
+   six details that give it depth ([below](#sentence-by-sentence)). It is an agent
    with no tools and it has read nothing: it answers from what it knows. It is shown what
    was told or dropped before, and of the owner only his name, languages and time zone,
-   because what it writes is about to be sent to a search. It is asked for one sentence
-   that states one thing ([why](#one-sentence-that-states-one-thing)).
+   because what it writes is about to be sent to a search.
 2. **Code turns down** what is not one plain line of words, what holds an address, and
    what was told or dropped before, before anything is paid for.
-3. **The claim is looked up** on the web, once, by code. What comes back is quotes, each
+3. **The fact is looked up** on the web, once for all its sentences, by code. What comes back is quotes, each
    with the page it was copied from and that page's title.
 4. **Code counts the sources** ([below](#what-counts-as-a-source)). Fewer than three, and
-   the claim is dropped here.
-5. **The checker reads the quotes**, an agent with no tools, and answers with two lists of
-   numbers: the sources that state the whole claim, and those that contradict it.
-6. **Code decides.** Three or more independent sources that state it, each with the
-   claim's own figures in its own words, and none against: told. Otherwise the next claim
-   is tried.
+   the fact is dropped here.
+5. **The checker reads the quotes**, an agent with no tools, and answers for each
+   sentence with two lists of numbers: the sources that state all of it, and those that
+   contradict it.
+6. **Code decides,** sentence by sentence. Three or more independent sources that state
+   it, each with the sentence's own figures in its own words, and none against: it may be
+   told. A detail that falls short is left out. A claim that does takes its details with
+   it, and the other fact is tried.
 
-The message is the subject, the claim, and the names of the sites that state it.
+The message is the subject, the claim, the details that could be checked, and the names of
+the sites that state them.
 
-### One sentence that states one thing
+### Sentence by sentence
 
 The search quotes 150 characters of a page at most, and a source counts only if its own
-words state the whole claim. The first claims were two or three sentences long, with who
-discovered it and the prize he won. All three were true and well documented, and all three
-were dropped: no quote is long enough to state so much. The rule was right and what was
-asked of it was not, so the claims became shorter and the rule stayed. The title of a
-quoted page counts among its words, because a quote often says "he" of the person the
-title names.
+words state all of what is asked of it. The first claims were two or three sentences long
+and were checked whole. All three were true and well documented, and all three were
+dropped: no quote is long enough to state so much. Asking for one short line instead would
+have passed, and would have been trivia.
+
+So a fact is a claim and its details, each a sentence that states one thing and is checked
+by itself. It can be as deep as the details that hold, and nobody has to find the whole
+story in one line of one page. One day that is six sentences and another it is one.
+
+Two things follow. Different sites may state different sentences, so the message says that
+each is stated by three or more of the sites it names, and not that all of them state all
+of it. And a detail may be missing, so the writer is asked for sentences that are
+understood without the others.
+
+The title of a quoted page counts among its words, because a quote often says "he" of the
+person the title names.
 
 ## What counts as a source
 
@@ -79,10 +93,10 @@ rules in code (`core/facts/sources.py`).
 - Sites that use the same words are one source, whoever copied from whom. Copying carries
   over: if two sites each share their words with a third, the three are one.
 - A site where anybody writes anything (forums, social networks, free blogs) is none.
-- A source whose quotes do not hold a claim's dates and quantities is no source for that
-  claim, whatever the checker says of it.
+- A source whose quotes do not hold a sentence's dates and quantities is no source for
+  that sentence, whatever the checker says of it.
 
-One source that says otherwise drops a claim. There are more facts than days.
+One source that says otherwise drops a sentence. There are more facts than days.
 
 **What this does not see.** Two newspapers that each wrote up the same mistaken press
 release in their own words are two sources here. So are three encyclopedias that repeat an
@@ -93,7 +107,7 @@ old error. "Stated by three independent sites" is what is checked, and the messa
 
 Very little, and that is by the order of things and not by asking a model to be careful.
 
-- The claim was written before any page was read, and what is sent is that claim, word for
+- Every sentence was written before any page was read, and is sent as it was, word for
   word. No title, quote or address of a page is ever in a message, only the names of
   sites, worked out by code from the addresses the search gave.
 - What pages say goes to the checker alone, inside a fence, in a run that is tainted from
@@ -107,19 +121,19 @@ So the worst a page can do is lie well enough to be counted as one source of thr
 
 ## What leaves the machine
 
-The claim goes to the model's provider, which searches for it. Nothing about the owner is
-in it: neither agent is shown his profile, his memory or his mail.
+The sentences go to the model's provider, which searches for them. Nothing about the owner is
+in them: neither agent is shown his profile, his memory or his mail.
 
 ## What it costs
 
-Each fact is one run of the writer, and for each claim looked up a search and usually one
-run of the checker. A search costs one cent for each time the provider searches, two at
-most for a claim, besides its tokens. All of it is on the owner's bill (`af spend`): the
+Each fact told is one run of the writer, and for each of the two looked up a search and
+usually one run of the checker. A search costs one cent for each time the provider
+searches, four at most for a fact with all its sentences, besides its tokens. All of it is on the owner's bill (`af spend`): the
 two agents under their names, and the search as `fact_search`, a run of its own that code
 makes and records like any other. `af pause fact_search` stops it.
 
-Three things keep it bounded whatever goes wrong: three claims for a fact, five facts a
-day asked for by hand, and thirty claims looked up in any twenty-four hours. A search that
+Three things keep it bounded whatever goes wrong: two tries for each hour, five facts
+a day asked for by hand, and twenty looked up in any twenty-four hours. A search that
 failed for the provider's own reasons is made once more; it is not charged for. One that
 was cut off may have been, and is not made again.
 
@@ -128,8 +142,9 @@ was cut off may have been, and is not made again.
 `facts`, one row for each time of the day one was due (migration `0024`). It is written
 when the work begins, so a schedule that strikes twice makes one fact, and closed once. A
 row that stays open is one whose making was cut off, and that hour is not tried again.
-The database holds a checked fact to its claim and at least three sources, whatever the
-code says. Claims that were dropped are kept with why, with every site that was
+Every sentence of a told fact is kept in order with who states it, and those left out with
+why (migration `0026`). The database holds a checked fact to its claim, and each sentence
+that was told to at least three sources, whatever the code says. Claims that were dropped are kept with why, with every site that was
 found and its words, and with which of them were counted (migration `0025`). A claim is
 dropped more often than told, and this is how the owner sees whether it was rightly. None
 is proposed again.

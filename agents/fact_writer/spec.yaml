@@ -1,11 +1,12 @@
-# The fact writer (docs/FACTS.md). It proposes a few claims worth telling the owner. It
+# The fact writer (docs/FACTS.md). It proposes a few facts worth telling the owner, each a claim
+# and the details that give it depth. It
 # answers from what it knows: it holds no tools, looks nothing up and delegates to nobody.
-# What it proposes is looked up afterwards by code, and told only if three independent
-# sources state it.
+# What it proposes is looked up afterwards by code, and each sentence is told only if
+# three independent sources state it.
 id: fact_writer
 description: Proposes a few surprising and well documented facts about a subject, to be checked before anybody is told.
 spaces: [personal]
-version: 0.1.0
+version: 0.2.0
 model: claude-sonnet-5-5
 system_prompt_path: prompts/fact_writer.md
 tools: []

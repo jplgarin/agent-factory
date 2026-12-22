@@ -51,8 +51,9 @@ tool that reaches the channel, nothing is read from it, and the system still has
 public surface.
 
 Through the day it can also tell him **something worth knowing**
-([docs/FACTS.md](docs/FACTS.md)). A model proposes a claim, code looks it up on the web,
-and it is told only if three sources that do not depend on one another state it. Which
+([docs/FACTS.md](docs/FACTS.md)). A model proposes a fact and the story behind it, code
+looks it up on the web, and each sentence is told only if three sources that do not depend
+on one another state it. Which
 sources are independent is decided by code, and nothing a page says is ever in a message.
 
 `af spend` says **what the agents cost**, by the day, by the month and by agent

@@ -1,12 +1,13 @@
 """The workflow that makes one fact and tells it (docs/FACTS.md).
 
-A model proposes a few claims from what it knows. Each is looked up on the web until one
-is stated by three sources that do not depend on each other, and that one is told. If none
-is, nothing is told and the record says why: an hour without a fact is worth more than a
-fact that is not one.
+A model proposes a few facts from what it knows, each a claim and the details that give it
+depth. Each is looked up on the web until the claim of one is stated by three sources that
+do not depend on each other, and that one is told, with those of its details that three
+sources state too. If none is, nothing is told and the record says why: an hour without a
+fact is worth more than a fact that is not one.
 
-The order is what keeps the web out of the owner's telephone. The claims are written
-before anything is read, and the words that are sent are the words that were proposed.
+The order is what keeps the web out of the owner's telephone. The sentences are written
+before anything is read, and the ones that are sent are word for word as proposed.
 What a page says goes to the checker and nowhere else, and the checker answers with
 numbers.
 """
@@ -46,15 +47,14 @@ from core.domain.space import Space
 from core.domain.task import TaskOrigin
 from core.facts.checking import (
     Why,
-    against,
     checking_brief,
+    fit,
     read_proposal,
     read_verdict,
     settle,
-    unfit,
     writing_brief,
 )
-from core.facts.models import CHECK_BUDGET, NEEDED_SOURCES, WRITE_BUDGET, Source
+from core.facts.models import CHECK_BUDGET, NEEDED_SOURCES, WRITE_BUDGET, Candidate, Judged, Source
 from core.facts.sources import independent, sources_of
 from core.messaging.models import MAX_SITES, Fact
 from core.orchestration.brief import TaskBrief
@@ -62,7 +62,7 @@ from core.runtime.state import RunResult
 
 BEGIN_TIMEOUT = timedelta(seconds=30)
 # The provider's client gives up before this does (apps/worker/assembly.py).
-LOOK_UP_TIMEOUT = timedelta(seconds=110)
+LOOK_UP_TIMEOUT = timedelta(seconds=200)
 SAY_TIMEOUT = timedelta(seconds=60)
 LIST_TIMEOUT = timedelta(seconds=15)
 # How long to wait before a search that failed for the provider's own reasons is made
@@ -94,7 +94,7 @@ class FactWorkflow:
         if begun.start is not Start.OK or begun.fact_id is None or begun.day is None:
             return FactMade(start=begun.start)
         space = request.space
-        claims = read_proposal(
+        candidates = read_proposal(
             await self._ask(
                 space,
                 WRITER_AGENT,
@@ -104,23 +104,24 @@ class FactWorkflow:
             )
         )
         rejected: list[TurnedDown] = []
-        told: tuple[str, tuple[Source, ...]] | None = None
-        for claim in claims:
+        told: tuple[tuple[Judged, ...], tuple[Source, ...]] | None = None
+        for candidate in candidates:
             seen = (*begun.past, *(one.claim for one in rejected))
-            checked = await self._check(space, claim, seen)
+            checked = await self._check(space, candidate, seen)
             if isinstance(checked, TurnedDown):
                 rejected.append(checked)
                 continue
-            told = claim, checked
+            told = checked
             break
-        reason = None if told else (NONE_CHECKED if claims else NO_PROPOSAL)
+        reason = None if told else (NONE_CHECKED if candidates else NO_PROPOSAL)
         await workflow.execute_activity(
             FACT_FINISH,
             FinishFact(
                 space=space,
                 fact_id=begun.fact_id,
-                claim=told[0] if told else None,
+                claim=told[0][0].text if told else None,
                 reason=reason,
+                statements=told[0] if told else (),
                 sources=told[1] if told else (),
                 rejected=tuple(rejected),
             ),
@@ -130,6 +131,8 @@ class FactWorkflow:
         )
         if told is None:
             return FactMade(start=Start.OK, reason=reason)
+        stand = [one for one in told[0] if one.why is None]
+        sites = tuple(dict.fromkeys(site for one in stand for site in one.stated_by))
         said = await workflow.execute_activity(
             SEND_FACT,
             SendFact(
@@ -138,8 +141,10 @@ class FactWorkflow:
                 slot=begun.slot,
                 fact=Fact(
                     topic=begun.topic,
-                    claim=told[0],
-                    sites=tuple(source.site for source in told[1][:MAX_SITES]),
+                    claim=stand[0].text,
+                    details=tuple(one.text for one in stand[1:]),
+                    sites=sites[:MAX_SITES],
+                    sites_left_out=len(sites[MAX_SITES:]),
                 ),
                 shadow=begun.shadow,
             ),
@@ -148,16 +153,18 @@ class FactWorkflow:
             # Once, like a brief: whether a send happened is read from the record.
             retry_policy=ONCE,
         )
-        return FactMade(start=Start.OK, claim=told[0], said=said)
+        return FactMade(start=Start.OK, claim=stand[0].text, said=said)
 
     async def _check(
-        self, space: Space, claim: str, seen: tuple[str, ...]
-    ) -> tuple[Source, ...] | TurnedDown:
-        """The independent sources that state a claim, or why it may not be told."""
-        why = unfit(claim, seen)
-        if why is not None:
-            return TurnedDown(claim=claim, why=why.value)
-        found = await self._look_up(space, claim)
+        self, space: Space, candidate: Candidate, seen: tuple[str, ...]
+    ) -> tuple[tuple[Judged, ...], tuple[Source, ...]] | TurnedDown:
+        """What came of each sentence of a fact and what was found about it, or why it may
+        not be told. It may be told if its claim may: the details are left out one by one."""
+        claim = candidate.claim
+        statements = fit(candidate, seen)
+        if isinstance(statements, Why):
+            return TurnedDown(claim=claim, why=statements.value)
+        found = await self._look_up(space, statements)
         if found.problem is not None:
             return TurnedDown(claim=claim, why=found.problem)
         sources = sources_of(found.passages)
@@ -166,21 +173,26 @@ class FactWorkflow:
             return TurnedDown(claim=claim, why=Why.TOO_FEW_SOURCES.value, found=sources)
         verdict = read_verdict(
             await self._ask(
-                space, CHECKER_AGENT, checking_brief(claim, sources), CHECK_BUDGET, tainted=True
+                space,
+                CHECKER_AGENT,
+                checking_brief(statements, sources),
+                CHECK_BUDGET,
+                tainted=True,
             )
         )
-        stating, why = settle(claim, sources, verdict)
-        if why is None:
-            return stating
+        judged = settle(statements, sources, verdict)
+        first = judged[0]
+        if first.why is None:
+            return judged, sources
         return TurnedDown(
             claim=claim,
-            why=why.value,
+            why=first.why,
             found=sources,
-            stated_by=tuple(source.site for source in stating),
-            against=() if verdict is None else against(sources, verdict),
+            stated_by=first.stated_by,
+            against=first.against,
         )
 
-    async def _look_up(self, space: Space, claim: str) -> LookedUp:
+    async def _look_up(self, space: Space, statements: tuple[str, ...]) -> LookedUp:
         found = LookedUp(problem="not_looked_up")
         for attempt in range(2):
             if attempt:
@@ -188,7 +200,7 @@ class FactWorkflow:
             try:
                 found = await workflow.execute_activity(
                     FACT_LOOK_UP,
-                    LookUp(space=space, task_id=workflow.uuid4(), claim=claim),
+                    LookUp(space=space, task_id=workflow.uuid4(), statements=statements),
                     result_type=LookedUp,
                     start_to_close_timeout=LOOK_UP_TIMEOUT,
                     retry_policy=ONCE,

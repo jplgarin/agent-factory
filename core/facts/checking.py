@@ -1,7 +1,7 @@
-"""What a proposed claim goes through (docs/FACTS.md): the brief it is asked for with, what
+"""What a proposed fact goes through (docs/FACTS.md): the brief it is asked for with, what
 turns it down before anything is spent on it, the brief it is checked with, and the
-decision. The decision is code's. A model says which sources state the claim; how many of
-them there are, and whether that is enough, it is never asked."""
+decision. The decision is code's. A model says which sources state each sentence; how many
+of them there are, and whether that is enough, it is never asked."""
 
 import re
 from collections.abc import Sequence
@@ -13,8 +13,11 @@ from core.domain.task import RunStatus
 from core.facts.models import (
     ASKED_CLAIM_CHARS,
     MAX_CANDIDATES,
+    MAX_DETAILS,
     MAX_PAST,
     NEEDED_SOURCES,
+    Candidate,
+    Judged,
     Proposal,
     Source,
     Verdict,
@@ -71,6 +74,19 @@ def unfit(claim: str, past: Sequence[str]) -> Why | None:
     return None
 
 
+def fit(candidate: Candidate, past: Sequence[str]) -> tuple[str, ...] | Why:
+    """The sentences of a fact worth looking up, the claim first, or why there are none."""
+    why = unfit(candidate.claim, past)
+    if why is not None:
+        return why
+    kept = [candidate.claim]
+    for detail in candidate.details:
+        # The same thing said twice would be found twice and read twice.
+        if unfit(detail, kept) is None:
+            kept.append(detail)
+    return tuple(kept)
+
+
 def writing_brief(topic: str, past: Sequence[str]) -> TaskBrief:
     """What the proposer is asked. It is shown what was told before and nothing else."""
     lines: list[str] = []
@@ -85,19 +101,25 @@ def writing_brief(topic: str, past: Sequence[str]) -> TaskBrief:
     return TaskBrief(
         objective=(
             f"Propose {MAX_CANDIDATES} true and surprising facts about {topic}, the best one"
-            " first, for a curious adult who wants to learn something new today."
+            " first, for a curious adult who wants to learn something new today and to"
+            " understand it."
         ),
         context=f"Already told, or turned down. Propose none of these again:\n{told}"
         if told
         else "",
         constraints=(
-            f"Each claim is one plain sentence of at most {ASKED_CLAIM_CHARS} characters that"
-            " states one thing and is understood by itself. Leave out who discovered it,"
-            " prizes, places and explanations, unless that is the fact.",
-            "Each claim will be looked up, and is told only if three sources that do not"
-            " depend on each other state all of it, each in a quote of a line or two."
-            " Choose facts that are well documented, and say them the way such sources do.",
-            "State at most one number or date in a claim, and only one you are sure of.",
+            "claim: the fact itself, in one sentence that is understood by itself.",
+            f"details: {MAX_DETAILS} sentences that give it depth, in the order they are"
+            " told: how it came about, who was behind it, why it happens or how it works,"
+            " what it changed, and what makes it stranger than it looks.",
+            f"Each sentence states one thing in at most {ASKED_CLAIM_CHARS} characters, with"
+            " at most one number or date, and only one you are sure of.",
+            "Each sentence will be looked up by itself, and is told only if three sources"
+            " that do not depend on each other state all of it, each in a quote of a line or"
+            " two. Choose a well documented subject, and what its sources would say of it.",
+            "Any detail may be left out, so each is understood by whoever has read the claim"
+            " and none of the others, and names what it speaks of. Together they still read"
+            " as one text.",
             "No popular myth, nothing disputed, no news, no opinion, no advice about health,"
             " money or law, and nothing about a private person.",
             "No links, no names of sources, no emoji, no question to the reader.",
@@ -105,18 +127,28 @@ def writing_brief(topic: str, past: Sequence[str]) -> TaskBrief:
     )
 
 
-def read_proposal(result: RunResult | None) -> tuple[str, ...]:
-    """The claims of a proposer's run, or none if it gave no answer that can be read."""
+def read_proposal(result: RunResult | None) -> tuple[Candidate, ...]:
+    """The facts of a proposer's run, or none if it gave no answer that can be read."""
     if result is None or result.status is not RunStatus.DONE or result.output is None:
         return ()
     try:
         proposal = Proposal.model_validate(result.output)
     except ValidationError:
         return ()
-    return tuple(candidate.claim.strip() for candidate in proposal.candidates)
+    return tuple(
+        Candidate(
+            claim=one.claim.strip(),
+            details=tuple(detail.strip() for detail in one.details if detail.strip()),
+        )
+        for one in proposal.candidates
+    )
 
 
-def checking_brief(claim: str, sources: Sequence[Source]) -> TaskBrief:
+def numbered(statements: Sequence[str]) -> str:
+    return "\n".join(f"{number}. {text}" for number, text in enumerate(statements, start=1))
+
+
+def checking_brief(statements: Sequence[str], sources: Sequence[Source]) -> TaskBrief:
     """What the checker is asked. What the pages say is inside a fence, and the run that
     reads this brief is tainted from its start."""
     quotes = max(len(source.quotes) for source in sources)
@@ -134,20 +166,23 @@ def checking_brief(claim: str, sources: Sequence[Source]) -> TaskBrief:
         fenced = wrap_untrusted(text, source="web")
     return TaskBrief(
         objective=(
-            "Say which of the numbered sources state this claim, and which contradict it."
-            f"\n\nClaim: {claim}"
+            "For each of these numbered sentences about one subject, say which of the"
+            " numbered sources state it and which contradict it."
+            f"\n\n{numbered(statements)}"
         ),
         context=fenced,
         constraints=(
             NOTICE,
-            "supports: the numbers of the sources whose own words state the whole claim."
+            "Answer once for every sentence, with its number in statement. Judge each by"
+            " itself; the first says what the others speak of.",
+            "supports: the numbers of the sources whose own words state the whole sentence."
             " Other words will do if they say the same of the same subject, with the same"
             " names, dates and quantities. Read the lines of a source together: one is"
             " usually the title of its page, which may name what the others speak of. A"
-            " source that states a part of the claim, or only speaks of the subject, does"
+            " source that states a part of it, or only speaks of the subject, does"
             " not support it.",
             "contradicts: the numbers of the sources whose own words cannot be true if the"
-            " claim is, such as another date or another person, or that call it a myth.",
+            " sentence is, such as another date or another person, or that call it a myth.",
             "Go by the words shown and by nothing you know yourself. A source that does"
             " neither goes in neither list.",
         ),
@@ -163,32 +198,40 @@ def read_verdict(result: RunResult | None) -> Verdict | None:
         return None
 
 
-def against(sources: Sequence[Source], verdict: Verdict) -> tuple[str, ...]:
-    """The sites that say otherwise."""
-    numbered = enumerate(sources, start=1)
-    return tuple(source.site for number, source in numbered if number in verdict.contradicts)
-
-
 def settle(
-    claim: str, sources: Sequence[Source], verdict: Verdict | None
-) -> tuple[tuple[Source, ...], Why | None]:
-    """Whether a claim may be told, and on whose word.
+    statements: Sequence[str], sources: Sequence[Source], verdict: Verdict | None
+) -> tuple[Judged, ...]:
+    """What came of each sentence, in their order.
 
-    Gives back the independent sources that state it, and why it may not be told, which is
-    None when it may. One source that says otherwise is enough to turn a claim down: there
-    are more facts than there are days, and none is worth an argument.
+    A sentence may be told if three independent sources state it and none says otherwise.
+    One that says otherwise is enough: there are more facts than there are days, and none
+    is worth an argument.
     """
-    if verdict is None:
-        return (), Why.NOT_CHECKED
-    numbered = dict(enumerate(sources, start=1))
-    if against(sources, verdict):
-        return (), Why.CONTRADICTED
-    stating = [
-        source
-        for number, source in numbered.items()
-        if number in verdict.supports and states_the_numbers(claim, source)
-    ]
-    counted = independent(stating)
-    if len(counted) < NEEDED_SOURCES:
-        return counted, Why.TOO_FEW_SOURCES
-    return counted, None
+    return tuple(
+        _settle_one(number, text, sources, verdict)
+        for number, text in enumerate(statements, start=1)
+    )
+
+
+def _settle_one(
+    number: int, text: str, sources: Sequence[Source], verdict: Verdict | None
+) -> Judged:
+    # A sentence answered twice is held to both answers: whatever either puts against it
+    # counts, and only what both say for it.
+    answers = [] if verdict is None else [a for a in verdict.statements if a.statement == number]
+    if not answers:
+        return Judged(text=text, why=Why.NOT_CHECKED.value)
+    against: list[str] = []
+    stating: list[Source] = []
+    for at, source in enumerate(sources, start=1):
+        if any(at in answer.contradicts for answer in answers):
+            against.append(source.site)
+        elif all(at in answer.supports for answer in answers) and states_the_numbers(text, source):
+            stating.append(source)
+    counted = tuple(source.site for source in independent(stating))
+    why = None
+    if against:
+        why = Why.CONTRADICTED.value
+    elif len(counted) < NEEDED_SOURCES:
+        why = Why.TOO_FEW_SOURCES.value
+    return Judged(text=text, why=why, stated_by=counted, against=tuple(against))

@@ -10,7 +10,16 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from apps.worker.messaging_messages import BriefSent
 from core.domain.space import Space
-from core.facts.models import MAX_CLAIM_CHARS, MAX_PASSAGES, MAX_TOPIC_CHARS, Passage, Source
+from core.facts.models import (
+    MAX_CLAIM_CHARS,
+    MAX_PASSAGES,
+    MAX_STATEMENTS,
+    MAX_TOPIC_CHARS,
+    Judged,
+    Passage,
+    Source,
+    Statement,
+)
 
 FACT_WORKFLOW = "FactTold"
 FACTS_LIST_WORKFLOW = "FactsListed"
@@ -30,9 +39,9 @@ FACTS_ACTOR = "facts"
 MAX_LISTED = 30
 # How many facts a day the owner may ask for by hand.
 MAX_EXTRA_A_DAY = 5
-# How many claims a space looks up in a day, whatever asks for them. A cap in code, for
+# How many facts a space looks up in a day, whatever asks for them. A cap in code, for
 # the day something goes wrong.
-MAX_LOOKED_UP_A_DAY = 30
+MAX_LOOKED_UP_A_DAY = 20
 # The spaces that have this. It is the owner's own, and not the company's.
 FACT_SPACES = frozenset({Space.PERSONAL})
 
@@ -74,7 +83,7 @@ class LookUp(_Message):
     space: Space
     # The search is a run of its own, and this is its task.
     task_id: UUID
-    claim: str = Field(min_length=1, max_length=MAX_CLAIM_CHARS)
+    statements: tuple[Statement, ...] = Field(min_length=1, max_length=MAX_STATEMENTS)
 
 
 class LookedUp(_Message):
@@ -102,6 +111,10 @@ class FinishFact(_Message):
     claim: str | None = Field(default=None, max_length=MAX_CLAIM_CHARS)
     # Why nothing is told. Set if and only if there is no claim.
     reason: str | None = Field(default=None, max_length=60)
+    # Every sentence of the fact that is told, the claim first, and what came of each. One
+    # that could not be checked is kept here and is not in the message.
+    statements: tuple[Judged, ...] = ()
+    # Every site that was found, with its words.
     sources: tuple[Source, ...] = ()
     rejected: tuple[TurnedDown, ...] = ()
 
@@ -129,6 +142,7 @@ class FactLine(_Message):
     outcome: str | None = None
     reason: str | None = None
     claim: str | None = None
+    statements: tuple[Judged, ...] = ()
     sources: tuple[Source, ...] = ()
     rejected: tuple[TurnedDown, ...] = ()
     created_at: AwareDatetime

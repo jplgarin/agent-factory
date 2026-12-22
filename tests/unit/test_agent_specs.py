@@ -17,7 +17,7 @@ from apps.shared.agent_specs import (
 from apps.shared.space_config import ConfigFileError, load_system_prompt
 from core.domain.agent import OwnerData
 from core.domain.space import Space
-from core.facts.models import CHECK_BUDGET, WRITE_BUDGET
+from core.facts.models import CHECK_BUDGET, WRITE_BUDGET, StatementVerdict
 from core.jobs.reading import READ_BUDGET, Reading
 from core.mail.drafting import DRAFT_BUDGET, DraftedReply
 from core.mail.triage import RUN_BUDGET, Verdict
@@ -154,6 +154,10 @@ def test_the_agents_of_a_fact_can_only_answer_and_the_checker_only_with_numbers(
     assert load_output_models((checker,))[checker.output_schema] is FactCheck
     assert (writer.budgets, checker.budgets) == (WRITE_BUDGET, CHECK_BUDGET)
     assert {name: field.annotation for name, field in FactCheck.model_fields.items()} == {
+        "statements": tuple[StatementVerdict, ...]
+    }
+    assert {name: field.annotation for name, field in StatementVerdict.model_fields.items()} == {
+        "statement": int,
         "supports": tuple[int, ...],
         "contradicts": tuple[int, ...],
     }

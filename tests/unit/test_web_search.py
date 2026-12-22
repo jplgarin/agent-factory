@@ -73,7 +73,7 @@ async def test_what_is_taken_is_what_the_search_copied_and_not_what_the_model_wr
             ),
         )
     )
-    found = await web.look_up(CLAIM)
+    found = await web.look_up([CLAIM])
     assert [(one.url, one.quote) for one in found.passages] == [
         ("https://a.example/1", "Fined in 1896."),
         ("https://b.example/2", "The year was 1896."),
@@ -93,7 +93,7 @@ async def test_the_title_of_a_quoted_page_is_kept_once_and_after_the_quote() -> 
             said("z", cite("https://b.example/1", " ", "Fined in 1896")),
         )
     )
-    found = await web.look_up(CLAIM)
+    found = await web.look_up([CLAIM])
     assert [one.quote for one in found.passages] == [
         "He was fined in 1896.",
         "Walter Arnold, the first speeding driver",
@@ -101,11 +101,12 @@ async def test_the_title_of_a_quoted_page_is_kept_once_and_after_the_quote() -> 
     ]
 
 
-async def test_the_claim_is_all_that_goes_out() -> None:
+async def test_the_sentences_are_all_that_goes_out() -> None:
     web, api = search(answer())
-    await web.look_up(CLAIM)
+    await web.look_up([CLAIM, "A detail."])
     (sent,) = api.bodies
-    assert sent["messages"] == [{"role": "user", "content": f"Claim: {CLAIM}"}]
+    asked = f"Sentences:\n1. {CLAIM}\n2. A detail."
+    assert sent["messages"] == [{"role": "user", "content": asked}]
     (tool,) = sent["tools"]
     assert (tool["type"], tool["max_uses"]) == ("web_search_20250305", MAX_SEARCHES)
     assert tool["blocked_domains"] == list(NOT_SOURCES)
@@ -114,7 +115,7 @@ async def test_the_claim_is_all_that_goes_out() -> None:
 
 async def test_a_search_is_part_of_the_price() -> None:
     web, _ = search(answer(searches=2))
-    found = await web.look_up(CLAIM)
+    found = await web.look_up([CLAIM])
     # 10,000 tokens in at 0.10 a million, 200 out at 0.50, and two searches at a cent.
     assert found.cost_usd == Decimal("0.0211")
     assert (found.searches, WEB_SEARCH_USD) == (2, Decimal("0.01"))
@@ -123,7 +124,7 @@ async def test_a_search_is_part_of_the_price() -> None:
 
 async def test_an_answer_that_counts_no_search_costs_its_tokens() -> None:
     web, _ = search(answer(server_tool_use=None))
-    found = await web.look_up(CLAIM)
+    found = await web.look_up([CLAIM])
     assert (found.searches, found.cost_usd) == (0, Decimal("0.0011"))
 
 
@@ -140,14 +141,14 @@ async def test_a_search_that_could_not_be_made_says_so_in_a_fixed_word(
         "content": {"type": "web_search_tool_result_error", "error_code": code},
     }
     web, _ = search(answer(failed, searches=0))
-    found = await web.look_up(CLAIM)
+    found = await web.look_up([CLAIM])
     assert (found.passages, found.problem) == ((), problem)
 
 
 async def test_a_search_that_found_pages_and_cited_none_is_no_problem_and_no_passage() -> None:
     results = {"type": "web_search_tool_result", "tool_use_id": "t1", "content": []}
     web, _ = search(answer(results, said("Nothing states it.")))
-    found = await web.look_up(CLAIM)
+    found = await web.look_up([CLAIM])
     assert (found.passages, found.problem) == ((), None)
 
 
@@ -161,7 +162,7 @@ async def test_a_quote_is_one_visible_line_and_no_longer_than_is_kept() -> None:
             said("z", cite("https://b.example/1", " \n ")),
         )
     )
-    (passage,) = (await web.look_up(CLAIM)).passages
+    (passage,) = (await web.look_up([CLAIM])).passages
     assert passage.quote.startswith("Fined in [2J 1896.")
     assert passage.quote.isprintable()
     assert len(passage.quote) == MAX_QUOTE_CHARS
@@ -170,13 +171,13 @@ async def test_a_quote_is_one_visible_line_and_no_longer_than_is_kept() -> None:
 async def test_only_so_many_passages_are_kept() -> None:
     many = [cite(f"https://s{n}.example/", f"Quote {n}.") for n in range(MAX_PASSAGES + 5)]
     web, _ = search(answer(said("x", *many)))
-    assert len((await web.look_up(CLAIM)).passages) == MAX_PASSAGES
+    assert len((await web.look_up([CLAIM])).passages) == MAX_PASSAGES
 
 
 async def test_a_call_that_fails_is_told_like_any_other_model_call() -> None:
     body = {"type": "error", "error": {"type": "invalid_request_error", "message": "SECRET"}}
     web, _ = search((400, body))
     with pytest.raises(LLMError) as error:
-        await web.look_up(CLAIM)
+        await web.look_up([CLAIM])
     assert (error.value.kind, error.value.retryable) == ("rejected", False)
     assert "SECRET" not in str(error.value)
