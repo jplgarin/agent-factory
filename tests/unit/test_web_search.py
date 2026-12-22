@@ -1,8 +1,8 @@
-"""The web search behind the facts (docs/FACTS.md), with the API played by a transport.
+"""The web behind the facts (docs/FACTS.md), with the API played by a transport.
 
-What these hold down: only what the search itself copied from a page is taken, and never
-the model's sentences about it; a search is counted in the price; and what goes out is
-the claim and nothing else.
+What these hold down: only the pages code chose are read, and only from their own sites;
+only their text is taken, and never a word the model wrote; every call is in the price;
+and what goes out is the sentences and nothing else.
 """
 
 from decimal import Decimal
@@ -12,7 +12,7 @@ import httpx2
 import pytest
 from anthropic import AsyncAnthropic
 
-from core.facts.models import MAX_PASSAGES, MAX_QUOTE_CHARS
+from core.facts.models import MAX_QUOTE_CHARS
 from core.facts.sources import NOT_SOURCES
 from core.llm.provider import LLMError
 from integrations.llm.anthropic.pricing import WEB_SEARCH_SOURCE, WEB_SEARCH_USD
@@ -20,23 +20,60 @@ from integrations.llm.anthropic.web_search import MAX_SEARCHES, AnthropicFactSea
 from tests.unit.test_anthropic_provider import Api
 
 CLAIM = "The first speeding fine in Britain was given in 1896."
+A, B = "https://a.example/1", "https://www.b.example/2"
+TEXT = "Something else first. The first speeding fine in Britain was given in January 1896."
 
 
-def cite(url: str, quote: str, title: str | None = None) -> dict[str, Any]:
+def said(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text, "citations": None}
+
+
+def results(*urls: str) -> dict[str, Any]:
     return {
-        "type": "web_search_result_location",
-        "url": url,
-        "title": title,
-        "encrypted_index": "x",
-        "cited_text": quote,
+        "type": "web_search_tool_result",
+        "tool_use_id": "t1",
+        "content": [
+            {
+                "type": "web_search_result",
+                "url": url,
+                "title": "A title",
+                "encrypted_content": "x",
+                "page_age": None,
+            }
+            for url in urls
+        ],
     }
 
 
-def said(text: str, *citations: dict[str, Any]) -> dict[str, Any]:
-    return {"type": "text", "text": text, "citations": list(citations) or None}
+def failed_search(code: str) -> dict[str, Any]:
+    error = {"type": "web_search_tool_result_error", "error_code": code}
+    return {"type": "web_search_tool_result", "tool_use_id": "t1", "content": error}
 
 
-def answer(*content: dict[str, Any], searches: int = 1, **usage: Any) -> tuple[int, dict[str, Any]]:
+def page(url: str, text: str = TEXT, title: str | None = None, **source: Any) -> dict[str, Any]:
+    return {
+        "type": "web_fetch_tool_result",
+        "tool_use_id": "t2",
+        "content": {
+            "type": "web_fetch_result",
+            "url": url,
+            "retrieved_at": None,
+            "content": {
+                "type": "document",
+                "title": title,
+                "citations": None,
+                "source": {"type": "text", "media_type": "text/plain", "data": text} | source,
+            },
+        },
+    }
+
+
+def failed_page(code: str = "url_not_accessible") -> dict[str, Any]:
+    error = {"type": "web_fetch_tool_result_error", "error_code": code}
+    return {"type": "web_fetch_tool_result", "tool_use_id": "t2", "content": error}
+
+
+def answer(*content: dict[str, Any], searches: int = 0, **usage: Any) -> tuple[int, dict[str, Any]]:
     return 200, {
         "id": "msg_1",
         "type": "message",
@@ -61,71 +98,70 @@ def search(*replies: Any) -> tuple[AnthropicFactSearch, Api]:
     return AnthropicFactSearch(client), api
 
 
-async def test_what_is_taken_is_what_the_search_copied_and_not_what_the_model_wrote() -> None:
+async def test_the_pages_text_is_what_is_taken_and_not_what_the_model_wrote() -> None:
     web, _ = search(
-        answer(
-            said("THE MODEL'S OWN WORDS"),
-            said("More of them.", cite("https://a.example/1", "Fined in\n 1896.")),
-            said(
-                "And more.",
-                cite("https://a.example/1", "Fined in 1896."),
-                cite("https://b.example/2", "The year was 1896."),
-            ),
-        )
+        answer(said("THE MODEL"), results(A, B), said("THE MODEL"), searches=1),
+        answer(said("THE MODEL"), page(A, title="Speeding"), failed_page(), said("THE MODEL")),
     )
     found = await web.look_up([CLAIM])
-    assert [(one.url, one.quote) for one in found.passages] == [
-        ("https://a.example/1", "Fined in 1896."),
-        ("https://b.example/2", "The year was 1896."),
-    ]
-    assert "MODEL'S OWN" not in found.model_dump_json()
-    assert found.stopped == "end_turn"
-
-
-async def test_the_title_of_a_quoted_page_is_kept_once_and_after_the_quote() -> None:
-    """A quote says "he", and the title says who."""
-    title = "Walter Arnold,\n the first speeding driver"
-    web, _ = search(
-        answer(
-            said("x", cite("https://a.example/1", "He was fined in 1896.", title)),
-            said("y", cite("https://a.example/1", "He did 8 mph.", title)),
-            # A page with nothing quoted from it says nothing, whatever it is called.
-            said("z", cite("https://b.example/1", " ", "Fined in 1896")),
-        )
-    )
-    found = await web.look_up([CLAIM])
-    assert [one.quote for one in found.passages] == [
-        "He was fined in 1896.",
-        "Walter Arnold, the first speeding driver",
-        "He did 8 mph.",
-    ]
+    assert [(one.url, one.quote) for one in found.passages] == [(A, TEXT), (A, "Speeding")]
+    assert "THE MODEL" not in found.model_dump_json()
+    assert (found.results, found.pages, found.problem, found.stopped) == (2, 1, None, "end_turn")
 
 
 async def test_the_sentences_are_all_that_goes_out() -> None:
-    web, api = search(answer())
-    await web.look_up([CLAIM, "A detail."])
-    (sent,) = api.bodies
-    asked = f"Sentences:\n1. {CLAIM}\n2. A detail."
-    assert sent["messages"] == [{"role": "user", "content": asked}]
+    web, api = search(answer(results(A), searches=1), answer(page(A)))
+    await web.look_up([CLAIM, "A detail.", "Another."])
+    sent, _ = api.bodies
+    (message,) = sent["messages"]
+    assert message["content"].startswith(f"Perform a web search for the query: {CLAIM}\n\n")
+    assert message["content"].endswith(": A detail. Another.")
     (tool,) = sent["tools"]
     assert (tool["type"], tool["max_uses"]) == ("web_search_20250305", MAX_SEARCHES)
     assert tool["blocked_domains"] == list(NOT_SOURCES)
-    assert "allowed_domains" not in tool
 
 
-async def test_a_search_is_part_of_the_price() -> None:
-    web, _ = search(answer(searches=2))
+async def test_only_the_pages_code_chose_can_be_read_and_only_on_their_sites() -> None:
+    web, api = search(
+        answer(results(A, "https://www.reddit.com/r/x", B, A), searches=1),
+        answer(page(A), page("https://evil.example/", "The first speeding fine in Britain, 1896.")),
+    )
     found = await web.look_up([CLAIM])
-    # 10,000 tokens in at 0.10 a million, 200 out at 0.50, and two searches at a cent.
-    assert found.cost_usd == Decimal("0.0211")
+    _, sent = api.bodies
+    assert sent["messages"] == [{"role": "user", "content": f"Fetch these pages:\n{A}\n{B}"}]
+    (tool,) = sent["tools"]
+    assert (tool["type"], tool["max_uses"]) == ("web_fetch_20250910", 2)
+    assert tool["allowed_domains"] == ["a.example", "b.example"]
+    # A page that came from anywhere else is not taken, however it got here.
+    assert {one.url for one in found.passages} == {A}
+    assert found.pages == 1
+
+
+async def test_both_calls_and_every_search_are_part_of_the_price() -> None:
+    web, _ = search(answer(results(A), searches=2), answer(page(A)))
+    found = await web.look_up([CLAIM])
+    # Twice 10,000 tokens in at 0.10 a million and 200 out at 0.50, and two searches.
+    assert found.cost_usd == Decimal("0.0222")
     assert (found.searches, WEB_SEARCH_USD) == (2, Decimal("0.01"))
+    assert found.usage.input_tokens == 20_000
     assert WEB_SEARCH_SOURCE.startswith("https://platform.claude.com/")
 
 
-async def test_an_answer_that_counts_no_search_costs_its_tokens() -> None:
-    web, _ = search(answer(server_tool_use=None))
+async def test_a_model_that_answers_without_searching_is_asked_once_more() -> None:
+    web, api = search(
+        answer(said("I know this one.")), answer(results(A), searches=1), answer(page(A))
+    )
     found = await web.look_up([CLAIM])
-    assert (found.searches, found.cost_usd) == (0, Decimal("0.0011"))
+    assert (found.pages, found.problem) == (1, None)
+    assert [message["role"] for message in api.bodies[1]["messages"]] == [
+        "user",
+        "assistant",
+        "user",
+    ]
+    web, api = search(answer(server_tool_use=None), answer(said("done")))
+    found = await web.look_up([CLAIM])
+    assert (found.problem, found.searches, len(api.bodies)) == ("not_searched", 0, 2)
+    assert found.cost_usd == Decimal("0.0022")
 
 
 @pytest.mark.parametrize(
@@ -135,43 +171,40 @@ async def test_a_search_that_could_not_be_made_says_so_in_a_fixed_word(
     code: str, problem: str
 ) -> None:
     # The API reports it inside an answer that is a success.
-    failed = {
-        "type": "web_search_tool_result",
-        "tool_use_id": "t1",
-        "content": {"type": "web_search_tool_result_error", "error_code": code},
-    }
-    web, _ = search(answer(failed, searches=0))
+    web, api = search(answer(failed_search(code)))
     found = await web.look_up([CLAIM])
-    assert (found.passages, found.problem) == ((), problem)
+    assert (found.passages, found.problem, len(api.bodies)) == ((), problem, 1)
 
 
-async def test_a_search_that_found_pages_and_cited_none_is_no_problem_and_no_passage() -> None:
-    results = {"type": "web_search_tool_result", "tool_use_id": "t1", "content": []}
-    web, _ = search(answer(results, said("Nothing states it.")))
+async def test_a_search_that_found_nothing_is_no_problem_and_no_passage() -> None:
+    web, api = search(answer(results(), searches=1))
     found = await web.look_up([CLAIM])
-    assert (found.passages, found.problem) == ((), None)
+    assert (found.passages, found.problem, found.results, len(api.bodies)) == ((), None, 0, 1)
+
+
+async def test_pages_that_could_not_be_read_are_a_problem_and_silent_ones_are_not() -> None:
+    pdf = page(A, type="base64", media_type="application/pdf")
+    web, _ = search(answer(results(A, B), searches=1), answer(failed_page(), pdf))
+    assert (await web.look_up([CLAIM])).problem == "nothing_read"
+    web, _ = search(answer(results(A), searches=1), answer(page(A, "About gardens.", "Roses")))
+    found = await web.look_up([CLAIM])
+    assert (found.passages, found.pages, found.problem) == ((), 1, None)
+
+
+async def test_a_search_that_was_paid_for_is_counted_though_no_page_could_be_asked_for() -> None:
+    body = {"type": "error", "error": {"type": "invalid_request_error", "message": "SECRET"}}
+    web, _ = search(answer(results(A), searches=1), (400, body))
+    found = await web.look_up([CLAIM])
+    assert (found.problem, found.cost_usd) == ("fetch_rejected", Decimal("0.0111"))
 
 
 async def test_a_quote_is_one_visible_line_and_no_longer_than_is_kept() -> None:
-    hidden = "Fined\u200b in\x1b[2J 1896" + "\U000e0041" + "." + "x" * 500
-    long_address = "https://a.example/" + "a" * 600
-    web, _ = search(
-        answer(
-            said("x", cite("https://a.example/1", hidden)),
-            said("y", cite(long_address, "Too long an address.")),
-            said("z", cite("https://b.example/1", " \n ")),
-        )
-    )
-    (passage,) = (await web.look_up([CLAIM])).passages
-    assert passage.quote.startswith("Fined in [2J 1896.")
-    assert passage.quote.isprintable()
-    assert len(passage.quote) == MAX_QUOTE_CHARS
-
-
-async def test_only_so_many_passages_are_kept() -> None:
-    many = [cite(f"https://s{n}.example/", f"Quote {n}.") for n in range(MAX_PASSAGES + 5)]
-    web, _ = search(answer(said("x", *many)))
-    assert len((await web.look_up([CLAIM])).passages) == MAX_PASSAGES
+    title = "Fined\u200b in\n\x1b[2J 1896" + "x" * 600
+    web, _ = search(answer(results(A), searches=1), answer(page(A, title=title)))
+    _, quoted = (await web.look_up([CLAIM])).passages
+    assert quoted.quote.startswith("Fined in [2J 1896")
+    assert quoted.quote.isprintable()
+    assert len(quoted.quote) == MAX_QUOTE_CHARS
 
 
 async def test_a_call_that_fails_is_told_like_any_other_model_call() -> None:

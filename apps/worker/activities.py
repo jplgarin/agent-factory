@@ -94,7 +94,7 @@ log = structlog.get_logger(__name__)
 # How much of each part of the context an agent may be given, in estimated tokens. A brief
 # of the largest size `TaskBrief` allows fits.
 CONTEXT_BUDGET = ContextBudget(
-    system_prompt=6000, profile=1500, preferences=1500, memory=3000, task_brief=12_000, tools=8000
+    system_prompt=6000, profile=1500, preferences=1500, memory=3000, task_brief=20_000, tools=8000
 )
 MEMORY_LIMIT = 8
 EPISODE_LIMIT = 5

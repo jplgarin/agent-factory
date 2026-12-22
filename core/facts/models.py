@@ -30,18 +30,17 @@ MAX_CANDIDATES = 2
 MAX_DETAILS = 6
 MAX_STATEMENTS = 1 + MAX_DETAILS
 MIN_CLAIM_CHARS = 30
-# What the proposer is asked to keep each sentence to. The search gives quotes of 150
-# characters at most, and a source has to state the whole sentence: one much longer than a
-# quote is one no source can be seen to state, however true it is.
+# What the proposer is asked to keep each sentence to. A source has to state the whole of
+# it in one passage, and the more a sentence holds the fewer pages say all of it together.
 ASKED_CLAIM_CHARS = 160
 # What is taken from it all the same.
 MAX_CLAIM_CHARS = 320
 MAX_TOPIC_CHARS = 60
 MAX_SITE_CHARS = 100
 MAX_URL_CHARS = 500
-MAX_QUOTE_CHARS = 300
+MAX_QUOTE_CHARS = 400
 # How many passages of one search are kept.
-MAX_PASSAGES = 80
+MAX_PASSAGES = 100
 # How many of the claims already told or turned down the proposer is shown.
 MAX_PAST = 40
 

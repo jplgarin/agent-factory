@@ -48,8 +48,10 @@ facts are still being read here.
    because what it writes is about to be sent to a search.
 2. **Code turns down** what is not one plain line of words, what holds an address, and
    what was told or dropped before, before anything is paid for.
-3. **The fact is looked up** on the web, once for all its sentences, by code. What comes back is quotes, each
-   with the page it was copied from and that page's title.
+3. **The fact is looked up** on the web, once for all its sentences. A search brings
+   addresses, code chooses up to ten pages of different sites, and their text is read.
+   Code then picks out of each page the passages that speak of each sentence
+   ([below](#what-is-read)).
 4. **Code counts the sources** ([below](#what-counts-as-a-source)). Fewer than three, and
    the fact is dropped here.
 5. **The checker reads the quotes**, an agent with no tools, and answers for each
@@ -65,23 +67,36 @@ the sites that state them.
 
 ### Sentence by sentence
 
-The search quotes 150 characters of a page at most, and a source counts only if its own
-words state all of what is asked of it. The first claims were two or three sentences long
-and were checked whole. All three were true and well documented, and all three were
-dropped: no quote is long enough to state so much. Asking for one short line instead would
-have passed, and would have been trivia.
-
-So a fact is a claim and its details, each a sentence that states one thing and is checked
-by itself. It can be as deep as the details that hold, and nobody has to find the whole
-story in one line of one page. One day that is six sentences and another it is one.
+A fact is a claim and its details, each a sentence that states one thing and is checked by
+itself. A sentence is checked whole: its date, its people and its figures have to be found
+together, in three places. A story is not, because few pages tell all of the same story, and
+one wrong detail would take the rest with it. It costs nothing more: one look at the web and
+one answer of the checker settle all the sentences. One day a fact is seven of them and
+another it is one.
 
 Two things follow. Different sites may state different sentences, so the message says that
 each is stated by three or more of the sites it names, and not that all of them state all
 of it. And a detail may be missing, so the writer is asked for sentences that are
 understood without the others.
 
-The title of a quoted page counts among its words, because a quote often says "he" of the
-person the title names.
+### What is read
+
+The pages themselves, and not what a search says of them. The first runs went by the quotes
+the search gives with its answer, 150 characters each and often cut in the middle of a
+sentence. Of a disaster that thirteen of the sites found had written about, one site could
+be seen to state it.
+
+- **Code chooses the pages:** one of each site, those that answer for what they write first
+  (universities, governments, museums, encyclopedias, a few newspapers), ten at most. The
+  order decides what is read and not what counts.
+- **The provider reads them,** and may read only the sites that were chosen. This machine
+  opens no page and follows no link.
+- **Code picks the passages,** the few lines that hold the most of a sentence's words and
+  figures (`core/facts/excerpts.py`). No model chooses what the checker is shown. The title
+  of the page goes with them, because a line often says "he" of the person the title names.
+
+A figure a sentence gives as an estimate is stated by one close to it: "about 1,700" by
+"1,746". One it gives as exact is not, and a year never is.
 
 ## What counts as a source
 
@@ -113,9 +128,10 @@ Very little, and that is by the order of things and not by asking a model to be 
 - What pages say goes to the checker alone, inside a fence, in a run that is tainted from
   its start. The checker has no tool and nobody to hand work to, and its answer is
   numbers: there is no field a page could put a sentence in.
-- This system opens no page and follows no link. The search runs on the provider's side.
-  Of its answer only the citations are taken, which the search copies from the pages; the
-  sentences the searching model writes around them are dropped.
+- This system opens no page and follows no link. Searching and reading run on the
+  provider's side, and only on the sites code chose, so a page cannot send the model that
+  reads it anywhere else. Of the answer only the text of the pages is taken; whatever that
+  model writes itself is dropped.
 
 So the worst a page can do is lie well enough to be counted as one source of three.
 
@@ -128,7 +144,8 @@ in them: neither agent is shown his profile, his memory or his mail.
 
 Each fact told is one run of the writer, and for each of the two looked up a search and
 usually one run of the checker. A search costs one cent for each time the provider
-searches, four at most for a fact with all its sentences, besides its tokens. All of it is on the owner's bill (`af spend`): the
+searches, two at most for a fact with all its sentences. Reading pages costs their
+tokens and nothing else. All of it is on the owner's bill (`af spend`): the
 two agents under their names, and the search as `fact_search`, a run of its own that code
 makes and records like any other. `af pause fact_search` stops it.
 
@@ -161,7 +178,8 @@ An hour that passes while the machine is asleep is not made up for.
 | What | Where |
 | --- | --- |
 | Sites, independence, figures, the decision, the briefs | `tests/unit/test_facts.py` |
-| What is taken from a search, and its price | `tests/unit/test_web_search.py` |
+| Which lines of a page are shown | `tests/unit/test_excerpts.py` |
+| Which pages are read, what is taken from them, and the price | `tests/unit/test_web_search.py` |
 | The file and the hours | `tests/unit/test_facts_config.py` |
 | What the command prints | `tests/unit/test_cli_facts.py` |
 | What the database holds a fact to | `tests/db/test_facts.py` |

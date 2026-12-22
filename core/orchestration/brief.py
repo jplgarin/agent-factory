@@ -18,7 +18,7 @@ class TaskBrief(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     objective: str = Field(min_length=1, max_length=4000)
-    context: str = Field(default="", max_length=8000)
+    context: str = Field(default="", max_length=24_000)
     constraints: tuple[Statement, ...] = Field(default=(), max_length=20)
     success_criteria: tuple[Statement, ...] = Field(default=(), max_length=20)
     # Files the run under a thread or subject: earlier runs with the same topic are recalled,

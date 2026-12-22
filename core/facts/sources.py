@@ -53,14 +53,21 @@ NOT_SOURCES = (
     "answers.com",
     "blogspot.com",
     "brainly.com",
+    "coursehero.com",
     "facebook.com",
     "fandom.com",
+    "goodreads.com",
+    "imdb.com",
     "instagram.com",
     "linkedin.com",
     "medium.com",
     "pinterest.com",
     "quora.com",
     "reddit.com",
+    "scribd.com",
+    "slideshare.net",
+    "stackexchange.com",
+    "studocu.com",
     "substack.com",
     "threads.net",
     "tiktok.com",
@@ -72,11 +79,49 @@ NOT_SOURCES = (
 )
 _NOT_SOURCES = frozenset(NOT_SOURCES)
 
+# Read before the others when a search brings more pages than are read. This is an order
+# and nothing else: a site named here counts for one like any other.
+_FIRST_KINDS = frozenset({"ac", "edu", "gov", "int", "mil", "museum"})
+_FIRST = frozenset(
+    {
+        "bbc.co.uk",
+        "bbc.com",
+        "britannica.com",
+        "britishmuseum.org",
+        "history.com",
+        "metmuseum.org",
+        "moma.org",
+        "nationalgeographic.com",
+        "nature.com",
+        "newscientist.com",
+        "npr.org",
+        "pbs.org",
+        "reuters.com",
+        "scientificamerican.com",
+        "smithsonianmag.com",
+        "tate.org.uk",
+        "theguardian.com",
+        "unesco.org",
+    }
+)
+# How many pages are read about one fact, and the longest address that can be.
+MAX_PAGES = 10
+_MAX_READ_URL = 250
+
 # Two texts are the same text when this much of the shorter one's runs of words is in the
 # other. A quote is short and cut anywhere, so half is already a copy.
 _RUN = 5
 _SAME = 0.5
 _WORD = re.compile(r"\w+")
+# What makes a number an estimate, and how far from it another may be and still be it.
+_ABOUT = re.compile(
+    r"\b(?:about|almost|approximately|around|at least|close to|more than|nearly|over|roughly"
+    r"|some)\s+[$£€]?$",
+    re.IGNORECASE,
+)
+_CLOSE = 0.06
+# Written without a separator, this is a year, and a year is never close enough.
+_YEAR = re.compile(r"[12]\d{3}")
 # A number as it is written in a sentence, with its thousands and decimals.
 _NUMBER = re.compile(r"\d+(?:[.,\u00a0\u202f ]\d{3}(?!\d))*(?:[.,]\d+)?")
 
@@ -104,6 +149,27 @@ def site_of(url: str) -> str | None:
     if len(labels) < keep:
         return None
     return ".".join(labels[-keep:])[:MAX_SITE_CHARS]
+
+
+def pages_to_read(urls: Sequence[str]) -> tuple[str, ...]:
+    """Which of the pages a search brought are read: one of each site that counts, those
+    that answer for what they write first, and otherwise in the order of the search."""
+    chosen: dict[str, str] = {}
+    for url in urls:
+        site = site_of(url)
+        if site is None or site in _NOT_SOURCES or len(url) > _MAX_READ_URL:
+            continue
+        # A document that is not a web page comes back as a file, and no text is in it.
+        if not url.isascii() or urlsplit(url).path.lower().endswith(".pdf"):
+            continue
+        chosen.setdefault("wikipedia.org" if site in _WIKIPEDIA else site, url)
+    first = [url for site, url in chosen.items() if _answers_for_it(site)]
+    rest = [url for site, url in chosen.items() if not _answers_for_it(site)]
+    return tuple([*first, *rest][:MAX_PAGES])
+
+
+def _answers_for_it(site: str) -> bool:
+    return site in _FIRST or not _FIRST_KINDS.isdisjoint(site.split(".")[1:])
 
 
 def sources_of(passages: Sequence[Passage]) -> tuple[Source, ...]:
@@ -158,14 +224,36 @@ def independent(sources: Sequence[Source]) -> tuple[Source, ...]:
     return tuple(sorted(firsts, key=lambda one: order[one.site]))
 
 
+def _written_one_way(number: str) -> str:
+    whole = re.sub(r"[.,\u00a0\u202f ](?=\d{3}(?!\d))", "", number)
+    return whole.replace(",", ".")
+
+
 def numbers_in(text: str) -> frozenset[str]:
     """The numbers a text states in digits, written one way: `20,000` and `20 000` are
     `20000`, and `1.50` keeps its decimals."""
-    found: set[str] = set()
-    for match in _NUMBER.findall(text):
-        whole = re.sub(r"[.,\u00a0\u202f ](?=\d{3}(?!\d))", "", match)
-        found.add(whole.replace(",", "."))
-    return frozenset(found)
+    return frozenset(_written_one_way(match) for match in _NUMBER.findall(text))
+
+
+def _close(one: str, other: str) -> bool:
+    try:
+        mine, theirs = float(one), float(other)
+    except ValueError:
+        return False
+    return abs(mine - theirs) <= _CLOSE * mine
+
+
+def numbers_not_in(claim: str, text: str) -> int:
+    """How many of a claim's numbers a text does not hold. A number the claim itself calls
+    an estimate is held by one close to it: "about 1,700" is stated by "1,746"."""
+    there = numbers_in(text)
+    missing = 0
+    for match in _NUMBER.finditer(claim):
+        number = _written_one_way(match.group())
+        about = _ABOUT.search(claim[: match.start()]) and not _YEAR.fullmatch(match.group())
+        if number not in there and not (about and any(_close(number, one) for one in there)):
+            missing += 1
+    return missing
 
 
 def states_the_numbers(claim: str, source: Source) -> bool:
@@ -175,4 +263,4 @@ def states_the_numbers(claim: str, source: Source) -> bool:
     the one part of a claim code can compare by itself. A source that speaks of the same
     thing and gives no figure is not a source for the figure.
     """
-    return numbers_in(claim) <= numbers_in(" \n ".join(source.quotes))
+    return numbers_not_in(claim, " \n ".join(source.quotes)) == 0
