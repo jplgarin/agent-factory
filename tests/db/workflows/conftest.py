@@ -45,6 +45,7 @@ from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from apps.worker.messaging import MessagingActivities
+from apps.worker.spend import SpendActivities
 from apps.worker.worker import DATA_CONVERTER, build_worker
 from core.domain.agent import AgentSpec
 from core.domain.approval import Approval
@@ -679,6 +680,7 @@ async def harness(
             mail_auth.jobs,
             LostRunActivities(space=bench.space, engine=bench.engine, client=env.client),
             mail_auth.messaging,
+            SpendActivities(space=bench.space, engine=bench.engine),
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

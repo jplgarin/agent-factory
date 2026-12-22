@@ -411,6 +411,29 @@ So after a refusal: put the right password into `.env`, run `make up`, and run t
 A server that cannot be reached is not held against the password: such a run ends as
 `unavailable`, and the next one tries again.
 
+### What a refused iCloud password looks like (2026-12-22)
+
+Seen for real, and the plan had been waiting for it since the first login was accepted.
+The owner changed his Apple ID password, and Apple revoked the app-specific password
+along with it: every app-specific password of an account goes when the account's own
+password changes. So nothing in the code had broken.
+
+What Apple answers is `AUTHENTICATIONFAILED`, tagged, on the `LOGIN` itself, with no
+hint of which of the two is wrong. `af mailbox check` therefore says "the mail server
+REFUSES the name or the password", which is as much as the server said, and goes on to
+name both things it could be: the password in `.env` and a `login:` that is not the full
+address.
+
+What the design above was for happened as written. The sync ended as
+`credential_refused` and offered Apple nothing again until the owner asked for a check,
+which is what keeps a wrong password from being tried in a loop against an account that
+can be locked. The last good sync stayed on record, so how long the mailbox had been
+refused could be read off `af mailboxes` at a glance.
+
+One thing to keep in mind from this: the app-specific password is the only part of the
+system that something outside it can invalidate without warning. Changing the Apple ID
+password means generating a new one.
+
 ## Schedules
 
 Each worker sets up one Temporal schedule per mailbox of its space when it starts, named

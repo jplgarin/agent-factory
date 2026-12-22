@@ -64,6 +64,7 @@ from apps.worker.messaging_messages import (
     SendBrief,
     WhatWasSaid,
 )
+from apps.worker.spend_messages import SpendRead, SpendRequest
 from core.audit.chain import verify_chain
 from core.domain.approval import ApprovalStatus
 from core.domain.budget import Budget
@@ -73,6 +74,7 @@ from core.domain.task import Task, TaskOrigin, TaskStatus
 from core.jobs.track import Status
 from core.orchestration.brief import TaskBrief
 from core.orchestration.registry import AgentRegistry
+from core.spend.models import DEFAULT_DAYS, DEFAULT_MONTHS, MAX_DAYS, MAX_MONTHS
 from db.approvals import ApprovalConflictError, ApprovalNotFoundError
 from db.audit import load_chain
 from db.gateway import (
@@ -671,6 +673,30 @@ async def owner_messages(
         return await gateway.runs.what_was_said(RecentMessages(space=gateway.space, limit=limit))
     except Exception:
         log.exception("messages_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.get("/spend")
+async def owner_spend(
+    gateway: Caller,
+    days: Annotated[int, Query(ge=1, le=MAX_DAYS)] = DEFAULT_DAYS,
+    months: Annotated[int, Query(ge=1, le=MAX_MONTHS)] = DEFAULT_MONTHS,
+) -> SpendRead:
+    """What this space's agents have cost: by the day, by the month, and by agent for
+    today and for this month.
+
+    Read back from the steps every model call already wrote, so it describes what was
+    actually spent and not what a budget allowed. It counts what agents spent inside a
+    run; the live smoke test and the evaluations are run by hand and write no step, so
+    they are not in these figures (docs/SPEND.md)."""
+    try:
+        return await gateway.runs.read_spend(
+            SpendRequest(space=gateway.space, days=days, months=months)
+        )
+    except Exception:
+        log.exception("spend_unanswered", space=gateway.space.value)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
         ) from None

@@ -74,6 +74,7 @@ from apps.worker.messaging_messages import (
     SendBrief,
     WhatWasSaid,
 )
+from apps.worker.spend_messages import SpendRead, SpendRequest
 from core.audit.chain import ChainHead
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
@@ -82,6 +83,7 @@ from core.jobs.track import Status
 from core.mail.models import SyncPhase
 from core.mail.triage import Category, TriageState, Verdict
 from core.messaging.models import Channel, Outcome
+from core.spend.models import SPEND_ZONE, DaySpend, MonthSpend
 from db.engine import create_engine
 from db.pauses import is_paused
 from tests.db import seeds
@@ -134,6 +136,7 @@ class FakeRuns:
         self.merges_asked: list[MergeApplications] = []
         self.briefs_asked: list[SendBrief] = []
         self.said_asked: list[RecentMessages] = []
+        self.spend_asked: list[SpendRequest] = []
         self.begun = MailboxAuthBegun(
             state=AUTH_STATE,
             authorization_url="https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
@@ -296,6 +299,18 @@ class FakeRuns:
         self.said_asked.append(request)
         return WhatWasSaid(space=request.space, channel=Channel.TELEGRAM, shadow=True)
 
+    async def read_spend(self, request: SpendRequest) -> SpendRead:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.spend_asked.append(request)
+        return SpendRead(
+            space=request.space,
+            zone=SPEND_ZONE,
+            today=date(2026, 12, 22),
+            days=(DaySpend(day=date(2026, 12, 22), cost_usd=Decimal("0.000168"), calls=1),),
+            months=(MonthSpend(month=date(2026, 12, 1), cost_usd=Decimal("0.04"), calls=212),),
+        )
+
     async def show_draft(self, request: ShowDraft) -> DraftShown:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -426,6 +441,7 @@ ROUTES = [
     ("GET", "/mail/digest"),
     ("POST", "/brief"),
     ("GET", "/brief"),
+    ("GET", "/spend"),
     ("GET", "/jobs"),
     ("GET", "/audit/verify"),
     ("GET", "/status"),
