@@ -31,6 +31,10 @@ _TOKEN_VALUE = re.compile(
     r"|\bya29\.[A-Za-z0-9._-]+"
     r"|\b1//[A-Za-z0-9_-]{20,}"
     r"|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    # A Telegram bot's token: the bot's number, a colon, and the secret. Telegram wants
+    # it in the path of the address, as `/bot<token>/`, so it is matched with and
+    # without that word in front: a digit straight after a letter is no word boundary.
+    r"|\b(?:bot)?\d{6,12}:[A-Za-z0-9_-]{30,}"
 )
 _URL_CREDENTIALS = re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+@")
 
@@ -109,7 +113,11 @@ def configure_logging(level: str, **context: str) -> None:
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         logging.getLogger(name).handlers = []
         logging.getLogger(name).propagate = True
-    # httpx writes a line per request at INFO. A sync makes one request per message.
+    # httpx writes a line per request at INFO, with the address in it. A sync makes one
+    # request per message, which is noise. The address of a request to Telegram holds the
+    # bot's token (integrations/messaging/telegram.py), which is a secret: so this
+    # silence is not only for the noise, and it is not to be lifted to debug something.
+    # The redactor above knows that token's shape as well, for the day somebody does.
     logging.getLogger("httpx").setLevel(max(root.level, logging.WARNING))
     # At DEBUG the IMAP library writes down what it sends and receives, line by line, and
     # that is the mailbox itself.
