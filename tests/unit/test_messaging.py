@@ -3,7 +3,14 @@ from datetime import date
 import pytest
 from pydantic import ValidationError
 
-from core.messaging.models import MAX_ATTENTION_LINES, MAX_LINE_CHARS, Brief, Channel, Outcome
+from core.messaging.models import (
+    MAX_ATTENTION_LINES,
+    MAX_LINE_CHARS,
+    Brief,
+    Channel,
+    Fact,
+    Outcome,
+)
 from core.messaging.render import (
     NOTHING_FOR_YOU,
     TEMPLATE_HOLES,
@@ -112,3 +119,20 @@ def test_a_written_message_of_a_quiet_day_says_nothing_about_what_needs_him() ->
 def test_the_channels_a_space_can_use_are_named() -> None:
     assert {channel.value for channel in Channel} == {"telegram", "whatsapp"}
     assert Outcome.OUTCOME_UNKNOWN.value == "outcome_unknown"
+
+
+def test_a_fact_reads_as_its_claim_and_the_sites_that_state_it() -> None:
+    fact = Fact(
+        topic="motoring",
+        claim="The first speeding fine in Britain was given in 1896.",
+        sites=("a.example", "b.example", "c.example"),
+    )
+    assert written_message(fact) == (
+        "Motoring\n\nThe first speeding fine in Britain was given in 1896.\n\n"
+        "Stated by: a.example, b.example, c.example"
+    )
+
+
+def test_a_fact_with_fewer_than_three_sites_is_no_fact() -> None:
+    with pytest.raises(ValidationError):
+        Fact(topic="motoring", claim="A claim.", sites=("a.example", "b.example"))

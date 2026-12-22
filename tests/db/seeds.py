@@ -292,6 +292,15 @@ async def _outbound_message(conn: asyncpg.Connection, space: Space) -> None:
     )
 
 
+async def _fact(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO facts (space, id, day, slot, topic) VALUES ($1, $2, $3, 0, 'history')",
+        space.value,
+        uuid.uuid4(),
+        date(2026, 1, 1) + timedelta(days=next(_DAYS)),
+    )
+
+
 async def _mail_draft(conn: asyncpg.Connection, space: Space) -> None:
     await conn.execute(
         "INSERT INTO mail_drafts (space, mailbox_id, draft_key, shadow, reply_to, body_hash,"
@@ -412,4 +421,5 @@ SEEDS: dict[str, Seed] = {
     "job_applications": _job_application,
     "job_mail": _job_mail,
     "outbound_messages": _outbound_message,
+    "facts": _fact,
 }

@@ -11,7 +11,7 @@ provider with the whole message. So the holes are squeezed by code before they a
 over, and a value that cannot be squeezed to fit is cut.
 """
 
-from core.messaging.models import MAX_LINE_CHARS, MAX_MESSAGE_CHARS, Brief
+from core.messaging.models import MAX_LINE_CHARS, MAX_MESSAGE_CHARS, Brief, Fact, Message
 
 # What the template's holes are called, in the order the template names them. The
 # template's own text is approved by the provider and is not in this repository: changing
@@ -55,8 +55,27 @@ def template_parameters(brief: Brief) -> tuple[str, ...]:
     )
 
 
-def written_message(brief: Brief) -> str:
-    """The brief as a message written freely, for a channel that takes line breaks."""
+def written_message(message: Message) -> str:
+    """A message written freely, for a channel that takes line breaks."""
+    if isinstance(message, Fact):
+        return _written_fact(message)
+    return _written_brief(message)
+
+
+def _written_fact(fact: Fact) -> str:
+    topic = one_line(fact.topic)
+    return "\n".join(
+        [
+            topic[:1].upper() + topic[1:],
+            "",
+            one_line(fact.claim, limit=len(fact.claim)),
+            "",
+            f"Stated by: {', '.join(fact.sites)}",
+        ]
+    )[:MAX_MESSAGE_CHARS]
+
+
+def _written_brief(brief: Brief) -> str:
     lines = [
         f"Mail of {brief.day.isoformat()}.",
         f"Sorted {brief.sorted_today}."

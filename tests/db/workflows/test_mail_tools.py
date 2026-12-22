@@ -1926,6 +1926,7 @@ async def reading(
                 LostRunActivities(space=space, engine=bench.engine, client=env.client),
                 mail_auth.messaging,
                 SpendActivities(space=space, engine=bench.engine),
+                mail_auth.facts,
             ):
                 changed = vars(bench) | {"catalog": catalog, "activities": activities}
                 yield Harness(**changed, env=env, client=env.client)

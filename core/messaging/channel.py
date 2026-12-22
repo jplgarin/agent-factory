@@ -5,8 +5,8 @@ differently: a provider that refused the message will refuse it again, one that 
 not be reached might take it in a minute, and one that was asked and never answered may
 have carried it already, so asking again could say it twice.
 
-What a channel is given is a `Brief` and where it goes. How a brief becomes words is the
-channel's own, since a message written freely and the holes of an approved template are
+What a channel is given is a `Brief` or a `Fact` and where it goes. How it becomes words is
+the channel's own, since a message written freely and the holes of an approved template are
 not the same shape ([render.py](render.py)).
 
 No agent is given a tool that reaches this. It is called by the worker's own code, from a
@@ -15,7 +15,7 @@ schedule the owner set, and by nothing else.
 
 from typing import Protocol
 
-from core.messaging.models import Brief
+from core.messaging.models import Message
 
 
 class ChannelError(Exception):
@@ -45,8 +45,8 @@ class ChannelUnknownError(ChannelError):
 class Channel(Protocol):
     """What a channel to the owner can do."""
 
-    async def send(self, brief: Brief, *, to: str) -> str:
-        """Carry the brief to the owner and give back the provider's id for it.
+    async def send(self, message: Message, *, to: str) -> str:
+        """Carry the message to the owner and give back the provider's id for it.
 
         Raises `ChannelRefusedError` when the provider will not carry it,
         `ChannelUnreachableError` when it could not be reached, and `ChannelUnknownError`

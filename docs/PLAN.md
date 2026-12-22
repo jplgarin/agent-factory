@@ -312,8 +312,10 @@ What M8 leaves for later, each its own decision and not a to-do:
   goes through the gateway. Letting a channel approve means whoever holds that channel
   can make a mail of the owner's go out, so it stays a terminal command until he decides
   otherwise.
-- **More to say than mail.** The news of the day from a fixed list of the owner's own
-  sources, the markets, a fact a day, what to eat and train. Each is a producer with its
+- **More to say than mail.** ~~A fact a day~~ **BUILT** as three a day, each stated by
+  three independent sources or not told ([FACTS.md](FACTS.md)); measuring its checker on
+  a labelled set is still to do. Then the news of the day from a fixed list of the
+  owner's own sources, the markets, what to eat and train. Each is a producer with its
   own schedule, its own budget and its own evaluation, and every one of them leaves
   through this channel. The honest part of the news one is not fetching it but saying
   where each line came from and what is not confirmed; the honest part of the fact a day
@@ -389,7 +391,7 @@ in the milestone named.
 | M7-1 (done) | Retention: clear `tool_effects.output` and `runs.result` after 30 days, like message bodies. Both can hold text that came from email. Done, and wider than asked: the brief of a task (`tasks.input`) holds the whole message a triage or a job reading was given, and nothing cleared it. One function clears those three, the drafted texts, decided approvals' arguments and the episodes of tainted runs, and the retention role can do nothing but call it ([RETENTION.md](RETENTION.md)). | M4a |
 | M7-4 (done) | Close runs whose workflow was ended from outside Temporal's normal path (terminated), which today stay as `running`. Done: each worker asks Temporal about its space's open runs every ten minutes and closes the ones whose workflow is over or unknown ([DURABILITY.md](DURABILITY.md#runs-whose-workflow-is-gone)). | M4a |
 | Later | Pin the Temporal test servers the tests download, or build them into a test image. Not done in M7: which version is downloaded could not be checked where this was built. | M4a |
-| Later | One zone in one place. `Europe/London` is now written in four files: `core/mail/digest.py`, `core/jobs/report.py`, `apps/shared/messaging.py` and `core/spend/models.py`. They agree today, and the day one of them is changed on its own, a bill and a brief will disagree about which day a cost landed on. Not done with the bill, to keep a change of what the system means by a day out of a pull request about money. | M8 (spend) |
+| Later | One zone in one place. `Europe/London` is now written in four files (the facts use the channel's): `core/mail/digest.py`, `core/jobs/report.py`, `apps/shared/messaging.py` and `core/spend/models.py`. They agree today, and the day one of them is changed on its own, a bill and a brief will disagree about which day a cost landed on. Not done with the bill, to keep a change of what the system means by a day out of a pull request about money. | M8 (spend) |
 | First deployment | Cap the size of a request body at Caddy, in front of the gateway. The gateway reads a body before it knows who is calling ([GATEWAY.md](GATEWAY.md#limits)). There is no Caddy until something is deployed; the gateway answers the machine itself only ([SECURITY.md](SECURITY.md#6-someone-reaches-the-stack-from-the-same-machine)). | M4b |
 | M7-5 (done) | RUNBOOK: how to pause, what a pause does not stop, and stopping a worker container to cut a call in flight ([RUNBOOK.md](RUNBOOK.md#stop-the-agents-now)). | M4b |
 | M7-5 (written down) | From the first deploy on, a change to the workflow's code needs a version marker (`workflow.patched`) so that runs under way replay. Until then no run exists anywhere and the workflow is changed freely, as M4b did. The system now runs on the owner's machine, so this applies: [RUNBOOK.md](RUNBOOK.md#updating-the-code) says to let runs end before such an update, and a change that cannot wait carries the marker. | M4b |

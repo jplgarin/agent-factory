@@ -50,6 +50,11 @@ own words and carries no address, no subject and nothing a model wrote. No agent
 tool that reaches the channel, nothing is read from it, and the system still has no
 public surface.
 
+Through the day it can also tell him **something worth knowing**
+([docs/FACTS.md](docs/FACTS.md)). A model proposes a claim, code looks it up on the web,
+and it is told only if three sources that do not depend on one another state it. Which
+sources are independent is decided by code, and nothing a page says is ever in a message.
+
 `af spend` says **what the agents cost**, by the day, by the month and by agent
 ([docs/SPEND.md](docs/SPEND.md)). Nothing is stored for it: every model call already
 records its cost and the run it belongs to, so the bill is that record read back. Small

@@ -19,6 +19,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
+from apps.shared.clock_time import ClockTime
 from apps.shared.space_config import ConfigFileError, read_config_file
 from core.domain.space import Space
 from core.domain.tool import validation_problems
@@ -50,7 +51,7 @@ class Messaging(BaseModel):
     # of what would have been sent.
     shadow: StrictBool = True
     # When the morning brief goes, in London.
-    brief_at: time = DEFAULT_BRIEF_AT
+    brief_at: ClockTime = DEFAULT_BRIEF_AT
 
 
 OFF = Messaging()

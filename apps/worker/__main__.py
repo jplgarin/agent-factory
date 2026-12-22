@@ -12,6 +12,7 @@ from apps.shared.checks import (
     database_check,
     temporal_check,
 )
+from apps.shared.facts import load_facts
 from apps.shared.logging import configure_logging
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.messaging import Messaging, load_messaging
@@ -22,6 +23,7 @@ from apps.worker.assembly import (
     build_activities,
     build_catalog,
     build_engine,
+    build_facts,
     build_job_tracker,
     build_mail_parts,
     build_mail_sending,
@@ -37,6 +39,7 @@ from apps.worker.lost_runs import LostRunActivities
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.schedules import (
     set_up_brief_schedule,
+    set_up_fact_schedules,
     set_up_lost_runs_schedule,
     set_up_sync_schedules,
 )
@@ -93,10 +96,12 @@ async def run(settings: WorkerSettings) -> None:
         LostRunActivities(space=space, engine=engine, client=client),
         build_messaging(settings, engine, digests),
         SpendActivities(space=space, engine=engine),
+        build_facts(settings, engine),
     )
     await set_up_lost_runs_schedule(client, space)
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))
     await set_up_brief_schedule(client, space, messaging)
+    await set_up_fact_schedules(client, space, lambda: load_facts(settings.config_dir, space))
 
     async def worker_running() -> None:
         if not worker.is_running:

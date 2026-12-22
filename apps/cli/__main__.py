@@ -176,6 +176,14 @@ def _parser() -> argparse.ArgumentParser:
     briefs.add_parser("sent", help="what the channel has done, the latest first")
     briefs.add_parser("now", help="say the brief now, as the morning schedule would")
 
+    facts = commands.add_parser(
+        "facts", help="the facts told to you through the day, who states each, and what was dropped"
+    )
+    facts.add_argument("--limit", type=int, default=10, help="how many, newest first")
+    facts.add_subparsers(dest="action").add_parser(
+        "now", help="make one more now: it asks two models and pays for a search"
+    )
+
     spend = commands.add_parser("spend", help="what your agents cost, by the day and by the month")
     spend.add_argument(
         "--days", type=int, default=DEFAULT_DAYS, help=f"days to show, up to {MAX_DAYS}"
@@ -262,6 +270,10 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         # `show` builds it and carries nothing. `now` goes through everything that stands
         # between a schedule and a message, and the answer says what stopped it.
         return "POST", f"/brief?dry_run={'true' if args.action == 'show' else 'false'}", None
+    if args.command == "facts" and args.action == "now":
+        return "POST", "/facts", None
+    if args.command == "facts":
+        return "GET", f"/facts?limit={args.limit}", None
     if args.command == "spend":
         return "GET", f"/spend?days={args.days}&months={args.months}", None
     if args.command == "mail" and args.action == "shadow":
@@ -660,6 +672,55 @@ def _said_lines(answer: dict[str, Any]) -> list[str]:
     return lines
 
 
+# Why a claim was not told, in words. A reason that is not here is printed as it is.
+_WHY = {
+    "not_plain": "not one plain sentence, or it held an address",
+    "told_before": "told or dropped before",
+    "too_few_sources": "fewer than three independent sources state it",
+    "contradicted": "a source says otherwise",
+    "not_checked": "the checker gave no answer",
+    "none_checked": "none of the claims could be checked",
+    "no_proposal": "no claim was proposed",
+    "day_limit": "as many were looked up today as a day allows",
+    "agent_paused": "the search is paused",
+    "search_cut_off": "the search was cut off",
+    "llm_rejected": "the provider refused the search: see that web search is on in its console",
+    "llm_spend_limit_reached": "the provider's spend limit is used up",
+}
+
+
+def _fact_lines(answer: dict[str, Any]) -> list[str]:
+    """The facts of this space, the latest first. The words of a page are printed under
+    its address, with nothing in them a terminal would act on."""
+    if not answer["configured"]:
+        lines = [
+            "Facts are switched off: this space has no facts.yaml, or it says so.",
+            "See docs/FACTS.md for what goes in it.",
+        ]
+    else:
+        mode = "shadow mode: made and checked, not sent" if answer["shadow"] else "sending"
+        lines = [
+            f"Every day at {', '.join(answer['at'])}, London time. {mode[0].upper()}{mode[1:]}."
+        ]
+    if not answer["lines"]:
+        return [*lines, "None yet."]
+    for fact in answer["lines"]:
+        lines += [RULE, f"{fact['day']}  {_one_line(fact['topic'])}"]
+        if fact["claim"]:
+            lines.append(f"  {_one_line(fact['claim'])}")
+            for source in fact["sources"]:
+                lines.append(f"    {_one_line(source['site'])}  {_one_line(source['url'])}")
+                lines += [f'      "{_one_line(quote)}"' for quote in source["quotes"]]
+        elif fact["outcome"] is None:
+            lines.append("  not finished: being made now, or it was cut off")
+        else:
+            lines.append(f"  nothing told: {_WHY.get(fact['reason'], fact['reason'])}")
+        for one in fact["rejected"]:
+            lines.append(f"  dropped: {_one_line(one['claim'])}")
+            lines.append(f"    {_WHY.get(one['why'], one['why'])}")
+    return lines
+
+
 # What an amount of money is printed in, wide enough for six decimal places.
 _AMOUNT_WIDTH = 12
 # The narrowest a label column gets, so a short answer looks like a long one.
@@ -1027,6 +1088,13 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         return _said_lines(answer)
     if args.command == "brief":
         return _brief_lines(answer)
+    if args.command == "facts" and args.action == "now":
+        return [
+            "Being made: proposed, looked up and checked. It takes a minute or two.",
+            "Then: af facts",
+        ]
+    if args.command == "facts":
+        return _fact_lines(answer)
     if args.command == "spend":
         return _spend_lines(answer)
     if args.command == "mail" and args.action == "shadow":

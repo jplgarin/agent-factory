@@ -7,7 +7,7 @@ there gets its schedules, and those of a mailbox no longer there are removed.
 
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import time, timedelta
 
 import structlog
 from temporalio.client import (
@@ -25,8 +25,10 @@ from temporalio.client import (
     ScheduleUpdateInput,
 )
 
+from apps.shared.facts import Facts
 from apps.shared.messaging import ZONE, Messaging
 from apps.shared.space_config import ConfigFileError
+from apps.worker.facts_messages import FACT_SPACES, FACT_WORKFLOW, MakeFact
 from apps.worker.jobs_messages import JOBS_WORKFLOW, TRACKED_SPACES, TrackMailbox
 from apps.worker.lost_runs_messages import LOST_RUNS_WORKFLOW, CloseLostRuns
 from apps.worker.mail_messages import SYNC_WORKFLOW, SyncMailbox
@@ -306,6 +308,75 @@ async def set_up_brief_schedule(
     changes = await _reconcile(client, BRIEF_SCHEDULE, wanted, first_at_once=False)
     log.info(
         "brief_schedule_ready",
+        created=changes.created,
+        updated=changes.updated,
+        removed=changes.removed,
+    )
+    return changes
+
+
+FACTS_SCHEDULE_PREFIX = "owner-fact-"
+# Three claims at most, each with a search that may be made twice and a run of the
+# checker, after the run that proposed them.
+FACT_WORKFLOW_TIMEOUT = timedelta(minutes=30)
+
+
+def fact_schedule_id(slot: int) -> str:
+    return f"{FACTS_SCHEDULE_PREFIX}{slot}"
+
+
+def fact_schedule(space: Space, slot: int, at: time) -> Schedule:
+    """One of the day's facts, at its hour on London's clock.
+
+    Each hour is a schedule of its own, so that the work knows which of the day's facts it
+    is and a day cannot be told the same one twice. The hours are read when the worker
+    starts, because they are what the schedules are made of; everything else the activity
+    reads each time.
+    """
+    return Schedule(
+        action=ScheduleActionStartWorkflow(
+            FACT_WORKFLOW,
+            MakeFact(space=space, slot=slot),
+            id=fact_schedule_id(slot),
+            task_queue=space.task_queue,
+            execution_timeout=FACT_WORKFLOW_TIMEOUT,
+        ),
+        spec=ScheduleSpec(
+            calendars=[
+                ScheduleCalendarSpec(
+                    hour=[ScheduleRange(at.hour)], minute=[ScheduleRange(at.minute)]
+                )
+            ],
+            time_zone_name=ZONE,
+        ),
+        policy=SchedulePolicy(
+            # An hour that was missed is not made up for: a morning's fact is not worth
+            # having at midnight.
+            overlap=ScheduleOverlapPolicy.SKIP,
+            catchup_window=CATCHUP_WINDOW,
+        ),
+    )
+
+
+async def set_up_fact_schedules(
+    client: Client, space: Space, facts: Callable[[], Facts]
+) -> ScheduleChanges | None:
+    """Make the space's facts have one schedule for each hour of its configuration, and
+    none where they are switched off. A file that cannot be read changes nothing."""
+    if space not in FACT_SPACES:
+        return None
+    try:
+        settings = facts()
+    except ConfigFileError as error:
+        log.error("facts_unreadable", problem=str(error))
+        return None
+    hours = settings.at if settings.enabled else ()
+    wanted = {
+        fact_schedule_id(slot): fact_schedule(space, slot, at) for slot, at in enumerate(hours)
+    }
+    changes = await _reconcile(client, FACTS_SCHEDULE_PREFIX, wanted, first_at_once=False)
+    log.info(
+        "fact_schedules_ready",
         created=changes.created,
         updated=changes.updated,
         removed=changes.removed,

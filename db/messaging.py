@@ -26,7 +26,7 @@ from core.messaging.models import Channel, Outcome
 from db.models import OutboundMessageRow
 
 INTENDED, DONE = "intended", "done"
-BRIEF = "brief"
+BRIEF, FACT = "brief", "fact"
 # How much of a provider's reason is kept. A word or a short sentence, never a body.
 MAX_DETAIL_CHARS = 200
 
@@ -81,12 +81,14 @@ async def intend_message(
     kind: str,
     covers: date,
     text: str,
+    slot: int = 0,
 ) -> Attempt:
     """Write down what is about to be said, before anybody is called.
 
     A day that already has its message keeps the one it has: the row is returned as it
     stands and nothing is written. That is what makes a schedule that starts twice say
-    one thing once.
+    one thing once. `slot` tells the messages of one kind and one day apart: a day has
+    one brief, which is slot 0, and several facts.
     """
     statement = (
         insert(OutboundMessageRow)
@@ -96,21 +98,25 @@ async def intend_message(
             channel=channel.value,
             kind=kind,
             covers=covers,
+            slot=slot,
             text=text,
         )
-        .on_conflict_do_nothing(index_elements=["space", "kind", "covers"])
+        .on_conflict_do_nothing(index_elements=["space", "kind", "covers", "slot"])
     )
     await conn.execute(statement)
-    return await _one(conn, space, kind=kind, covers=covers)
+    return await _one(conn, space, kind=kind, covers=covers, slot=slot)
 
 
-async def _one(conn: AsyncConnection, space: Space, *, kind: str, covers: date) -> Attempt:
+async def _one(
+    conn: AsyncConnection, space: Space, *, kind: str, covers: date, slot: int
+) -> Attempt:
     rows = await conn.execute(
         select(OutboundMessageRow).where(
             and_(
                 OutboundMessageRow.space == space,
                 OutboundMessageRow.kind == kind,
                 OutboundMessageRow.covers == covers,
+                OutboundMessageRow.slot == slot,
             )
         )
     )

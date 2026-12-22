@@ -32,10 +32,12 @@ from apps.worker.messaging_messages import (
     MAX_A_DAY,
     RECENT_MESSAGES,
     SEND_BRIEF,
+    SEND_FACT,
     BriefSent,
     RecentMessages,
     SaidLine,
     SendBrief,
+    SendFact,
     WhatWasSaid,
 )
 from core.domain.space import Space
@@ -45,9 +47,9 @@ from core.messaging.channel import (
     ChannelUnknownError,
     ChannelUnreachableError,
 )
-from core.messaging.models import MAX_ATTENTION_LINES, Brief, Channel, Outcome
+from core.messaging.models import MAX_ATTENTION_LINES, Brief, Channel, Message, Outcome
 from core.messaging.render import written_message
-from db.messaging import BRIEF, finish_message, intend_message, recent_messages, sent_since
+from db.messaging import BRIEF, FACT, finish_message, intend_message, recent_messages, sent_since
 from db.messaging import start_attempt as count_attempt
 
 log = structlog.get_logger(__name__)
@@ -117,7 +119,7 @@ class MessagingActivities:
         self._now = now
 
     def all(self) -> list[Callable[..., object]]:
-        return [self.send_brief, self.recent]
+        return [self.send_brief, self.send_fact, self.recent]
 
     def _own(self, space: Space) -> None:
         if space is not self.space:
@@ -145,7 +147,6 @@ class MessagingActivities:
         """
         self._own(request.space)
         settings = self._settings()
-        now = self._now()
         digest = await self.digests.digest(DigestRequest(space=self.space))
         covers = request.covers or digest.since.date()
         brief = brief_of(digest, covers)
@@ -156,14 +157,38 @@ class MessagingActivities:
         if not settings.enabled:
             return BriefSent(outcome=Outcome.NOT_CONFIGURED, covers=covers, text=text)
 
+        return await self._say(settings, brief, kind=BRIEF, covers=covers)
+
+    @activity.defn(name=SEND_FACT)
+    async def send_fact(self, request: SendFact) -> BriefSent:
+        """Carry one checked fact, under everything a brief is under and its own shadow
+        mode besides, so that taking the brief out of shadow mode does not take the facts
+        out with it."""
+        self._own(request.space)
+        settings = self._settings()
+        text = written_message(request.fact)
+        if not settings.enabled:
+            return BriefSent(outcome=Outcome.NOT_CONFIGURED, covers=request.covers, text=text)
+        if request.shadow:
+            settings = settings.model_copy(update={"shadow": True})
+        return await self._say(
+            settings, request.fact, kind=FACT, covers=request.covers, slot=request.slot
+        )
+
+    async def _say(
+        self, settings: Messaging, message: Message, *, kind: str, covers: date, slot: int = 0
+    ) -> BriefSent:
+        """Write a message down and, unless something says otherwise, carry it."""
+        now, text = self._now(), written_message(message)
         async with self.engine.begin() as conn:
             attempt = await intend_message(
                 conn,
                 self.space,
                 message_id=uuid4(),
                 channel=settings.channel,
-                kind=BRIEF,
+                kind=kind,
                 covers=covers,
+                slot=slot,
                 text=text,
             )
             if attempt.outcome is not None:
@@ -220,7 +245,7 @@ class MessagingActivities:
                 )
             await count_attempt(conn, self.space, attempt.id)
 
-        outcome, detail = await self._carry(settings, brief)
+        outcome, detail = await self._carry(settings, message)
         async with self.engine.begin() as conn:
             # This is the one attempt that called the provider, so it has the last word
             # on how the attempt ended: if somebody asked meanwhile and wrote the
@@ -236,8 +261,9 @@ class MessagingActivities:
             )
         # Counts and one word. Nothing of the message.
         log.info(
-            "brief_said",
+            "message_said",
             space=self.space.value,
+            kind=kind,
             channel=settings.channel.value,
             outcome=outcome.value,
         )
@@ -249,12 +275,12 @@ class MessagingActivities:
             detail=detail,
         )
 
-    async def _carry(self, settings: Messaging, brief: Brief) -> tuple[Outcome, str | None]:
+    async def _carry(self, settings: Messaging, message: Message) -> tuple[Outcome, str | None]:
         channel = self.channels.get(settings.channel)
         if channel is None:
             return Outcome.NOT_CONFIGURED, f"no {settings.channel.value} channel is built"
         try:
-            await channel.send(brief, to=settings.to)
+            await channel.send(message, to=settings.to)
         except ChannelRefusedError as refusal:
             return Outcome.REFUSED, str(refusal)
         except ChannelUnreachableError as away:
