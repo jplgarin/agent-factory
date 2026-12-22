@@ -7,6 +7,7 @@ owner never; the search is on the bill; each fact of a day is made once; and nei
 shadow mode lets one out.
 """
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -24,6 +25,7 @@ from apps.gateway.runs import FACT_BY_HAND, TemporalRuns
 from apps.shared.agent_specs import load_agent_specs
 from apps.shared.facts import Facts
 from apps.shared.messaging import ZONE, Messaging
+from apps.worker.facts import LOOK_UP_LIMIT_S
 from apps.worker.facts_messages import (
     CHECKER_AGENT,
     FACT_WORKFLOW,
@@ -36,6 +38,8 @@ from apps.worker.facts_messages import (
     MakeFact,
     Start,
 )
+from apps.worker.facts_workflows import LOOK_UP_TIMEOUT
+from apps.worker.lost_runs import MIN_AGE
 from apps.worker.schedules import fact_schedule_id, set_up_fact_schedules
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
@@ -453,6 +457,28 @@ async def test_a_search_that_fails_is_closed_costs_nothing_and_says_if_to_try_ag
         ("llm_overloaded", True),
         ("llm_rejected", False),
     ]
+
+
+async def test_a_look_at_the_web_that_takes_too_long_is_given_up_and_closed(
+    harness: Harness, mail_auth: MailAuth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow(statements: Sequence[str]) -> Found:
+        await asyncio.sleep(60)
+        raise AssertionError("it was waited for")
+
+    monkeypatch.setattr(mail_auth.web, "look_up", slow)
+    monkeypatch.setattr("apps.worker.facts.LOOK_UP_LIMIT_S", 0.05)
+    task_id = uuid.uuid4()
+    gone = await mail_auth.facts.look_up(asked(harness, task_id))
+    assert (gone.problem, gone.worth_another_try) == ("search_cut_off", False)
+    assert (
+        await harness.conn.fetchval("SELECT status FROM runs WHERE task_id = $1", task_id)
+        == "failed"
+    )
+
+
+def test_a_search_is_over_before_its_run_is_taken_for_lost() -> None:
+    assert LOOK_UP_LIMIT_S < LOOK_UP_TIMEOUT.total_seconds() < MIN_AGE.total_seconds()
 
 
 @pytest.mark.time_skipping

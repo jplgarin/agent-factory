@@ -61,8 +61,10 @@ from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
 
 BEGIN_TIMEOUT = timedelta(seconds=30)
-# The provider's client gives up before this does (apps/worker/assembly.py).
-LOOK_UP_TIMEOUT = timedelta(seconds=200)
+# The activity gives up before this does (apps/worker/facts.py). It is under the two
+# minutes after which a run with no workflow of its own, which a search is, is taken for
+# lost (apps/worker/lost_runs.py).
+LOOK_UP_TIMEOUT = timedelta(seconds=110)
 SAY_TIMEOUT = timedelta(seconds=60)
 LIST_TIMEOUT = timedelta(seconds=15)
 # How long to wait before a search that failed for the provider's own reasons is made

@@ -685,6 +685,10 @@ _WHY = {
     "day_limit": "as many were looked up today as a day allows",
     "agent_paused": "the search is paused",
     "search_cut_off": "the search was cut off",
+    "search_not_searched": "the model answered without searching, twice",
+    "search_nothing_read": "pages were found and none of them could be read",
+    "search_fetch_rejected": "the provider refused to read pages: see that web fetch is on in its"
+    " console",
     "llm_rejected": "the provider refused the search: see that web search is on in its console",
     "llm_spend_limit_reached": "the provider's spend limit is used up",
 }

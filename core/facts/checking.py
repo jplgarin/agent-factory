@@ -27,8 +27,10 @@ from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
 from core.untrusted import NOTICE, wrap_untrusted
 
-# A brief's context holds this much (`TaskBrief`), and both briefs are cut to fit it.
-MAX_CONTEXT_CHARS = 8000
+# A brief's context holds this much (`TaskBrief`), and what the pages say is cut to it.
+MAX_CONTEXT_CHARS = 24_000
+# How much of what was told before the proposer is shown.
+MAX_PAST_CHARS = 7800
 _WORD = re.compile(r"\w+")
 # Words this short say little about what a claim is about.
 _SHORT_WORD = 3
@@ -90,7 +92,7 @@ def fit(candidate: Candidate, past: Sequence[str]) -> tuple[str, ...] | Why:
 def writing_brief(topic: str, past: Sequence[str]) -> TaskBrief:
     """What the proposer is asked. It is shown what was told before and nothing else."""
     lines: list[str] = []
-    left = MAX_CONTEXT_CHARS - 200
+    left = MAX_PAST_CHARS
     for claim in past[:MAX_PAST]:
         line = f"- {claim}"
         if len(line) + 1 > left:
@@ -115,8 +117,8 @@ def writing_brief(topic: str, past: Sequence[str]) -> TaskBrief:
             f"Each sentence states one thing in at most {ASKED_CLAIM_CHARS} characters, with"
             " at most one number or date, and only one you are sure of.",
             "Each sentence will be looked up by itself, and is told only if three sources"
-            " that do not depend on each other state all of it, each in a quote of a line or"
-            " two. Choose a well documented subject, and what its sources would say of it.",
+            " that do not depend on each other state all of it, each in a passage of a few"
+            " lines. Choose a well documented subject, and what its sources would say of it.",
             "Any detail may be left out, so each is understood by whoever has read the claim"
             " and none of the others, and names what it speaks of. Together they still read"
             " as one text.",
@@ -177,12 +179,14 @@ def checking_brief(statements: Sequence[str], sources: Sequence[Source]) -> Task
             " itself; the first says what the others speak of.",
             "supports: the numbers of the sources whose own words state the whole sentence."
             " Other words will do if they say the same of the same subject, with the same"
-            " names, dates and quantities. Read the lines of a source together: one is"
+            " names, dates and quantities. An exact figure states an estimate it is close"
+            " to: 1,746 states about 1,700. Read the lines of a source together: one is"
             " usually the title of its page, which may name what the others speak of. A"
             " source that states a part of it, or only speaks of the subject, does"
             " not support it.",
             "contradicts: the numbers of the sources whose own words cannot be true if the"
-            " sentence is, such as another date or another person, or that call it a myth.",
+            " sentence is, such as another date or another person, or that call it a myth."
+            " A figure close to an estimate, or one that is less exact, contradicts nothing.",
             "Go by the words shown and by nothing you know yourself. A source that does"
             " neither goes in neither list.",
         ),

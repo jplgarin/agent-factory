@@ -35,7 +35,15 @@ from core.facts.models import (
     StatementVerdict,
     Verdict,
 )
-from core.facts.sources import independent, numbers_in, site_of, sources_of, states_the_numbers
+from core.facts.sources import (
+    MAX_PAGES,
+    independent,
+    numbers_in,
+    pages_to_read,
+    site_of,
+    sources_of,
+    states_the_numbers,
+)
 from core.runtime.budget import RunUsage
 from core.runtime.state import RunResult
 
@@ -122,6 +130,40 @@ def test_a_site_where_anybody_writes_anything_is_no_source() -> None:
     assert found == ()
 
 
+# Which pages are read
+
+
+def test_those_that_answer_for_what_they_write_are_read_first_and_one_of_each_site() -> None:
+    found = [
+        "https://blog.example/lake",
+        "https://en.wikipedia.org/wiki/Lake",
+        "https://www.nasa.gov/lake",
+        "https://science.nasa.gov/lake/2",
+        "https://www.wikiwand.com/en/Lake",
+        "https://www.leeds.ac.uk/lake",
+        "https://www.britannica.com/place/Lake",
+    ]
+    assert pages_to_read(found) == (found[2], found[5], found[6], found[0], found[1])
+
+
+def test_what_cannot_be_read_or_counts_for_nothing_is_not_asked_for() -> None:
+    assert (
+        pages_to_read(
+            [
+                "https://www.reddit.com/r/x",
+                "https://a.example/paper.PDF?x=1",
+                "https://a.example/" + "a" * 250,
+                "https://a.example/caf\u00e9",
+                "http://127.0.0.1/admin",
+                "javascript:alert(1)",
+            ]
+        )
+        == ()
+    )
+    many = [f"https://site{n}.example/" for n in range(MAX_PAGES + 5)]
+    assert pages_to_read(many) == tuple(many[:MAX_PAGES])
+
+
 # Which sites are one origin
 
 
@@ -202,6 +244,24 @@ def test_the_figures_of_a_claim_may_be_in_two_quotes_of_one_site() -> None:
     assert states_the_numbers(CLAIM, source("a.example", "Fined in 1896.", "He did 8 mph."))
     # And two quotes side by side do not make a number neither of them holds.
     assert not states_the_numbers("There are 1896 of them.", source("a.example", "1", "896"))
+
+
+@pytest.mark.parametrize(
+    ("claim", "text", "states"),
+    [
+        ("It killed about 1,700 people.", "1,746 people died.", True),
+        ("It killed about 1,700 people.", "1,900 people died.", False),
+        ("It killed 1,700 people.", "1,746 people died.", False),
+        ("It uses about 20 percent.", "Some 19% of it.", True),
+        # A year is a year, whatever is written before it.
+        ("It began around 1815.", "It began in 1820.", False),
+        ("It began around 1815.", "It began in 1815.", True),
+        # The estimate is one number and the date beside it is another.
+        ("In 1986 it killed about 1,700.", "In 1987 it killed 1,746.", False),
+    ],
+)
+def test_an_estimate_is_stated_by_a_figure_close_to_it(claim: str, text: str, states: bool) -> None:
+    assert states_the_numbers(claim, source("a.example", text)) is states
 
 
 # The decision

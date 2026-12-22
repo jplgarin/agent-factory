@@ -6,6 +6,7 @@ like any other. `finish` writes down what came of it. Between them the workflow 
 agents that hold no tool, and code decides.
 """
 
+import asyncio
 import hashlib
 import time
 from collections.abc import Callable
@@ -77,7 +78,9 @@ DAY = timedelta(days=1)
 # searches and of output tokens (integrations/llm/anthropic/web_search.py); how much the
 # results bring in cannot be capped from here, so this describes and does not enforce.
 SEARCH_BUDGET = Budget(max_steps=1, max_tokens=200_000, max_cost_usd=Decimal("0.10"), timeout_s=120)
-SEARCH_VERSION = "2.0.0"
+# How long a look at the web may take, with every call it makes.
+LOOK_UP_LIMIT_S = 100.0
+SEARCH_VERSION = "3.0.0"
 _MICRO = Decimal("0.000001")
 
 
@@ -183,7 +186,12 @@ class FactActivities:
             await self._open_run(conn, request, agent_id, run_id, started_at)
         clock = time.monotonic()
         try:
-            found = await self.search.look_up(request.statements)
+            async with asyncio.timeout(LOOK_UP_LIMIT_S):
+                found = await self.search.look_up(request.statements)
+        except TimeoutError:
+            # Perhaps paid for, so it is not made again.
+            await self._close_run(request.task_id, run_id, agent_id, None, "search_cut_off")
+            return LookedUp(problem="search_cut_off")
         except LLMError as error:
             await self._close_run(request.task_id, run_id, agent_id, None, f"llm_{error.kind}")
             return LookedUp(problem=f"llm_{error.kind}", worth_another_try=error.retryable)
@@ -196,6 +204,8 @@ class FactActivities:
             "fact_looked_up",
             space=self.space.value,
             searches=found.searches,
+            results=found.results,
+            pages=found.pages,
             passages=len(found.passages),
             problem=found.problem,
             stopped=found.stopped,
@@ -283,6 +293,8 @@ class FactActivities:
             input={"statements_sha256": _sha256(numbered(request.statements))},
             output={
                 "searches": found.searches,
+                "results": found.results,
+                "pages": found.pages,
                 "passages": len(found.passages),
                 "problem": found.problem,
                 "stopped": found.stopped,
