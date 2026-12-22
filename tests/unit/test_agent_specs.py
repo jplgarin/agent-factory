@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from agents.outputs import JobReading, Reply, Report, Triage
+from agents.outputs import FactCheck, FactProposal, JobReading, Reply, Report, Triage
 from apps.shared.agent_specs import (
     AGENTS_DIR,
     AgentSpecError,
@@ -17,6 +17,7 @@ from apps.shared.agent_specs import (
 from apps.shared.space_config import ConfigFileError, load_system_prompt
 from core.domain.agent import OwnerData
 from core.domain.space import Space
+from core.facts.models import CHECK_BUDGET, WRITE_BUDGET
 from core.jobs.reading import READ_BUDGET, Reading
 from core.mail.drafting import DRAFT_BUDGET, DraftedReply
 from core.mail.triage import RUN_BUDGET, Verdict
@@ -48,6 +49,8 @@ def test_each_space_has_its_orchestrator() -> None:
     assert [spec.id for spec in specs] == [
         "email",
         "email_writer",
+        "fact_checker",
+        "fact_writer",
         "job_reader",
         "orchestrator_personal",
         "orchestrator_synaption",
@@ -104,13 +107,16 @@ def test_the_email_writer_can_only_answer_with_a_text() -> None:
         assert "email_writer" not in spec.can_delegate_to
 
 
-def test_the_email_writer_is_the_one_agent_shown_only_the_owners_name() -> None:
+def test_the_agents_whose_words_leave_are_shown_only_the_owners_name() -> None:
     """Its words are meant for whoever wrote the message, and that message may ask for
     what it knows. It is shown no role, no fact of the profile and no memory, so there is
     nothing of the owner in it to give (docs/REDTEAM.md). The agents that answer only to
     the owner keep the whole profile."""
     shown = {spec.id: spec.owner_data for spec in load_agent_specs()}
     assert shown.pop("email_writer") is OwnerData.NAME
+    # What the fact writer proposes is sent to a web search, and the checker reads pages.
+    assert shown.pop("fact_writer") is OwnerData.NAME
+    assert shown.pop("fact_checker") is OwnerData.NAME
     assert set(shown.values()) == {OwnerData.FULL}
 
 
@@ -131,6 +137,26 @@ def test_the_job_reader_can_only_answer_and_is_the_personal_spaces() -> None:
     assert AgentRegistry(Space.SYNAPTION, tuple(specs.values())).get("job_reader.synaption") is None
     for spec in specs.values():
         assert "job_reader" not in spec.can_delegate_to
+
+
+def test_the_agents_of_a_fact_can_only_answer_and_the_checker_only_with_numbers() -> None:
+    """One proposes without having read anything, and one reads pages anybody may have
+    written. Neither has a tool or anybody to hand work to, and the one that reads has no
+    text in its answer for a page to have put there (docs/FACTS.md)."""
+    specs = {spec.id: spec for spec in load_agent_specs()}
+    writer, checker = specs["fact_writer"], specs["fact_checker"]
+    for agent in (writer, checker):
+        assert (agent.tools, agent.can_delegate_to, agent.max_delegation_depth) == ((), (), 0)
+        assert agent.spaces == (Space.PERSONAL,)
+        for spec in specs.values():
+            assert agent.id not in spec.can_delegate_to
+    assert load_output_models((writer,))[writer.output_schema] is FactProposal
+    assert load_output_models((checker,))[checker.output_schema] is FactCheck
+    assert (writer.budgets, checker.budgets) == (WRITE_BUDGET, CHECK_BUDGET)
+    assert {name: field.annotation for name, field in FactCheck.model_fields.items()} == {
+        "supports": tuple[int, ...],
+        "contradicts": tuple[int, ...],
+    }
 
 
 def test_the_orchestrators_answer_is_a_report() -> None:

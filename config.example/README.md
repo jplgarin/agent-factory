@@ -114,6 +114,14 @@ morning brief. The token that opens the channel is a secret and is not here: it 
 Like a mailbox, a channel starts in shadow mode: the message is built and recorded and
 carried nowhere, and `af brief sent` shows what would have been sent.
 
+## Facts through the day
+
+The personal space can tell its owner a few things worth knowing each day. It is off
+unless a file `facts.yaml`, next to `messaging.yaml`, says `enabled: true`
+(docs/FACTS.md). It holds the hours, the subjects, and a shadow mode of its own. The two
+agents need their prompts: `prompts/fact_writer.md` and `prompts/fact_checker.md`. Each
+fact asks two models and pays for a search.
+
 ## Agent permissions
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private

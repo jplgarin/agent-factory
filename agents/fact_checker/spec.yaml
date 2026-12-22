@@ -1,0 +1,20 @@
+# The fact checker (docs/FACTS.md). It is given one claim and what numbered web sources
+# say, and answers with the numbers of the ones that state it. It reads text anybody may
+# have written, so it holds no tools, delegates to nobody and answers with numbers only.
+# Code decides which sources depend on one another and whether there are enough.
+id: fact_checker
+description: Says which of a few numbered web sources state a claim and which contradict it.
+spaces: [personal]
+version: 0.1.0
+model: claude-sonnet-5-5
+system_prompt_path: prompts/fact_checker.md
+tools: []
+output_schema: agents.outputs:FactCheck
+budgets:
+  max_steps: 3
+  max_tokens: 30000
+  max_cost_usd: "0.05"
+  timeout_s: 180
+can_delegate_to: []
+max_delegation_depth: 0
+owner_data: name

@@ -77,17 +77,25 @@ def _settings(space: Space = Space.PERSONAL, **more: object) -> WorkerSettings:
 def test_a_workers_catalog_holds_its_own_spaces_agents(space: Space) -> None:
     catalog = build_catalog(space, EXAMPLE)
     assert catalog.space is space
-    # The job reader is the personal space's alone.
-    reader = [f"job_reader.{space.value}"] if space is Space.PERSONAL else []
+    # The job reader and the two agents of the facts are the personal space's alone.
+    own = ("fact_checker", "fact_writer", "job_reader") if space is Space.PERSONAL else ()
     assert [agent.id for agent in catalog.agents.instances()] == [
         f"email.{space.value}",
         f"email_writer.{space.value}",
-        *reader,
+        *(f"{agent}.{space.value}" for agent in own),
         f"orchestrator_{space.value}.{space.value}",
     ]
     assert catalog.tools.names() == ()
     assert sorted(catalog.outputs) == [
-        *(["agents.outputs:JobReading"] if reader else []),
+        *(
+            [
+                "agents.outputs:FactCheck",
+                "agents.outputs:FactProposal",
+                "agents.outputs:JobReading",
+            ]
+            if own
+            else []
+        ),
         "agents.outputs:Reply",
         "agents.outputs:Report",
         "agents.outputs:Triage",

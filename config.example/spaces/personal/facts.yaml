@@ -1,0 +1,30 @@
+# A few things worth knowing, told to you through the day (docs/FACTS.md). Synthetic
+# example. Without this file, or with `enabled: false`, nothing is made and nothing spent.
+#
+# Each one is proposed by a model, looked up on the web, and told only if three sources
+# that do not depend on each other state it. If none can be checked, nothing is sent.
+
+enabled: false
+
+# A shadow mode of the facts alone. While it is on they are made, checked and recorded,
+# and none is sent, whatever messaging.yaml says. `af facts` shows them. While
+# messaging.yaml has its own `shadow: true`, nothing is sent either.
+shadow: true
+
+# When, in London time. Up to six. A change here needs `make up`; the rest of this file
+# is read every time.
+at: ["10:30", "14:00", "19:30"]
+
+# What about, taken in turn. Add your own, up to fifty.
+topics:
+  - art
+  - motoring and motor sport
+  - cinema
+  - history
+  - science
+  - space
+  - architecture and engineering
+  - music
+  - literature and languages
+  - the brain and how people think
+  - nature and geography
