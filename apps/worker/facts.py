@@ -76,7 +76,7 @@ DAY = timedelta(days=1)
 # searches and of output tokens (integrations/llm/anthropic/web_search.py); how much the
 # results bring in cannot be capped from here, so this describes and does not enforce.
 SEARCH_BUDGET = Budget(max_steps=1, max_tokens=200_000, max_cost_usd=Decimal("0.10"), timeout_s=120)
-SEARCH_VERSION = "1.0.0"
+SEARCH_VERSION = "1.1.0"
 _MICRO = Decimal("0.000001")
 
 
@@ -197,6 +197,7 @@ class FactActivities:
             searches=found.searches,
             passages=len(found.passages),
             problem=found.problem,
+            stopped=found.stopped,
         )
         if not found.passages and found.problem is not None:
             return LookedUp(problem=f"search_{found.problem}")
@@ -280,6 +281,7 @@ class FactActivities:
                 "searches": found.searches,
                 "passages": len(found.passages),
                 "problem": found.problem,
+                "stopped": found.stopped,
                 "passages_sha256": _sha256(
                     canonical_json(
                         {"passages": [p.model_dump(mode="json") for p in found.passages]}
@@ -360,7 +362,16 @@ class FactActivities:
                 claim=request.claim,
                 reason=request.reason,
                 sources=request.sources,
-                rejected=[Rejected(claim=one.claim, why=one.why) for one in request.rejected],
+                rejected=[
+                    Rejected(
+                        claim=one.claim,
+                        why=one.why,
+                        found=one.found,
+                        stated_by=one.stated_by,
+                        against=one.against,
+                    )
+                    for one in request.rejected
+                ],
                 now=self._now(),
             )
         log.info(
@@ -393,7 +404,16 @@ class FactActivities:
                     reason=one.reason,
                     claim=one.claim,
                     sources=one.sources,
-                    rejected=tuple(TurnedDown(claim=r.claim, why=r.why) for r in one.rejected),
+                    rejected=tuple(
+                        TurnedDown(
+                            claim=r.claim,
+                            why=r.why,
+                            found=r.found,
+                            stated_by=r.stated_by,
+                            against=r.against,
+                        )
+                        for r in one.rejected
+                    ),
                     created_at=one.created_at,
                 )
                 for one in found

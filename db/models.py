@@ -939,8 +939,8 @@ class FactRow(Base):
         CheckConstraint(
             "char_length(topic) <= 60 AND coalesce(char_length(claim), 0) <= 320"
             " AND coalesce(char_length(reason), 0) <= 60"
-            " AND octet_length(sources::text) <= 60000"
-            " AND octet_length(rejected::text) <= 20000",
+            " AND octet_length(sources::text) <= 120000"
+            " AND octet_length(rejected::text) <= 360000",
             name="lengths",
         ),
         Index(None, "space", "created_at"),

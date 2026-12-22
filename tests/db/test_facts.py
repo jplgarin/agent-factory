@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.domain.space import Space
-from core.facts.models import Source
+from core.facts.models import MAX_CANDIDATES, MAX_PASSAGES, Source
 from core.messaging.models import Channel
 from db.engine import create_engine
 from db.facts import Rejected, begin_fact, extras_of, finish_fact, past_claims, recent_facts
@@ -80,7 +80,15 @@ async def test_a_checked_fact_keeps_its_sources_and_what_was_dropped(
     engine: AsyncEngine, day: date
 ) -> None:
     fact_id = await begun(engine, day)
-    dropped = [Rejected(claim="Another claim.", why="too_few_sources")]
+    dropped = [
+        Rejected(
+            claim="Another claim.",
+            why="contradicted",
+            found=SOURCES,
+            stated_by=(SOURCES[0].site,),
+            against=(SOURCES[1].site,),
+        )
+    ]
     async with engine.begin() as conn:
         closed = await finish_fact(
             conn, OWN, fact_id, claim=CLAIM, reason=None, sources=SOURCES, rejected=dropped, now=NOW
@@ -97,6 +105,40 @@ async def test_a_checked_fact_keeps_its_sources_and_what_was_dropped(
     assert told.rejected == tuple(dropped)
     # Neither what was told nor what was dropped is to be proposed again.
     assert past[:2] == [CLAIM, "Another claim."]
+
+
+async def test_the_most_a_search_can_bring_fits_in_the_row(engine: AsyncEngine, day: date) -> None:
+    """A row the database refuses is a fact that is never closed."""
+    fact_id = await begun(engine, day)
+    # Two lines of each site, and not all of them in our alphabet.
+    lines = tuple(f"{n} " + "\u00e9\u6f22" * 74 for n in range(2))
+    found = tuple(
+        Source(site=f"s{n}.example", url=f"https://s{n}.example/" + "a" * 470, quotes=lines)
+        for n in range(MAX_PASSAGES // 2)
+    )
+    dropped = [
+        Rejected(claim=f"{n} " + "c" * 300, why="too_few_sources", found=found)
+        for n in range(MAX_CANDIDATES)
+    ]
+    async with engine.begin() as conn:
+        assert await finish_fact(
+            conn, OWN, fact_id, claim=CLAIM, reason=None, sources=found, rejected=dropped, now=NOW
+        )
+
+
+async def test_a_claim_dropped_before_its_evidence_was_kept_can_still_be_read(
+    engine: AsyncEngine, worker: asyncpg.Connection, day: date
+) -> None:
+    fact_id = await begun(engine, day)
+    await worker.execute(
+        "UPDATE facts SET state = 'done', finished_at = now(), outcome = 'nothing',"
+        " reason = 'none_checked', rejected = $2 WHERE id = $1",
+        fact_id,
+        '[{"claim": "An old one.", "why": "too_few_sources"}]',
+    )
+    async with engine.connect() as conn:
+        (old,) = [one for one in await recent_facts(conn, OWN, 30) if one.id == fact_id]
+    assert old.rejected == (Rejected(claim="An old one.", why="too_few_sources"),)
 
 
 async def test_the_facts_asked_for_by_hand_are_counted_apart(

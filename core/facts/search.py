@@ -26,6 +26,9 @@ class Found(BaseModel):
     cost_usd: Decimal = Field(ge=0, max_digits=12, decimal_places=6)
     # The provider's own word for a search it could not carry out, if there was one.
     problem: str | None = Field(default=None, pattern=r"^[a-z_]{1,40}$")
+    # Why the provider's answer ended, in its own word. Anything but `end_turn` may have
+    # left pages out.
+    stopped: str | None = Field(default=None, max_length=40)
 
 
 class FactSearch(Protocol):

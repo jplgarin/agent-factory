@@ -14,6 +14,7 @@ from core.domain.task import RunStatus
 from core.facts.checking import (
     MAX_CONTEXT_CHARS,
     Why,
+    against,
     checking_brief,
     read_proposal,
     read_verdict,
@@ -22,7 +23,7 @@ from core.facts.checking import (
     unfit,
     writing_brief,
 )
-from core.facts.models import NEEDED_SOURCES, Passage, Source, Verdict
+from core.facts.models import ASKED_CLAIM_CHARS, NEEDED_SOURCES, Passage, Source, Verdict
 from core.facts.sources import independent, numbers_in, site_of, sources_of, states_the_numbers
 from core.runtime.budget import RunUsage
 from core.runtime.state import RunResult
@@ -220,6 +221,10 @@ def test_one_source_that_says_otherwise_is_enough_to_drop_a_claim() -> None:
     )
 
 
+def test_the_sites_that_say_otherwise_are_named() -> None:
+    assert against(THREE, Verdict(supports=(1,), contradicts=(3, 9))) == (THREE[2].site,)
+
+
 def test_numbers_of_no_source_change_nothing() -> None:
     assert settle(CLAIM, THREE, Verdict(supports=(0, 1, 2, 9, 99)))[1] is Why.TOO_FEW_SOURCES
     assert settle(CLAIM, THREE, Verdict(supports=(1, 2, 3), contradicts=(0, 4)))[1] is None
@@ -257,6 +262,14 @@ def test_a_claim_told_before_is_not_looked_up_again() -> None:
 
 
 # The briefs
+
+
+def test_a_claim_is_asked_for_that_fits_in_the_quote_that_has_to_state_it() -> None:
+    """The search quotes 150 characters at most. Asked for two sentences of 320, the
+    writer gave claims no source could be seen to state, and all of them were true."""
+    asked = " ".join(writing_brief("motoring", []).constraints)
+    assert f"one plain sentence of at most {ASKED_CLAIM_CHARS} characters" in asked
+    assert ASKED_CLAIM_CHARS <= 160
 
 
 def test_the_writer_is_shown_what_was_told_and_nothing_else() -> None:

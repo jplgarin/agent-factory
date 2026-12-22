@@ -180,6 +180,9 @@ def _parser() -> argparse.ArgumentParser:
         "facts", help="the facts told to you through the day, who states each, and what was dropped"
     )
     facts.add_argument("--limit", type=int, default=10, help="how many, newest first")
+    facts.add_argument(
+        "--quotes", action="store_true", help="show what each site said of a dropped claim"
+    )
     facts.add_subparsers(dest="action").add_parser(
         "now", help="make one more now: it asks two models and pays for a search"
     )
@@ -689,7 +692,27 @@ _WHY = {
 }
 
 
-def _fact_lines(answer: dict[str, Any]) -> list[str]:
+def _source_lines(source: dict[str, Any]) -> list[str]:
+    lines = [f"    {_one_line(source['site'])}  {_one_line(source['url'])}"]
+    return lines + [f'      "{_one_line(quote)}"' for quote in source["quotes"]]
+
+
+def _dropped_lines(one: dict[str, Any], *, quotes: bool) -> list[str]:
+    """A claim that was not told, why, and what was found on the way."""
+    lines = [f"  dropped: {_one_line(one['claim'])}", f"    {_WHY.get(one['why'], one['why'])}"]
+    found, stated, against = (one.get(name) or [] for name in ("found", "stated_by", "against"))
+    if found:
+        lines.append(f"    found: {_one_line(', '.join(source['site'] for source in found))}")
+        lines.append(f"    state it: {_one_line(', '.join(stated)) or 'none was counted'}")
+    if against:
+        lines.append(f"    say otherwise: {_one_line(', '.join(against))}")
+    if quotes:
+        for source in found:
+            lines += _source_lines(source)
+    return lines
+
+
+def _fact_lines(answer: dict[str, Any], *, quotes: bool = False) -> list[str]:
     """The facts of this space, the latest first. The words of a page are printed under
     its address, with nothing in them a terminal would act on."""
     if not answer["configured"]:
@@ -709,15 +732,13 @@ def _fact_lines(answer: dict[str, Any]) -> list[str]:
         if fact["claim"]:
             lines.append(f"  {_one_line(fact['claim'])}")
             for source in fact["sources"]:
-                lines.append(f"    {_one_line(source['site'])}  {_one_line(source['url'])}")
-                lines += [f'      "{_one_line(quote)}"' for quote in source["quotes"]]
+                lines += _source_lines(source)
         elif fact["outcome"] is None:
             lines.append("  not finished: being made now, or it was cut off")
         else:
             lines.append(f"  nothing told: {_WHY.get(fact['reason'], fact['reason'])}")
         for one in fact["rejected"]:
-            lines.append(f"  dropped: {_one_line(one['claim'])}")
-            lines.append(f"    {_WHY.get(one['why'], one['why'])}")
+            lines += _dropped_lines(one, quotes=quotes)
     return lines
 
 
@@ -1094,7 +1115,7 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
             "Then: af facts",
         ]
     if args.command == "facts":
-        return _fact_lines(answer)
+        return _fact_lines(answer, quotes=args.quotes)
     if args.command == "spend":
         return _spend_lines(answer)
     if args.command == "mail" and args.action == "shadow":

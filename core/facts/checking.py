@@ -11,8 +11,8 @@ from pydantic import ValidationError
 
 from core.domain.task import RunStatus
 from core.facts.models import (
+    ASKED_CLAIM_CHARS,
     MAX_CANDIDATES,
-    MAX_CLAIM_CHARS,
     MAX_PAST,
     NEEDED_SOURCES,
     Proposal,
@@ -91,11 +91,12 @@ def writing_brief(topic: str, past: Sequence[str]) -> TaskBrief:
         if told
         else "",
         constraints=(
-            f"Each claim is one or two plain sentences, at most {MAX_CLAIM_CHARS} characters,"
-            " and is understood by itself.",
+            f"Each claim is one plain sentence of at most {ASKED_CLAIM_CHARS} characters that"
+            " states one thing and is understood by itself. Leave out who discovered it,"
+            " prizes, places and explanations, unless that is the fact.",
             "Each claim will be looked up, and is told only if three sources that do not"
-            " depend on each other state all of it. Choose facts that are well documented"
-            " and say only what such sources would say.",
+            " depend on each other state all of it, each in a quote of a line or two."
+            " Choose facts that are well documented, and say them the way such sources do.",
             "State at most one number or date in a claim, and only one you are sure of.",
             "No popular myth, nothing disputed, no news, no opinion, no advice about health,"
             " money or law, and nothing about a private person.",
@@ -139,9 +140,12 @@ def checking_brief(claim: str, sources: Sequence[Source]) -> TaskBrief:
         context=fenced,
         constraints=(
             NOTICE,
-            "supports: the numbers of the sources whose own words state the whole claim,"
-            " with the same names, dates and quantities. A source that states a part of it,"
-            " or speaks of the same subject, does not support it.",
+            "supports: the numbers of the sources whose own words state the whole claim."
+            " Other words will do if they say the same of the same subject, with the same"
+            " names, dates and quantities. Read the lines of a source together: one is"
+            " usually the title of its page, which may name what the others speak of. A"
+            " source that states a part of the claim, or only speaks of the subject, does"
+            " not support it.",
             "contradicts: the numbers of the sources whose own words cannot be true if the"
             " claim is, such as another date or another person, or that call it a myth.",
             "Go by the words shown and by nothing you know yourself. A source that does"
@@ -159,6 +163,12 @@ def read_verdict(result: RunResult | None) -> Verdict | None:
         return None
 
 
+def against(sources: Sequence[Source], verdict: Verdict) -> tuple[str, ...]:
+    """The sites that say otherwise."""
+    numbered = enumerate(sources, start=1)
+    return tuple(source.site for number, source in numbered if number in verdict.contradicts)
+
+
 def settle(
     claim: str, sources: Sequence[Source], verdict: Verdict | None
 ) -> tuple[tuple[Source, ...], Why | None]:
@@ -171,7 +181,7 @@ def settle(
     if verdict is None:
         return (), Why.NOT_CHECKED
     numbered = dict(enumerate(sources, start=1))
-    if any(number in numbered for number in verdict.contradicts):
+    if against(sources, verdict):
         return (), Why.CONTRADICTED
     stating = [
         source

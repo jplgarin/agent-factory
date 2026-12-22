@@ -212,6 +212,7 @@ async def test_the_next_claim_is_tried_when_the_first_cannot_be_checked(
     assert (await make(harness)).claim == OCTOPUS
     line = await record(mail_auth)
     assert [(one.claim, one.why) for one in line.rejected] == [(FINE, "too_few_sources")]
+    assert line.rejected[0].stated_by == ("a.example", "b.example")
 
 
 async def test_too_few_sites_are_turned_down_without_asking_the_checker(
@@ -225,6 +226,11 @@ async def test_too_few_sites_are_turned_down_without_asking_the_checker(
     assert (made.claim, made.reason, made.said) == (None, "none_checked", None)
     assert harness.llm.of(CHECKER) == []
     assert mail_auth.carried == []
+    # What was found is kept, so that the owner can see whether it was dropped rightly.
+    (dropped,) = (await record(mail_auth)).rejected
+    assert [one.site for one in dropped.found] == ["a.example", "b.example", "c.example"]
+    assert dropped.found[1].quotes == (WORDS[1],)
+    assert (dropped.stated_by, dropped.against) == ((), ())
 
 
 async def test_when_nothing_can_be_checked_nothing_is_told_and_the_record_says_why(
@@ -247,6 +253,7 @@ async def test_when_nothing_can_be_checked_nothing_is_told_and_the_record_says_w
         "not_checked",
         "search_unavailable",
     ]
+    assert line.rejected[0].against == ("d.example",)
     assert mail_auth.carried == []
 
 

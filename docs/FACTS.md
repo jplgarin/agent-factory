@@ -29,8 +29,9 @@ the key the agents already use. Web search is on for an organization unless some
 switched it off in the provider's console.
 
 ```
-af --space personal facts          # what was told, who states it, and what was dropped
-af --space personal facts now      # make one more now
+af --space personal facts            # what was told, who states it, and what was dropped
+af --space personal facts --quotes   # and what each site said of what was dropped
+af --space personal facts now        # make one more now
 ```
 
 It starts in a shadow mode of its own. A fact leaves only when neither this file nor
@@ -42,11 +43,12 @@ facts are still being read here.
 1. **The writer proposes** up to three claims about the day's next subject. It is an agent
    with no tools and it has read nothing: it answers from what it knows. It is shown what
    was told or dropped before, and of the owner only his name, languages and time zone,
-   because what it writes is about to be sent to a search.
+   because what it writes is about to be sent to a search. It is asked for one sentence
+   that states one thing ([why](#one-sentence-that-states-one-thing)).
 2. **Code turns down** what is not one plain line of words, what holds an address, and
    what was told or dropped before, before anything is paid for.
 3. **The claim is looked up** on the web, once, by code. What comes back is quotes, each
-   with the page it was copied from.
+   with the page it was copied from and that page's title.
 4. **Code counts the sources** ([below](#what-counts-as-a-source)). Fewer than three, and
    the claim is dropped here.
 5. **The checker reads the quotes**, an agent with no tools, and answers with two lists of
@@ -56,6 +58,16 @@ facts are still being read here.
    is tried.
 
 The message is the subject, the claim, and the names of the sites that state it.
+
+### One sentence that states one thing
+
+The search quotes 150 characters of a page at most, and a source counts only if its own
+words state the whole claim. The first claims were two or three sentences long, with who
+discovered it and the prize he won. All three were true and well documented, and all three
+were dropped: no quote is long enough to state so much. The rule was right and what was
+asked of it was not, so the claims became shorter and the rule stayed. The title of a
+quoted page counts among its words, because a quote often says "he" of the person the
+title names.
 
 ## What counts as a source
 
@@ -117,7 +129,10 @@ was cut off may have been, and is not made again.
 when the work begins, so a schedule that strikes twice makes one fact, and closed once. A
 row that stays open is one whose making was cut off, and that hour is not tried again.
 The database holds a checked fact to its claim and at least three sources, whatever the
-code says. Claims that were dropped are kept with why, and none is proposed again.
+code says. Claims that were dropped are kept with why, with every site that was
+found and its words, and with which of them were counted (migration `0025`). A claim is
+dropped more often than told, and this is how the owner sees whether it was rightly. None
+is proposed again.
 
 What was sent, or would have been, is in `outbound_messages` like the brief, under the
 same rules: written down before the provider is called, and never sent twice on a guess
