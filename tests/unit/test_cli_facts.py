@@ -5,6 +5,7 @@ import pytest
 from tests.unit.test_cli_mail_send import TOKEN, Gateway, run
 
 LIST = "GET /facts?limit=10"
+DETAIL = "Walter Arnold sold Benz cars."
 CLAIM = "The first speeding fine in Britain was given in 1896."
 
 
@@ -21,6 +22,16 @@ def fact(**changes: Any) -> dict[str, Any]:
         "outcome": "checked",
         "reason": None,
         "claim": CLAIM,
+        "statements": [
+            {"text": CLAIM, "why": None, "stated_by": ["a.example"], "against": []},
+            {"text": DETAIL, "why": None, "stated_by": ["b.example"], "against": []},
+            {
+                "text": "He was a baker.",
+                "why": "contradicted",
+                "stated_by": [],
+                "against": ["c.example"],
+            },
+        ],
         "sources": [
             {"site": "a.example", "url": "https://a.example/1", "quotes": ["Fined in 1896."]}
         ],
@@ -41,13 +52,24 @@ def answer(*lines: dict[str, Any], **changes: Any) -> dict[str, Any]:
     return one | changes
 
 
-def test_a_fact_is_shown_with_who_states_it_and_in_what_words() -> None:
+def test_a_fact_is_shown_sentence_by_sentence_with_who_states_each() -> None:
     code, out, _ = run(Gateway({LIST: (200, answer(fact()))}), "facts")
     assert code == 0
     assert out[0].startswith("Every day at 10:30, 14:00, 19:30, London time. Shadow mode")
-    assert f"  {CLAIM}" in out
-    assert "    a.example  https://a.example/1" in out
-    assert '      "Fined in 1896."' in out
+    at = out.index(f"  {CLAIM}")
+    assert out[at + 1 : at + 8] == [
+        "    a.example",
+        f"  {DETAIL}",
+        "    b.example",
+        "  left out: He was a baker.",
+        "    a source says otherwise",
+        "    state it: none was counted",
+        "    say otherwise: c.example",
+    ]
+    assert not any("Fined in 1896" in line for line in out)
+    shown = run(Gateway({LIST: (200, answer(fact()))}), "facts", "--quotes")[1]
+    assert "    a.example  https://a.example/1" in shown
+    assert '      "Fined in 1896."' in shown
 
 
 def test_what_was_dropped_is_shown_with_why() -> None:
@@ -105,7 +127,8 @@ def test_switched_off_it_says_where_to_switch_it_on() -> None:
 
 def test_a_page_cannot_make_the_terminal_do_anything() -> None:
     page = {"site": "a.example", "url": "https://a.example/\x1b[2J", "quotes": ["\x1b]0;x\x07"]}
-    out = run(Gateway({LIST: (200, answer(fact(sources=[page])))}), "facts")[1]
+    out = run(Gateway({LIST: (200, answer(fact(sources=[page])))}), "facts", "--quotes")[1]
+    assert any("[2J" in line for line in out)
     assert not any("\x1b" in line or "\x07" in line for line in out)
 
 

@@ -1,10 +1,11 @@
-"""Looking a claim up on the web, as the rest of the system sees it.
+"""Looking a fact up on the web, as the rest of the system sees it.
 
-The claim goes out and passages come back. Nothing in this system opens a page: the
+Its sentences go out and passages come back. Nothing in this system opens a page: the
 provider of the search does the reading on its own machines, and what comes back is short
 quotes with the address they were found at. No agent holds this. It is called by the
-worker's own code, with a claim a model wrote before it had read anything."""
+worker's own code, with sentences a model wrote before it had read anything."""
 
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Protocol
 
@@ -32,6 +33,6 @@ class Found(BaseModel):
 
 
 class FactSearch(Protocol):
-    async def look_up(self, claim: str) -> Found:
-        """What the web says about one claim. Raises `LLMError`."""
+    async def look_up(self, statements: Sequence[str]) -> Found:
+        """What the web says about the sentences of one fact. Raises `LLMError`."""
         ...

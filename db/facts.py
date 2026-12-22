@@ -16,7 +16,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from core.domain.space import Space
-from core.facts.models import Source
+from core.facts.models import Judged, Source
 from db.models import FactRow, TaskRow
 
 MAKING, DONE = "making", "done"
@@ -45,6 +45,7 @@ class FactRecord:
     outcome: str | None
     reason: str | None
     claim: str | None
+    statements: tuple[Judged, ...]
     sources: tuple[Source, ...]
     rejected: tuple[Rejected, ...]
     created_at: datetime
@@ -80,6 +81,7 @@ async def finish_fact(
     *,
     claim: str | None,
     reason: str | None,
+    statements: Sequence[Judged],
     sources: Sequence[Source],
     rejected: Sequence[Rejected],
     now: datetime,
@@ -93,6 +95,7 @@ async def finish_fact(
             outcome=NOTHING if claim is None else CHECKED,
             claim=claim,
             reason=reason,
+            statements=[one.model_dump(mode="json") for one in statements],
             sources=[source.model_dump(mode="json") for source in sources],
             rejected=[
                 {
@@ -130,6 +133,7 @@ def _record(row: Any) -> FactRecord:
         outcome=row.outcome,
         reason=row.reason,
         claim=row.claim,
+        statements=tuple(Judged.model_validate(one) for one in row.statements),
         sources=tuple(Source.model_validate(one) for one in row.sources),
         rejected=tuple(_rejected(one) for one in row.rejected),
         created_at=row.created_at,

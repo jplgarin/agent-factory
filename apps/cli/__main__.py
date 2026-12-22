@@ -180,9 +180,7 @@ def _parser() -> argparse.ArgumentParser:
         "facts", help="the facts told to you through the day, who states each, and what was dropped"
     )
     facts.add_argument("--limit", type=int, default=10, help="how many, newest first")
-    facts.add_argument(
-        "--quotes", action="store_true", help="show what each site said of a dropped claim"
-    )
+    facts.add_argument("--quotes", action="store_true", help="show what each site was found to say")
     facts.add_subparsers(dest="action").add_parser(
         "now", help="make one more now: it asks two models and pays for a search"
     )
@@ -697,15 +695,39 @@ def _source_lines(source: dict[str, Any]) -> list[str]:
     return lines + [f'      "{_one_line(quote)}"' for quote in source["quotes"]]
 
 
+def _told_lines(fact: dict[str, Any], *, quotes: bool) -> list[str]:
+    """What was told, sentence by sentence, with who states each, and what was left out."""
+    lines: list[str] = []
+    for one in fact["statements"]:
+        if one["why"] is None:
+            lines.append(f"  {_one_line(one['text'])}")
+            lines.append(f"    {_one_line(', '.join(one['stated_by']))}")
+    for one in fact["statements"]:
+        if one["why"] is not None:
+            lines.append(f"  left out: {_one_line(one['text'])}")
+            lines.append(f"    {_WHY.get(one['why'], one['why'])}")
+            lines += _counted_lines(one)
+    if quotes:
+        for source in fact["sources"]:
+            lines += _source_lines(source)
+    return lines
+
+
+def _counted_lines(one: dict[str, Any]) -> list[str]:
+    stated, against = (one.get(name) or [] for name in ("stated_by", "against"))
+    lines = [f"    state it: {_one_line(', '.join(stated)) or 'none was counted'}"]
+    if against:
+        lines.append(f"    say otherwise: {_one_line(', '.join(against))}")
+    return lines
+
+
 def _dropped_lines(one: dict[str, Any], *, quotes: bool) -> list[str]:
     """A claim that was not told, why, and what was found on the way."""
     lines = [f"  dropped: {_one_line(one['claim'])}", f"    {_WHY.get(one['why'], one['why'])}"]
-    found, stated, against = (one.get(name) or [] for name in ("found", "stated_by", "against"))
+    found = one.get("found") or []
     if found:
         lines.append(f"    found: {_one_line(', '.join(source['site'] for source in found))}")
-        lines.append(f"    state it: {_one_line(', '.join(stated)) or 'none was counted'}")
-    if against:
-        lines.append(f"    say otherwise: {_one_line(', '.join(against))}")
+        lines += _counted_lines(one)
     if quotes:
         for source in found:
             lines += _source_lines(source)
@@ -730,9 +752,7 @@ def _fact_lines(answer: dict[str, Any], *, quotes: bool = False) -> list[str]:
     for fact in answer["lines"]:
         lines += [RULE, f"{fact['day']}  {_one_line(fact['topic'])}"]
         if fact["claim"]:
-            lines.append(f"  {_one_line(fact['claim'])}")
-            for source in fact["sources"]:
-                lines += _source_lines(source)
+            lines += _told_lines(fact, quotes=quotes)
         elif fact["outcome"] is None:
             lines.append("  not finished: being made now, or it was cut off")
         else:

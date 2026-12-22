@@ -64,15 +64,15 @@ def written_message(message: Message) -> str:
 
 def _written_fact(fact: Fact) -> str:
     topic = one_line(fact.topic)
-    return "\n".join(
-        [
-            topic[:1].upper() + topic[1:],
-            "",
-            one_line(fact.claim, limit=len(fact.claim)),
-            "",
-            f"Stated by: {', '.join(fact.sites)}",
-        ]
-    )[:MAX_MESSAGE_CHARS]
+    lines = [topic[:1].upper() + topic[1:], "", one_line(fact.claim, limit=len(fact.claim))]
+    if fact.details:
+        lines += ["", " ".join(one_line(one, limit=len(one)) for one in fact.details)]
+    sites = ", ".join(fact.sites)
+    if fact.sites_left_out:
+        sites += f" and {fact.sites_left_out} more"
+    # Not every site states every sentence, and the message does not say they do.
+    said = "Each sentence is stated by three or more of" if fact.details else "Stated by"
+    return "\n".join([*lines, "", f"{said}: {sites}"])[:MAX_MESSAGE_CHARS]
 
 
 def _written_brief(brief: Brief) -> str:

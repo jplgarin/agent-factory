@@ -133,6 +133,28 @@ def test_a_fact_reads_as_its_claim_and_the_sites_that_state_it() -> None:
     )
 
 
+def test_a_fact_in_depth_reads_as_a_text_and_says_what_was_checked() -> None:
+    fact = Fact(
+        topic="motoring",
+        claim="The first speeding fine in Britain was given in 1896.",
+        details=("Walter Arnold was driving a Benz.", "A policeman chased him on a bicycle."),
+        sites=("a.example", "b.example", "c.example"),
+        sites_left_out=2,
+    )
+    assert written_message(fact) == (
+        "Motoring\n\nThe first speeding fine in Britain was given in 1896.\n\n"
+        "Walter Arnold was driving a Benz. A policeman chased him on a bicycle.\n\n"
+        "Each sentence is stated by three or more of: a.example, b.example, c.example"
+        " and 2 more"
+    )
+
+
+def test_the_longest_fact_fits_in_a_message_whole() -> None:
+    site = f"{'s' * 90}.example"
+    fact = Fact(topic="t" * 60, claim="c" * 320, details=("d" * 320,) * 6, sites=(site,) * 10)
+    assert written_message(fact).endswith(site)
+
+
 def test_a_fact_with_fewer_than_three_sites_is_no_fact() -> None:
     with pytest.raises(ValidationError):
         Fact(topic="motoring", claim="A claim.", sites=("a.example", "b.example"))

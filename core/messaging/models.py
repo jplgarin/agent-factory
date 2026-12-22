@@ -16,8 +16,9 @@ else's mail cannot write to the owner however it is talked into trying.
 
 from datetime import date
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 # How many short lines about what needs the owner are carried. Beyond this the brief says
 # how many were left out, because a message he does not read is worse than a shorter one.
@@ -28,8 +29,8 @@ MAX_LINE_CHARS = 120
 MAX_MESSAGE_CHARS = 3500
 
 
-# How many sites a fact names. The rest of what states it is in the record.
-MAX_SITES = 4
+# How many sites a fact names. How many more there are is said, and they are in the record.
+MAX_SITES = 10
 
 
 class Channel(StrEnum):
@@ -62,10 +63,14 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class Fact(_Model):
-    """One thing worth knowing, that three independent sources state (docs/FACTS.md).
+FactDetail = Annotated[str, StringConstraints(min_length=1, max_length=320)]
 
-    The claim is what this system's own agent proposed, word for word, before anything
+
+class Fact(_Model):
+    """One thing worth knowing, each sentence of it stated by three independent sources
+    (docs/FACTS.md).
+
+    The sentences are what this system's own agent proposed, word for word, before anything
     was looked up. Of what was read on the web there is only the name of each site: no
     title, no quote and no address, so no page can put a word or a link of its own on the
     owner's telephone.
@@ -73,7 +78,10 @@ class Fact(_Model):
 
     topic: str = Field(min_length=1, max_length=60)
     claim: str = Field(min_length=1, max_length=320)
+    # The sentences that give it depth, those of them that could be checked.
+    details: tuple[FactDetail, ...] = Field(default=(), max_length=6)
     sites: tuple[str, ...] = Field(min_length=3, max_length=MAX_SITES)
+    sites_left_out: int = Field(default=0, ge=0)
 
 
 class Brief(_Model):

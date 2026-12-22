@@ -41,10 +41,11 @@ class JobReading(Reading):
 
 
 class FactProposal(Proposal):
-    """What the fact writer answers: a few claims. Code has each looked up, and only one
-    that three independent sources state is told (docs/FACTS.md)."""
+    """What the fact writer answers: a few facts, each a claim and its details. Code has
+    them looked up, and tells only the sentences that three independent sources state
+    (docs/FACTS.md)."""
 
 
 class FactCheck(SourceVerdict):
-    """What the fact checker answers about one claim: which of the numbered sources state
-    it. Numbers and no text. Code counts them and decides."""
+    """What the fact checker answers: which of the numbered sources state each sentence of
+    a fact. Numbers and no text. Code counts them and decides."""

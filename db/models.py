@@ -913,8 +913,8 @@ class FactRow(Base):
     """One time of the day a fact was due, and what came of it (docs/FACTS.md).
 
     Written when the work begins and finished when it is known whether a claim could be
-    checked. A checked one holds its claim and at least three sources, and the database
-    holds it to that.
+    checked. A checked one holds its claim and at least three sources, and so does each
+    sentence of it that is told, and the database holds it to that.
     """
 
     __tablename__ = "facts"
@@ -937,10 +937,16 @@ class FactRow(Base):
             name="checked_has_sources",
         ),
         CheckConstraint(
+            "NOT jsonb_path_exists(statements,"
+            " '$[*] ? (@.why == null && !(@.stated_by.size() >= 3))')",
+            name="told_is_stated",
+        ),
+        CheckConstraint(
             "char_length(topic) <= 60 AND coalesce(char_length(claim), 0) <= 320"
             " AND coalesce(char_length(reason), 0) <= 60"
-            " AND octet_length(sources::text) <= 120000"
-            " AND octet_length(rejected::text) <= 360000",
+            " AND octet_length(sources::text) <= 160000"
+            " AND octet_length(rejected::text) <= 360000"
+            " AND octet_length(statements::text) <= 120000",
             name="lengths",
         ),
         Index(None, "space", "created_at"),
@@ -955,6 +961,7 @@ class FactRow(Base):
     outcome: Mapped[str | None] = mapped_column(Text)
     reason: Mapped[str | None] = mapped_column(Text)
     claim: Mapped[str | None] = mapped_column(Text)
+    statements: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     sources: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     rejected: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())

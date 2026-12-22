@@ -69,7 +69,7 @@ from integrations.messaging.telegram import TelegramChannel
 LLM_TIMEOUT_S = 280.0
 # Two searches and a short answer. Under the two minutes after which a run with no
 # workflow of its own is taken for lost (apps/worker/lost_runs.py), which a search is.
-SEARCH_TIMEOUT_S = 90.0
+SEARCH_TIMEOUT_S = 180.0
 DB_POOL_SIZE = 5
 
 

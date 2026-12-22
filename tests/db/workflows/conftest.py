@@ -12,7 +12,7 @@ import json
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -413,10 +413,10 @@ class FakeWeb:
 
     def __init__(self) -> None:
         self.script: list[Found | LLMError] = []
-        self.asked: list[str] = []
+        self.asked: list[tuple[str, ...]] = []
 
-    async def look_up(self, claim: str) -> Found:
-        self.asked.append(claim)
+    async def look_up(self, statements: Sequence[str]) -> Found:
+        self.asked.append(tuple(statements))
         if not self.script:
             raise LLMError("script_exhausted", retryable=False)
         answer = self.script.pop(0)

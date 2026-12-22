@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.domain.space import Space
-from core.facts.models import MAX_CANDIDATES, MAX_PASSAGES, Source
+from core.facts.models import MAX_CANDIDATES, MAX_PASSAGES, MAX_STATEMENTS, Judged, Source
 from core.messaging.models import Channel
 from db.engine import create_engine
 from db.facts import Rejected, begin_fact, extras_of, finish_fact, past_claims, recent_facts
@@ -26,6 +26,10 @@ CLAIM = "The first speeding fine in Britain was given in 1896."
 SOURCES = tuple(
     Source(site=f"{name}.example", url=f"https://{name}.example/", quotes=("In 1896.",))
     for name in "abc"
+)
+STATED = (
+    Judged(text=CLAIM, stated_by=tuple(source.site for source in SOURCES)),
+    Judged(text="A detail.", why="too_few_sources", stated_by=("a.example",)),
 )
 
 
@@ -91,17 +95,34 @@ async def test_a_checked_fact_keeps_its_sources_and_what_was_dropped(
     ]
     async with engine.begin() as conn:
         closed = await finish_fact(
-            conn, OWN, fact_id, claim=CLAIM, reason=None, sources=SOURCES, rejected=dropped, now=NOW
+            conn,
+            OWN,
+            fact_id,
+            claim=CLAIM,
+            reason=None,
+            statements=STATED,
+            sources=SOURCES,
+            rejected=dropped,
+            now=NOW,
         )
         assert closed is True
         # Closed is closed: nothing that comes later changes what was told.
         again = await finish_fact(
-            conn, OWN, fact_id, claim=None, reason="none_checked", sources=(), rejected=(), now=NOW
+            conn,
+            OWN,
+            fact_id,
+            claim=None,
+            reason="none_checked",
+            statements=(),
+            sources=(),
+            rejected=(),
+            now=NOW,
         )
         assert again is False
         (told,) = [one for one in await recent_facts(conn, OWN, 30) if one.id == fact_id]
         past = await past_claims(conn, OWN, 40)
     assert (told.outcome, told.claim, told.sources) == ("checked", CLAIM, SOURCES)
+    assert told.statements == STATED
     assert told.rejected == tuple(dropped)
     # Neither what was told nor what was dropped is to be proposed again.
     assert past[:2] == [CLAIM, "Another claim."]
@@ -120,9 +141,19 @@ async def test_the_most_a_search_can_bring_fits_in_the_row(engine: AsyncEngine, 
         Rejected(claim=f"{n} " + "c" * 300, why="too_few_sources", found=found)
         for n in range(MAX_CANDIDATES)
     ]
+    sites = tuple(one.site for one in found)
+    judged = [Judged(text="d" * 300, stated_by=sites) for _ in range(MAX_STATEMENTS)]
     async with engine.begin() as conn:
         assert await finish_fact(
-            conn, OWN, fact_id, claim=CLAIM, reason=None, sources=found, rejected=dropped, now=NOW
+            conn,
+            OWN,
+            fact_id,
+            claim=CLAIM,
+            reason=None,
+            statements=judged,
+            sources=found,
+            rejected=dropped,
+            now=NOW,
         )
 
 
@@ -162,6 +193,11 @@ async def test_the_facts_asked_for_by_hand_are_counted_apart(
         "outcome = 'nothing', reason = 'x', claim = 'A claim.', sources = '[1, 2, 3]'",
         "outcome = 'nothing'",
         "outcome = 'told', reason = 'x'",
+        # A sentence that was told with two sites, or with none named.
+        "outcome = 'checked', claim = 'A claim.', sources = '[1, 2, 3]',"
+        ' statements = \'[{"why": null, "stated_by": ["a", "b"]}]\'',
+        "outcome = 'checked', claim = 'A claim.', sources = '[1, 2, 3]',"
+        " statements = '[{\"why\": null}]'",
     ],
 )
 async def test_the_database_refuses_a_fact_nobody_states(

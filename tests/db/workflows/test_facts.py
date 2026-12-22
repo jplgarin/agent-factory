@@ -9,7 +9,7 @@ shadow mode lets one out.
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
@@ -96,14 +96,22 @@ async def _nothing_told_yet(superuser: asyncpg.Connection) -> None:
     )
 
 
-def proposes(*claims: str) -> LLMResponse:
-    text = json.dumps({"candidates": [{"claim": claim} for claim in claims]})
+def proposes(*claims: str, details: tuple[str, ...] = ()) -> LLMResponse:
+    text = json.dumps({"candidates": [{"claim": claim, "details": details} for claim in claims]})
     return reply(TextPart(text=text))
 
 
 def says(*supports: int, contradicts: tuple[int, ...] = ()) -> LLMResponse:
-    text = json.dumps({"supports": supports, "contradicts": contradicts})
-    return reply(TextPart(text=text))
+    return answers((supports, contradicts))
+
+
+def answers(*each: tuple[tuple[int, ...], tuple[int, ...]]) -> LLMResponse:
+    """The checker's answer about each sentence of a fact, in order."""
+    statements = [
+        {"statement": number, "supports": supports, "contradicts": contradicts}
+        for number, (supports, contradicts) in enumerate(each, start=1)
+    ]
+    return reply(TextPart(text=json.dumps({"statements": statements})))
 
 
 def found(*quotes: str, sites: str = "abcdef", problem: str | None = None) -> Found:
@@ -124,6 +132,10 @@ def switch_on(mail_auth: MailAuth, *, facts: bool = False, channel: bool = False
     """Both switched on, each in shadow mode or not."""
     mail_auth.fact_settings[0] = Facts(enabled=True, shadow=facts, topics=("motoring",))
     mail_auth.channel_settings[0] = Messaging(enabled=True, to="1000000001", shadow=channel)
+
+
+def asked(harness: Harness, task_id: uuid.UUID) -> LookUp:
+    return LookUp(space=harness.space, task_id=task_id, statements=(FINE,))
 
 
 async def make(harness: Harness, slot: int | None = 0) -> FactMade:
@@ -165,11 +177,58 @@ async def test_a_claim_three_sources_state_is_told_in_the_words_it_was_proposed_
         Fact(topic="motoring", claim=FINE, sites=("a.example", "b.example", "c.example"))
     ]
     # The second claim was not needed, so nobody paid to look it up.
-    assert mail_auth.web.asked == [FINE]
+    assert mail_auth.web.asked == [(FINE,)]
     line = await record(mail_auth)
     assert (line.outcome, line.claim, line.topic) == ("checked", FINE, "motoring")
     assert [source.site for source in line.sources] == ["a.example", "b.example", "c.example"]
     assert line.sources[0].quotes == (WORDS[0],)
+
+
+async def test_a_fact_is_told_in_depth_without_the_details_that_could_not_be_checked(
+    harness: Harness, mail_auth: MailAuth
+) -> None:
+    """One look at the web and one answer of the checker settle every sentence."""
+    details = (
+        "Walter Arnold sold Benz cars for a living.",
+        "He was a baker from Kent.",
+        "A policeman caught him on a bicycle.",
+    )
+    switch_on(mail_auth)
+    harness.llm.script(WRITER, proposes(FINE, details=details))
+    harness.llm.script(
+        CHECKER, answers(((1, 2, 3), ()), ((4, 5), ()), ((1, 2, 3), (4,)), ((3, 4, 5), ()))
+    )
+    more = ("Arnold, a Benz dealer, was caught by bicycle.", "A bicycle was enough to catch him.")
+    mail_auth.web.script.append(found(*WORDS, *more))
+    await make(harness)
+    assert mail_auth.web.asked == [(FINE, *details)]
+    (told,) = mail_auth.carried
+    assert told == Fact(
+        topic="motoring",
+        claim=FINE,
+        details=(details[2],),
+        sites=("a.example", "b.example", "c.example", "d.example", "e.example"),
+    )
+    line = await record(mail_auth)
+    assert [(one.text, one.why) for one in line.statements] == [
+        (FINE, None),
+        (details[0], "too_few_sources"),
+        (details[1], "contradicted"),
+        (details[2], None),
+    ]
+    assert len(line.sources) == 5
+
+
+async def test_details_that_can_be_checked_do_not_carry_a_claim_that_cannot(
+    harness: Harness, mail_auth: MailAuth
+) -> None:
+    switch_on(mail_auth)
+    harness.llm.script(WRITER, proposes(FINE, details=("Walter Arnold was a dealer.",)))
+    harness.llm.script(CHECKER, answers(((1, 2), ()), ((1, 2, 3), ())))
+    mail_auth.web.script.append(found(*WORDS))
+    assert (await make(harness)).reason == "none_checked"
+    assert mail_auth.carried == []
+    assert (await record(mail_auth)).statements == ()
 
 
 async def test_what_a_page_says_goes_to_the_checker_in_a_fence_and_never_to_the_owner(
@@ -237,13 +296,11 @@ async def test_when_nothing_can_be_checked_nothing_is_told_and_the_record_says_w
     harness: Harness, mail_auth: MailAuth
 ) -> None:
     switch_on(mail_auth)
-    third = "Honey found in Egyptian tombs was still good to eat after thousands of years."
-    harness.llm.script(WRITER, proposes(FINE, OCTOPUS, third))
+    harness.llm.script(WRITER, proposes(FINE, OCTOPUS))
     harness.llm.script(CHECKER, says(1, 2, 3, contradicts=(4,)), LLMError("gone", retryable=False))
     mail_auth.web.script += [
         found(*WORDS, "It was in 1897 that the first fine of 8 pounds was paid."),
         found(*HEARTS),
-        found(problem="unavailable"),
     ]
     assert (await make(harness)).reason == "none_checked"
     line = await record(mail_auth)
@@ -251,10 +308,19 @@ async def test_when_nothing_can_be_checked_nothing_is_told_and_the_record_says_w
     assert [one.why for one in line.rejected] == [
         "contradicted",
         "not_checked",
-        "search_unavailable",
     ]
     assert line.rejected[0].against == ("d.example",)
     assert mail_auth.carried == []
+
+
+async def test_a_search_that_could_not_be_made_is_said_in_the_providers_word(
+    harness: Harness, mail_auth: MailAuth
+) -> None:
+    switch_on(mail_auth)
+    harness.llm.script(WRITER, proposes(FINE))
+    mail_auth.web.script.append(found(problem="unavailable"))
+    assert (await make(harness)).reason == "none_checked"
+    assert [one.why for one in (await record(mail_auth)).rejected] == ["search_unavailable"]
 
 
 async def test_no_proposal_is_no_fact(harness: Harness, mail_auth: MailAuth) -> None:
@@ -305,7 +371,7 @@ async def test_a_claim_told_before_is_dropped_before_it_is_paid_for(
     mail_auth.web.script.append(found(*WORDS))
     await make(harness, slot=0)
     assert (await make(harness, slot=1)).reason == "none_checked"
-    assert mail_auth.web.asked == [FINE]
+    assert mail_auth.web.asked == [(FINE,)]
 
 
 async def test_a_search_is_on_the_owners_bill_and_in_the_audit_log(
@@ -314,7 +380,9 @@ async def test_a_search_is_on_the_owners_bill_and_in_the_audit_log(
     switch_on(mail_auth)
     mail_auth.web.script.append(found(*WORDS))
     task_id = uuid.uuid4()
-    looked = await mail_auth.facts.look_up(LookUp(space=harness.space, task_id=task_id, claim=FINE))
+    looked = await mail_auth.facts.look_up(
+        LookUp(space=harness.space, task_id=task_id, statements=(FINE,))
+    )
     assert (len(looked.passages), looked.problem) == (3, None)
     (row,) = await harness.conn.fetch(
         "SELECT r.status, r.agent_id, s.cost_usd, s.model, s.input_tokens, s.input, s.output,"
@@ -347,7 +415,7 @@ async def test_a_search_is_tainted_before_the_first_page_comes_back(
     switch_on(mail_auth)
     task_id, seen = uuid.uuid4(), []
 
-    async def look(claim: str) -> Found:
+    async def look(statements: Sequence[str]) -> Found:
         run = await harness.conn.fetchrow(
             "SELECT status, tainted FROM runs WHERE task_id = $1", task_id
         )
@@ -356,7 +424,7 @@ async def test_a_search_is_tainted_before_the_first_page_comes_back(
         return found(*WORDS)
 
     monkeypatch.setattr(mail_auth.web, "look_up", look)
-    await mail_auth.facts.look_up(LookUp(space=harness.space, task_id=task_id, claim=FINE))
+    await mail_auth.facts.look_up(asked(harness, task_id))
     assert seen == [("running", True)]
 
 
@@ -372,7 +440,9 @@ async def test_a_search_that_fails_is_closed_costs_nothing_and_says_if_to_try_ag
     for _ in range(2):
         task_id = uuid.uuid4()
         answers.append(
-            await mail_auth.facts.look_up(LookUp(space=harness.space, task_id=task_id, claim=FINE))
+            await mail_auth.facts.look_up(
+                LookUp(space=harness.space, task_id=task_id, statements=(FINE,))
+            )
         )
         run = await harness.conn.fetchrow(
             "SELECT status, result->>'reason' AS reason FROM runs WHERE task_id = $1", task_id
@@ -395,14 +465,14 @@ async def test_a_search_the_provider_was_too_busy_for_is_made_once_more_and_no_m
     harness.llm.script(CHECKER, says(1, 2, 3))
     mail_auth.web.script += [busy, busy, busy, found(*HEARTS)]
     assert (await make(harness)).claim == OCTOPUS
-    assert mail_auth.web.asked == [FINE, FINE, OCTOPUS, OCTOPUS]
+    assert mail_auth.web.asked == [(FINE,), (FINE,), (OCTOPUS,), (OCTOPUS,)]
     assert [one.why for one in (await record(mail_auth)).rejected] == ["llm_overloaded"]
 
 
 async def test_searches_stop_at_the_days_limit_and_when_the_owner_pauses(
     harness: Harness, mail_auth: MailAuth
 ) -> None:
-    ask = LookUp(space=harness.space, task_id=uuid.uuid4(), claim=FINE)
+    ask = LookUp(space=harness.space, task_id=uuid.uuid4(), statements=(FINE,))
     await harness.pause("fact_search.personal")
     assert (await mail_auth.facts.look_up(ask)).problem == "agent_paused"
     await harness.pause("fact_search.personal", paused=False)
@@ -486,7 +556,7 @@ async def test_a_workers_facts_are_its_own_spaces(mail_auth: MailAuth) -> None:
     for asks in (
         mail_auth.facts.begin(MakeFact(space=Space.SYNAPTION)),
         mail_auth.facts.look_up(
-            LookUp(space=Space.SYNAPTION, task_id=uuid.uuid4(), claim="A claim.")
+            LookUp(space=Space.SYNAPTION, task_id=uuid.uuid4(), statements=("A claim.",))
         ),
         mail_auth.facts.listed(ListFacts(space=Space.SYNAPTION)),
     ):
