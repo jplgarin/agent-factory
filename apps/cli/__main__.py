@@ -57,7 +57,7 @@ import httpx
 from apps.cli.loopback import LoopbackListener
 from core.domain.space import Space
 from core.spend.models import DEFAULT_DAYS, DEFAULT_MONTHS, MAX_DAYS, MAX_MONTHS
-from core.spend.money import written_amount
+from core.spend.money import places_needed, written_amount
 
 DEFAULT_URL = "http://127.0.0.1:8000"
 TIMEOUT_S = 30.0
@@ -662,7 +662,7 @@ def _said_lines(answer: dict[str, Any]) -> list[str]:
 
 # What an amount of money is printed in, wide enough for six decimal places.
 _AMOUNT_WIDTH = 12
-# The narrowest a label column gets, so a short list still lines up with a long one.
+# The narrowest a label column gets, so a short answer looks like a long one.
 _LABEL_WIDTH = 22
 # A month as it is written to be read: the first seven characters of its first day.
 _MONTH_CHARS = 7
@@ -670,62 +670,68 @@ _NOTHING_SPENT: dict[str, Any] = {"cost_usd": "0", "calls": 0}
 
 
 def _agent_name(agent_id: str, space: str) -> str:
-    """An agent without the space it belongs to, which the command already knows."""
+    """An agent without the space it belongs to, which the command already knows. An id
+    is a name out of the owner's own configuration, and it is still printed like any
+    other text that came over the wire: with nothing in it a terminal would act on."""
     suffix = f".{space}"
-    return agent_id[: -len(suffix)] if agent_id.endswith(suffix) else agent_id
+    return _one_line(agent_id[: -len(suffix)] if agent_id.endswith(suffix) else agent_id)
 
 
-def _amount_line(label: str, amount: Mapping[str, Any], width: int) -> str:
-    """One label and what it cost. The figure is never rounded to zero, so a cheap
-    model's real spending reads as a figure and not as nothing."""
-    money = written_amount(Decimal(str(amount["cost_usd"])))
+def _cost(amount: Mapping[str, Any]) -> Decimal:
+    # By way of its text: the gateway sends an amount as a string so that no figure
+    # passes through a float on the way.
+    return Decimal(str(amount["cost_usd"]))
+
+
+def _amount_line(label: str, amount: Mapping[str, Any], width: int, places: int) -> str:
+    """One label and what it cost. The figure is never rounded, so a cheap model's real
+    spending reads as a figure and not as nothing."""
     calls = amount["calls"]
     made = f"{calls} {'call' if calls == 1 else 'calls'}"
+    money = written_amount(_cost(amount), places)
     return f"  {label:<{width}}{money:>{_AMOUNT_WIDTH}} USD  {made}"
-
-
-def _by_agent(title: str, agents: Sequence[Mapping[str, Any]], space: str) -> list[str]:
-    if not agents:
-        return []
-    width = max(_LABEL_WIDTH, *(len(_agent_name(a["agent"], space)) + 2 for a in agents))
-    return [
-        title,
-        *(_amount_line(_agent_name(a["agent"], space), a, width) for a in agents),
-    ]
 
 
 def _spend_lines(answer: dict[str, Any]) -> list[str]:
     """What this space's agents cost: today, this month, by agent, and the periods
-    asked for."""
-    space, today = answer["space"], answer["today"]
+    asked for.
+
+    Every amount of one answer is written to the same number of decimal places, the most
+    any of them needs, and under one another, so that the bill is read by running an eye
+    down one column."""
+    space, today = _one_line(answer["space"]), answer["today"]
     this_month = today[:_MONTH_CHARS]
     of_today = next((day for day in answer["days"] if day["day"] == today), _NOTHING_SPENT)
     of_month = next(
         (month for month in answer["months"] if month["month"][:_MONTH_CHARS] == this_month),
         _NOTHING_SPENT,
     )
-    lines = [
-        f"{space}. A day begins and ends in {answer['zone']}.",
-        _amount_line(f"today, {today}", of_today, _LABEL_WIDTH),
-        _amount_line(f"this month, {this_month}", of_month, _LABEL_WIDTH),
+    sections: list[tuple[str | None, list[tuple[str, Mapping[str, Any]]]]] = [
+        (None, [(f"today, {today}", of_today), (f"this month, {this_month}", of_month)]),
+        ("By agent today:", [(_agent_name(a["agent"], space), a) for a in answer["agents_today"]]),
+        (
+            "By agent this month:",
+            [(_agent_name(a["agent"], space), a) for a in answer["agents_this_month"]],
+        ),
+        ("Each day:", [(day["day"], day) for day in answer["days"]]),
+        ("Each month:", [(month["month"][:_MONTH_CHARS], month) for month in answer["months"]]),
     ]
-    lines += _by_agent("By agent today:", answer["agents_today"], space)
-    lines += _by_agent("By agent this month:", answer["agents_this_month"], space)
-    if answer["days"]:
-        lines.append("Each day:")
-        lines += [_amount_line(day["day"], day, _LABEL_WIDTH) for day in answer["days"]]
-    if answer["months"]:
-        lines.append("Each month:")
-        lines += [
-            _amount_line(month["month"][:_MONTH_CHARS], month, _LABEL_WIDTH)
-            for month in answer["months"]
-        ]
+    every = [row for _, rows in sections for row in rows]
+    width = max(_LABEL_WIDTH, *(len(label) + 2 for label, _ in every))
+    places = places_needed(_cost(amount) for _, amount in every)
+    lines = [f"{space}. A day begins and ends in {_one_line(answer['zone'])}."]
+    for title, rows in sections:
+        if rows and title:
+            lines.append(title)
+        lines += [_amount_line(label, amount, width, places) for label, amount in rows]
     if not answer["days"] and not answer["months"]:
         lines.append("Nothing spent in this space over the period asked for.")
     lines += [
         RULE,
-        "What agents spent inside a run. `make llm-smoke` and the evaluations are run by"
-        " hand, write no step, and are not counted here.",
+        "What agents spent inside a run, as this system recorded it. `make llm-smoke` and"
+        " the evaluations are run by hand, write no step, and are not counted here.",
+        "A call the provider answered and this system never got to record is billed and"
+        " is not here either: the provider's own console is the invoice.",
     ]
     return lines
 

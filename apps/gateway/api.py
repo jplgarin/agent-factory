@@ -690,7 +690,9 @@ async def owner_spend(
     Read back from the steps every model call already wrote, so it describes what was
     actually spent and not what a budget allowed. It counts what agents spent inside a
     run; the live smoke test and the evaluations are run by hand and write no step, so
-    they are not in these figures (docs/SPEND.md)."""
+    they are not in these figures. It is what this system recorded and not the
+    provider's invoice: a call that was answered and never recorded is billed and is not
+    here (docs/SPEND.md)."""
     try:
         return await gateway.runs.read_spend(
             SpendRequest(space=gateway.space, days=days, months=months)

@@ -49,25 +49,39 @@ class SpendActivities:
         """The bill of this space over the period asked for.
 
         Four groupings of the same rows: the daily totals, the monthly totals, and the
-        breakdown by agent for today and for this month. One connection reads all four,
-        so every figure in one answer describes the same record.
+        breakdown by agent for today and for this month. They are read in one snapshot.
+        Agents keep working while a bill is read, and without the snapshot a call
+        recorded between two of the readings would be in the breakdown by agent and
+        missing from the day it belongs to, so that the parts of one answer would not
+        add up to each other.
         """
         self._own(request.space)
         today = self._now().astimezone(ZoneInfo(SPEND_ZONE)).date()
         async with self.engine.connect() as conn:
+            # One snapshot, the way the audit log is read (apps/gateway/api.py).
+            await conn.execution_options(isolation_level="REPEATABLE READ")
             days = await spend_by_day(
-                conn, self.space, since=earliest_day(today, request.days), zone=SPEND_ZONE
+                conn,
+                self.space,
+                since=earliest_day(today, request.days),
+                until=today,
+                zone=SPEND_ZONE,
             )
             months = await spend_by_month(
-                conn, self.space, since=earliest_month(today, request.months), zone=SPEND_ZONE
+                conn,
+                self.space,
+                since=earliest_month(today, request.months),
+                until=today,
+                zone=SPEND_ZONE,
             )
             agents_today = await spend_by_agent(
-                conn, self.space, since=today, zone=SPEND_ZONE, limit=MAX_AGENTS
+                conn, self.space, since=today, until=today, zone=SPEND_ZONE, limit=MAX_AGENTS
             )
             agents_month = await spend_by_agent(
                 conn,
                 self.space,
                 since=first_of_month(today),
+                until=today,
                 zone=SPEND_ZONE,
                 limit=MAX_AGENTS,
             )

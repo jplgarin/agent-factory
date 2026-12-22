@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import pytest
 
-from core.spend.money import written_amount
+from core.spend.money import places_needed, written_amount
 
 
 @pytest.mark.parametrize(
@@ -55,3 +55,39 @@ def test_below_what_the_record_keeps_it_rounds_and_nothing_stored_moves() -> Non
 def test_spending_backwards_is_a_mistake_and_says_so() -> None:
     with pytest.raises(ValueError, match="never negative"):
         written_amount(Decimal("-0.01"))
+
+
+@pytest.mark.parametrize(
+    ("column", "places"),
+    [
+        # Whole cents all the way down: money as it is usually written.
+        (["12.34", "7", "0.5"], 2),
+        # One small figure decides for the whole column.
+        (["12.34", "0.000168"], 6),
+        (["1.5", "0.004"], 3),
+        # A column with nothing in it, and one of nothing but zeros.
+        ([], 2),
+        (["0", "0.000000"], 2),
+    ],
+)
+def test_a_column_is_written_to_the_most_places_any_of_its_amounts_needs(
+    column: list[str], places: int
+) -> None:
+    assert places_needed(Decimal(amount) for amount in column) == places
+
+
+def test_in_a_column_an_amount_gains_zeros_and_keeps_its_figure() -> None:
+    assert written_amount(Decimal("1.5"), 6) == "1.500000"
+    assert written_amount(Decimal("0"), 6) == "0.000000"
+    assert Decimal(written_amount(Decimal("0.021"), 6)) == Decimal("0.021")
+
+
+def test_an_amount_is_never_rounded_to_fit_the_places_it_is_given() -> None:
+    # Whoever calls it with too few places gets the figure and not a rounder one.
+    assert written_amount(Decimal("0.000168"), 2) == "0.000168"
+    assert written_amount(Decimal("0.004"), 2) == "0.004"
+
+
+def test_a_column_with_a_negative_amount_in_it_is_a_mistake_too() -> None:
+    with pytest.raises(ValueError, match="never negative"):
+        places_needed([Decimal("1"), Decimal("-0.01")])

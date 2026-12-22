@@ -7,11 +7,16 @@ as `0.00`, and a column of zeros that adds up to a real bill is a lie told by ro
 
 So the rule here is the one rule: never change the figure. Two decimal places at least,
 because that is what an amount of money looks like, and as many more as the figure needs
-up to the six the record keeps. `1.50` stays `1.50`, `0.000168` stays `0.000168`. The
-columns do not line up as prettily, and that is the right trade: a bill that can be
-checked against the record matters more than a tidy table.
+up to the six the record keeps. `1.50` stays `1.50`, `0.000168` stays `0.000168`.
+
+A bill is a column of such figures, and a column is read by running an eye down it. So
+the amounts of one answer are all written to the same number of places, the most that
+any one of them needs (`places_needed`, then `written_amount` with that many). Zeros are
+added at the end and nothing is ever taken away: asked to write a figure with fewer
+places than it needs, `written_amount` writes what it needs.
 """
 
+from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 
 # The smallest amount the record distinguishes: `steps.cost_usd` is `numeric(12, 6)`.
@@ -20,14 +25,8 @@ MICRO = Decimal("0.000001")
 CENTS_PLACES = 2
 
 
-def written_amount(amount: Decimal) -> str:
-    """One amount of money, written so that it says what it is.
-
-    Args:
-        amount: What was spent, in US dollars.
-
-    Returns:
-        The amount with two decimal places, or more where fewer would change the figure.
+def _kept(amount: Decimal) -> Decimal:
+    """The amount as the record would keep it.
 
     Raises:
         ValueError: If the amount is negative. Nothing here spends backwards, so a
@@ -37,10 +36,42 @@ def written_amount(amount: Decimal) -> str:
     if amount < 0:
         raise ValueError("an amount spent is never negative")
     # Only ever rounds below what the record itself keeps, so no stored figure moves.
-    kept = amount.quantize(MICRO, rounding=ROUND_HALF_UP)
-    exponent = kept.normalize().as_tuple().exponent
+    return amount.quantize(MICRO, rounding=ROUND_HALF_UP)
+
+
+def _needs(kept: Decimal) -> int:
     # `normalize` drops the trailing zeros, and what is left says how many places the
     # figure actually needs. An integer normalizes to a positive exponent (100 becomes
     # 1E+2), which needs no places at all, so the floor does the work.
-    places = max(CENTS_PLACES, -int(exponent))
-    return f"{kept:.{places}f}"
+    return max(CENTS_PLACES, -int(kept.normalize().as_tuple().exponent))
+
+
+def places_needed(amounts: Iterable[Decimal]) -> int:
+    """How many decimal places a column of amounts is written to.
+
+    Args:
+        amounts: Every amount that will stand in the same column.
+
+    Returns:
+        The most places any one of them needs, and two for a column that is empty or
+        needs none, so that all of them can be written alike without changing any.
+    """
+    return max((_needs(_kept(amount)) for amount in amounts), default=CENTS_PLACES)
+
+
+def written_amount(amount: Decimal, places: int = CENTS_PLACES) -> str:
+    """One amount of money, written so that it says what it is.
+
+    Args:
+        amount: What was spent, in US dollars.
+        places: How many decimal places the column it stands in is written to.
+
+    Returns:
+        The amount with that many decimal places, or with as many as it needs if that is
+        more. It is never rounded to fit.
+
+    Raises:
+        ValueError: If the amount is negative.
+    """
+    kept = _kept(amount)
+    return f"{kept:.{max(places, _needs(kept))}f}"
