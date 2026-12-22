@@ -28,6 +28,10 @@ MAX_LINE_CHARS = 120
 MAX_MESSAGE_CHARS = 3500
 
 
+# How many sites a fact names. The rest of what states it is in the record.
+MAX_SITES = 4
+
+
 class Channel(StrEnum):
     """Where a message to the owner goes."""
 
@@ -58,6 +62,20 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class Fact(_Model):
+    """One thing worth knowing, that three independent sources state (docs/FACTS.md).
+
+    The claim is what this system's own agent proposed, word for word, before anything
+    was looked up. Of what was read on the web there is only the name of each site: no
+    title, no quote and no address, so no page can put a word or a link of its own on the
+    owner's telephone.
+    """
+
+    topic: str = Field(min_length=1, max_length=60)
+    claim: str = Field(min_length=1, max_length=320)
+    sites: tuple[str, ...] = Field(min_length=3, max_length=MAX_SITES)
+
+
 class Brief(_Model):
     """One morning's worth of what the owner's mail did, as data.
 
@@ -76,3 +94,7 @@ class Brief(_Model):
     attention: tuple[str, ...] = Field(default=(), max_length=MAX_ATTENTION_LINES)
     # How many such lines there were beyond the ones carried.
     attention_left_out: int = Field(default=0, ge=0)
+
+
+# What a channel can be asked to carry.
+Message = Brief | Fact

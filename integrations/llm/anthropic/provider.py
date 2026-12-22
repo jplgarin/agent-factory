@@ -183,6 +183,23 @@ def _status_error(error: anthropic.APIStatusError) -> LLMError:
     return LLMError("rejected", retryable=False, detail=detail)
 
 
+async def create(client: AsyncAnthropic, params: dict[str, Any]) -> ApiMessage:
+    """One call to the Messages API, with whatever goes wrong told as an `LLMError`."""
+    try:
+        return await client.messages.create(**params)
+    except anthropic.APITimeoutError:
+        raise LLMError("timeout", retryable=True) from None
+    except anthropic.APIConnectionError:
+        raise LLMError("connection", retryable=True) from None
+    except anthropic.APIStatusError as error:
+        raise _status_error(error) from None
+
+
+def client_for(api_key: SecretStr, *, timeout_s: float) -> AsyncAnthropic:
+    """A client that does not retry by itself: the caller counts every attempt."""
+    return AsyncAnthropic(api_key=api_key.get_secret_value(), max_retries=0, timeout=timeout_s)
+
+
 class AnthropicProvider:
     def __init__(self, client: AsyncAnthropic) -> None:
         self._client = client
@@ -191,19 +208,8 @@ class AnthropicProvider:
     def from_api_key(
         cls, api_key: SecretStr, *, timeout_s: float = DEFAULT_TIMEOUT_S
     ) -> "AnthropicProvider":
-        client = AsyncAnthropic(
-            api_key=api_key.get_secret_value(), max_retries=0, timeout=timeout_s
-        )
-        return cls(client)
+        return cls(client_for(api_key, timeout_s=timeout_s))
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         names = _wire_names(request)
-        try:
-            message = await self._client.messages.create(**to_api(request))
-        except anthropic.APITimeoutError:
-            raise LLMError("timeout", retryable=True) from None
-        except anthropic.APIConnectionError:
-            raise LLMError("connection", retryable=True) from None
-        except anthropic.APIStatusError as error:
-            raise _status_error(error) from None
-        return from_api(message, names)
+        return from_api(await create(self._client, to_api(request)), names)

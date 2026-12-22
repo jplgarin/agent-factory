@@ -863,15 +863,17 @@ class OutboundMessageRow(Base):
     """One thing the system set out to say to its owner (docs/MESSAGING.md).
 
     Written before the provider is called and finished after, so an attempt with no
-    outcome is one whose end nobody knows. `covers` with `kind` is unique in a space:
-    one morning is told once, however often a schedule starts.
+    outcome is one whose end nobody knows. `kind`, `covers` and `slot` are unique in a
+    space together: one morning is told once, however often a schedule starts, and each
+    fact of a day once.
     """
 
     __tablename__ = "outbound_messages"
     __table_args__ = (
-        UniqueConstraint("space", "kind", "covers"),
+        UniqueConstraint("space", "kind", "covers", "slot"),
         CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel"),
-        CheckConstraint("kind IN ('brief')", name="kind"),
+        CheckConstraint("kind IN ('brief', 'fact')", name="kind"),
+        CheckConstraint("slot BETWEEN 0 AND 99 AND (kind <> 'brief' OR slot = 0)", name="slot"),
         CheckConstraint("state IN ('intended', 'done')", name="state_known"),
         CheckConstraint(
             "outcome IS NULL OR outcome IN ('sent', 'shadow', 'not_configured',"
@@ -896,10 +898,64 @@ class OutboundMessageRow(Base):
     channel: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(Text)
     covers: Mapped[date] = mapped_column(Date)
+    # Which of the day's messages of its kind it is. A brief is always 0.
+    slot: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
     text_: Mapped[str] = mapped_column("text", Text)
     state: Mapped[str] = mapped_column(Text, server_default=text("'intended'"))
     attempts: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
     outcome: Mapped[str | None] = mapped_column(Text)
     detail: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class FactRow(Base):
+    """One time of the day a fact was due, and what came of it (docs/FACTS.md).
+
+    Written when the work begins and finished when it is known whether a claim could be
+    checked. A checked one holds its claim and at least three sources, and the database
+    holds it to that.
+    """
+
+    __tablename__ = "facts"
+    __table_args__ = (
+        UniqueConstraint("space", "day", "slot"),
+        CheckConstraint("slot BETWEEN 0 AND 99", name="slot"),
+        CheckConstraint("state IN ('making', 'done')", name="state_known"),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN ('checked', 'nothing')", name="outcome_known"
+        ),
+        CheckConstraint(
+            "(state = 'done') = (outcome IS NOT NULL)"
+            " AND (state = 'done') = (finished_at IS NOT NULL)",
+            name="done_iff_outcome",
+        ),
+        CheckConstraint(
+            "(coalesce(outcome, '') = 'checked') = (claim IS NOT NULL)"
+            " AND (claim IS NULL OR jsonb_array_length(sources) >= 3)"
+            " AND (coalesce(outcome, '') = 'nothing') = (reason IS NOT NULL)",
+            name="checked_has_sources",
+        ),
+        CheckConstraint(
+            "char_length(topic) <= 60 AND coalesce(char_length(claim), 0) <= 320"
+            " AND coalesce(char_length(reason), 0) <= 60"
+            " AND octet_length(sources::text) <= 60000"
+            " AND octet_length(rejected::text) <= 20000",
+            name="lengths",
+        ),
+        Index(None, "space", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    space: Mapped[Space] = mapped_column(SPACE)
+    day: Mapped[date] = mapped_column(Date)
+    slot: Mapped[int] = mapped_column(SmallInteger)
+    topic: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'making'"))
+    outcome: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    claim: Mapped[str | None] = mapped_column(Text)
+    sources: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    rejected: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)

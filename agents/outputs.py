@@ -4,6 +4,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from core.facts.models import Proposal
+from core.facts.models import Verdict as SourceVerdict
 from core.jobs.reading import Reading
 from core.mail.drafting import DraftedReply
 from core.mail.triage import Verdict
@@ -36,3 +38,13 @@ class Reply(DraftedReply):
 class JobReading(Reading):
     """What the job reader answers about the one message it was given (SPEC 5.4). Code
     links it to an application and works out how that application stands."""
+
+
+class FactProposal(Proposal):
+    """What the fact writer answers: a few claims. Code has each looked up, and only one
+    that three independent sources state is told (docs/FACTS.md)."""
+
+
+class FactCheck(SourceVerdict):
+    """What the fact checker answers about one claim: which of the numbered sources state
+    it. Numbers and no text. Code counts them and decides."""

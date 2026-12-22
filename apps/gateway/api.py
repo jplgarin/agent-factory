@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import Runs
+from apps.worker.facts_messages import FACT_SPACES, SEARCH_AGENT, FactsListed, ListFacts, MakeFact
+from apps.worker.facts_messages import MAX_LISTED as MAX_LISTED_FACTS
 from apps.worker.jobs_messages import (
     ID_PREFIX_CHARS,
     TRACKED_SPACES,
@@ -66,6 +68,7 @@ from apps.worker.messaging_messages import (
 )
 from apps.worker.spend_messages import SpendRead, SpendRequest
 from core.audit.chain import verify_chain
+from core.domain.agent import instance_id
 from core.domain.approval import ApprovalStatus
 from core.domain.budget import Budget
 from core.domain.mail import MAILBOX_ID_PATTERN
@@ -369,7 +372,15 @@ async def _pause(gateway: SpaceGateway, scope: str, paused: bool) -> PauseView:
         return await change_pause(conn, gateway.space, scope=scope, paused=paused, changed_by=OWNER)
 
 
+def _made_by_code(space: Space) -> frozenset[str]:
+    """What may be paused besides the space's agents: the web search of the facts, which
+    code makes and which has a name of its own (docs/FACTS.md)."""
+    return frozenset({instance_id(SEARCH_AGENT, space)} if space in FACT_SPACES else ())
+
+
 def _agent_scope(gateway: SpaceGateway, agent_id: str) -> str:
+    if agent_id in _made_by_code(gateway.space):
+        return agent_id
     agent = gateway.agents.get(agent_id)
     if agent is None:
         raise _not_found("agent")
@@ -676,6 +687,46 @@ async def owner_messages(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
         ) from None
+
+
+@router.get("/facts")
+async def owner_facts(
+    gateway: Caller, limit: Annotated[int, Query(ge=1, le=MAX_LISTED_FACTS)] = 10
+) -> FactsListed:
+    """The facts told to this space's owner, the latest first: each with the sites that
+    state it, the page of each and its words, and the claims that were proposed on the way
+    and turned down, with why (docs/FACTS.md).
+
+    It is what their shadow mode is read with."""
+    try:
+        return await gateway.runs.list_facts(ListFacts(space=gateway.space, limit=limit))
+    except Exception:
+        log.exception("facts_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.post("/facts", status_code=status.HTTP_202_ACCEPTED)
+async def make_owner_fact(gateway: Caller) -> dict[str, bool]:
+    """Make one fact now, besides the day's own. It goes the way every fact goes: looked
+    up, checked, and told only where neither shadow mode is on. It takes a minute or two,
+    so this starts it and does not wait; `GET /facts` shows what came of it."""
+    try:
+        now = await gateway.runs.list_facts(ListFacts(space=gateway.space, limit=1))
+        if not now.configured:
+            raise HTTPException(status.HTTP_409_CONFLICT, "facts are switched off")
+        started = await gateway.runs.make_fact(MakeFact(space=gateway.space))
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("fact_not_started", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+    if not started:
+        raise HTTPException(status.HTTP_409_CONFLICT, "a fact is being made already")
+    return {"started": True}
 
 
 @router.get("/spend")

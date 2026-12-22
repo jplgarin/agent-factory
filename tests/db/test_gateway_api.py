@@ -21,6 +21,7 @@ from apps.gateway import api as gateway_api
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
+from apps.worker.facts_messages import MAX_LISTED, FactsListed, ListFacts, MakeFact
 from apps.worker.jobs_messages import (
     ApplicationsMerged,
     JobLine,
@@ -145,6 +146,10 @@ class FakeRuns:
         self.briefs_asked: list[SendBrief] = []
         self.said_asked: list[RecentMessages] = []
         self.spend_asked: list[SpendRequest] = []
+        self.facts_asked: list[ListFacts] = []
+        self.facts_made: list[MakeFact] = []
+        self.facts_on = True
+        self.fact_under_way = False
         self.begun = MailboxAuthBegun(
             state=AUTH_STATE,
             authorization_url="https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
@@ -307,6 +312,16 @@ class FakeRuns:
         self.said_asked.append(request)
         return WhatWasSaid(space=request.space, channel=Channel.TELEGRAM, shadow=True)
 
+    async def list_facts(self, request: ListFacts) -> FactsListed:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.facts_asked.append(request)
+        return FactsListed(space=request.space, configured=self.facts_on, shadow=True)
+
+    async def make_fact(self, request: MakeFact) -> bool:
+        self.facts_made.append(request)
+        return not self.fact_under_way
+
     async def read_spend(self, request: SpendRequest) -> SpendRead:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -450,6 +465,8 @@ ROUTES = [
     ("POST", "/brief"),
     ("GET", "/brief"),
     ("GET", "/spend"),
+    ("GET", "/facts"),
+    ("POST", "/facts"),
     ("GET", "/jobs"),
     ("GET", "/audit/verify"),
     ("GET", "/status"),
@@ -1974,3 +1991,52 @@ async def test_a_request_the_gateway_refuses_leaves_no_order(
         == 0
     )
     assert api.runs[OWN].send_asked == []
+
+
+async def test_the_facts_are_asked_of_the_spaces_own_worker(api: Api) -> None:
+    read = await api.get("/facts?limit=3", space=Space.PERSONAL)
+    assert (read.status_code, read.json()["shadow"]) == (200, True)
+    assert api.runs[Space.PERSONAL].facts_asked == [ListFacts(space=Space.PERSONAL, limit=3)]
+    assert api.runs[Space.SYNAPTION].facts_asked == []
+
+
+@pytest.mark.parametrize("limit", ["0", str(MAX_LISTED + 1), "a"])
+async def test_only_so_many_facts_are_shown(api: Api, limit: str) -> None:
+    assert (await api.get(f"/facts?limit={limit}", space=Space.PERSONAL)).status_code == 422
+
+
+async def test_a_fact_asked_for_now_is_started_and_not_waited_for(api: Api) -> None:
+    started = await api.post("/facts", space=Space.PERSONAL)
+    assert (started.status_code, started.json()) == (202, {"started": True})
+    # No slot: it is not one of the day's own, and code numbers it.
+    assert api.runs[Space.PERSONAL].facts_made == [MakeFact(space=Space.PERSONAL)]
+
+
+async def test_a_fact_is_not_started_where_it_would_come_to_nothing(api: Api) -> None:
+    runs = api.runs[Space.PERSONAL]
+    runs.fact_under_way = True
+    busy = await api.post("/facts", space=Space.PERSONAL)
+    assert (busy.status_code, busy.json()["detail"]) == (409, "a fact is being made already")
+    runs.facts_on, runs.facts_made = False, []
+    off = await api.post("/facts", space=Space.PERSONAL)
+    assert (off.status_code, off.json()["detail"]) == (409, "facts are switched off")
+    assert runs.facts_made == []
+    runs.fail = True
+    for away in (
+        await api.post("/facts", space=Space.PERSONAL),
+        await api.get("/facts", space=Space.PERSONAL),
+    ):
+        assert away.status_code == 503
+
+
+async def test_the_search_of_the_facts_can_be_paused_though_it_is_no_agent(api: Api) -> None:
+    for action in ("pause", "resume"):
+        done = await api.post(f"/agents/fact_search.personal/{action}", space=Space.PERSONAL)
+        assert done.status_code == 200
+    # The company's space makes no facts, and neither space reaches the other's.
+    for space, name in (
+        (Space.SYNAPTION, "fact_search.synaption"),
+        (Space.SYNAPTION, "fact_search.personal"),
+        (Space.PERSONAL, "fact_search.synaption"),
+    ):
+        assert (await api.post(f"/agents/{name}/pause", space=space)).status_code == 404

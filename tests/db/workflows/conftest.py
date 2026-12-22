@@ -31,11 +31,13 @@ from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import TemporalRuns
+from apps.shared.facts import Facts
 from apps.shared.job_tracker import JobTracking
 from apps.shared.messaging import Messaging
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.facts import FactActivities
 from apps.worker.jobs import JobTrackerActivities
 from apps.worker.lost_runs import LostRunActivities
 from apps.worker.mail_digest import MailDigestActivities
@@ -54,6 +56,7 @@ from core.domain.budget import Budget
 from core.domain.mail import Mailbox, MailProviderKind
 from core.domain.space import Space
 from core.domain.task import TaskOrigin
+from core.facts.search import Found
 from core.llm.models import LLMRequest, LLMResponse
 from core.llm.pricing import PriceTable
 from core.llm.provider import LLMError
@@ -64,7 +67,7 @@ from core.messaging.channel import (
     ChannelUnknownError,
     ChannelUnreachableError,
 )
-from core.messaging.models import Brief, Channel
+from core.messaging.models import Channel, Message
 from core.orchestration.brief import TaskBrief
 from core.orchestration.registry import AgentRegistry
 from core.runtime.machine import RuntimeSettings
@@ -180,6 +183,8 @@ def build_catalog(space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Catalog
             "agents.outputs:Triage": agents.outputs.Triage,
             "agents.outputs:Reply": agents.outputs.Reply,
             "agents.outputs:JobReading": agents.outputs.JobReading,
+            "agents.outputs:FactProposal": agents.outputs.FactProposal,
+            "agents.outputs:FactCheck": agents.outputs.FactCheck,
         },
         prices=MODEL_PRICES,
         settings=RuntimeSettings(),
@@ -403,6 +408,23 @@ SPACE_MAILBOXES = {
 }
 
 
+class FakeWeb:
+    """A web search that answers from a script, in order, and remembers what was asked."""
+
+    def __init__(self) -> None:
+        self.script: list[Found | LLMError] = []
+        self.asked: list[str] = []
+
+    async def look_up(self, claim: str) -> Found:
+        self.asked.append(claim)
+        if not self.script:
+            raise LLMError("script_exhausted", retryable=False)
+        answer = self.script.pop(0)
+        if isinstance(answer, LLMError):
+            raise answer
+        return answer
+
+
 @dataclass
 class MailAuth:
     """What authorises and syncs mailboxes in the bench's space, with Google, Gmail and an
@@ -446,7 +468,12 @@ class MailAuth:
     # channel was asked to carry, and `refuse` makes the next send fail.
     messaging: MessagingActivities
     channel_settings: list[Messaging]
-    carried: list[Brief]
+    carried: list[Message]
+    # What makes the owner's facts, what he decided about them, and the web they are
+    # looked up on. A test changes the one entry of `fact_settings`.
+    facts: FactActivities
+    fact_settings: list[Facts]
+    web: FakeWeb
     # Where the tracker writes its report. The folder is not there until a test makes it.
     reports_dir: Path | None = None
     # The database, where a test has it, to log in to as the space's gateway role: the
@@ -543,7 +570,7 @@ class FakeChannel:
     being carried.
     """
 
-    def __init__(self, carried: list[Brief]) -> None:
+    def __init__(self, carried: list[Message]) -> None:
         self.carried = carried
         self.refuse: str | None = None
         self.away: str | None = None
@@ -551,7 +578,7 @@ class FakeChannel:
         self.breaks: Exception | None = None
         self.meanwhile: Callable[[], Awaitable[None]] | None = None
 
-    async def send(self, brief: Brief, *, to: str) -> str:
+    async def send(self, message: Message, *, to: str) -> str:
         if self.refuse is not None:
             raise ChannelRefusedError(self.refuse)
         if self.away is not None:
@@ -563,7 +590,7 @@ class FakeChannel:
         if self.meanwhile is not None:
             asked, self.meanwhile = self.meanwhile, None
             await asked()
-        self.carried.append(brief)
+        self.carried.append(message)
         return f"message-{len(self.carried)}"
 
 
@@ -651,7 +678,8 @@ def mail_auth_for(
     rules = [DEFAULT_RULES[space]]
     tracking = [JobTracking()]
     channel_settings = [Messaging()]
-    carried: list[Brief] = []
+    carried: list[Message] = []
+    fact_settings, web = [Facts()], FakeWeb()
     digests = MailDigestActivities(space=space, engine=engine, sync=sync)
     return MailAuth(
         space,
@@ -699,6 +727,9 @@ def mail_auth_for(
         ),
         channel_settings,
         carried,
+        FactActivities(space=space, engine=engine, facts=lambda: fact_settings[0], search=web),
+        fact_settings,
+        web,
         reports_dir,
     )
 
@@ -733,6 +764,7 @@ async def harness(
             LostRunActivities(space=bench.space, engine=bench.engine, client=env.client),
             mail_auth.messaging,
             SpendActivities(space=bench.space, engine=bench.engine),
+            mail_auth.facts,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

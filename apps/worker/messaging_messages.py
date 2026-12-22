@@ -10,10 +10,11 @@ from datetime import date
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from core.domain.space import Space
-from core.messaging.models import MAX_MESSAGE_CHARS, Channel, Outcome
+from core.messaging.models import MAX_MESSAGE_CHARS, Channel, Fact, Outcome
 
 SEND_BRIEF = "messaging.send_brief"
 BRIEF_WORKFLOW = "MessagingBriefWorkflow"
+SEND_FACT = "messaging.send_fact"
 RECENT_MESSAGES = "messaging.recent"
 RECENT_WORKFLOW = "MessagingRecentWorkflow"
 # How many past messages the owner is shown at once.
@@ -38,6 +39,18 @@ class SendBrief(_Message):
     # Build it and record it without carrying it, whatever the configuration says. What
     # the owner gets when he asks to see the brief rather than to be sent it.
     dry_run: bool = False
+
+
+class SendFact(_Message):
+    """Say one checked fact, in its own time of the day."""
+
+    space: Space
+    covers: date
+    slot: int = Field(ge=0, le=99)
+    fact: Fact
+    # The facts' own shadow mode. The channel's holds as well: either one is enough to
+    # carry nothing.
+    shadow: bool = True
 
 
 class BriefSent(_Message):

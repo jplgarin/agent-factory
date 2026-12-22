@@ -1,0 +1,147 @@
+# Facts through the day
+
+A few times a day the owner is told something worth knowing: a line about art, motoring,
+cinema or whatever subject comes next. This page says how one is made, what "checked"
+means here, and what it does not mean.
+
+A model that is asked for a curiosity gives a good one. Some of them are wrong, and the
+wrong ones sound exactly like the right ones, often better. So nothing a model proposes is
+told because it proposed it. It is told if three sources that do not depend on one another
+state it, and if none of the claims of an hour can be checked, that hour is silent.
+
+## What the owner does
+
+Nothing is made until the owner says so. A file `facts.yaml` next to `messaging.yaml`, in
+the personal space's folder of the private configuration, switches it on
+([the example](../config.example/spaces/personal/facts.yaml) lists every setting):
+
+```yaml
+enabled: true
+shadow: true                       # made, checked and recorded, and not sent
+at: ["10:30", "14:00", "19:30"]    # London time, up to six
+topics: [art, cinema, history]     # taken in turn; left out, eleven of them
+```
+
+The two agents need their prompts, `prompts/fact_writer.md` and `prompts/fact_checker.md`,
+copied from `config.example/spaces/personal/prompts/`. The hours are read when the worker
+starts, so changing them needs `make up`; the rest is read each time. The search runs with
+the key the agents already use. Web search is on for an organization unless somebody
+switched it off in the provider's console.
+
+```
+af --space personal facts          # what was told, who states it, and what was dropped
+af --space personal facts now      # make one more now
+```
+
+It starts in a shadow mode of its own. A fact leaves only when neither this file nor
+`messaging.yaml` has `shadow: true`, so the morning brief can go out for real while the
+facts are still being read here.
+
+## How one is made
+
+1. **The writer proposes** up to three claims about the day's next subject. It is an agent
+   with no tools and it has read nothing: it answers from what it knows. It is shown what
+   was told or dropped before, and of the owner only his name, languages and time zone,
+   because what it writes is about to be sent to a search.
+2. **Code turns down** what is not one plain line of words, what holds an address, and
+   what was told or dropped before, before anything is paid for.
+3. **The claim is looked up** on the web, once, by code. What comes back is quotes, each
+   with the page it was copied from.
+4. **Code counts the sources** ([below](#what-counts-as-a-source)). Fewer than three, and
+   the claim is dropped here.
+5. **The checker reads the quotes**, an agent with no tools, and answers with two lists of
+   numbers: the sources that state the whole claim, and those that contradict it.
+6. **Code decides.** Three or more independent sources that state it, each with the
+   claim's own figures in its own words, and none against: told. Otherwise the next claim
+   is tried.
+
+The message is the subject, the claim, and the names of the sites that state it.
+
+## What counts as a source
+
+A model asked whether two sources are independent says yes. So it is not asked: these are
+rules in code (`core/facts/sources.py`).
+
+- The pages of one site are one source.
+- Wikipedia, its sister projects and the sites that republish it are one source.
+- Sites that use the same words are one source, whoever copied from whom. Copying carries
+  over: if two sites each share their words with a third, the three are one.
+- A site where anybody writes anything (forums, social networks, free blogs) is none.
+- A source whose quotes do not hold a claim's dates and quantities is no source for that
+  claim, whatever the checker says of it.
+
+One source that says otherwise drops a claim. There are more facts than days.
+
+**What this does not see.** Two newspapers that each wrote up the same mistaken press
+release in their own words are two sources here. So are three encyclopedias that repeat an
+old error. "Stated by three independent sites" is what is checked, and the message says
+"Stated by" and not "True". The search also decides which pages are seen at all.
+
+## What a page can do to the owner
+
+Very little, and that is by the order of things and not by asking a model to be careful.
+
+- The claim was written before any page was read, and what is sent is that claim, word for
+  word. No title, quote or address of a page is ever in a message, only the names of
+  sites, worked out by code from the addresses the search gave.
+- What pages say goes to the checker alone, inside a fence, in a run that is tainted from
+  its start. The checker has no tool and nobody to hand work to, and its answer is
+  numbers: there is no field a page could put a sentence in.
+- This system opens no page and follows no link. The search runs on the provider's side.
+  Of its answer only the citations are taken, which the search copies from the pages; the
+  sentences the searching model writes around them are dropped.
+
+So the worst a page can do is lie well enough to be counted as one source of three.
+
+## What leaves the machine
+
+The claim goes to the model's provider, which searches for it. Nothing about the owner is
+in it: neither agent is shown his profile, his memory or his mail.
+
+## What it costs
+
+Each fact is one run of the writer, and for each claim looked up a search and usually one
+run of the checker. A search costs one cent for each time the provider searches, two at
+most for a claim, besides its tokens. All of it is on the owner's bill (`af spend`): the
+two agents under their names, and the search as `fact_search`, a run of its own that code
+makes and records like any other. `af pause fact_search` stops it.
+
+Three things keep it bounded whatever goes wrong: three claims for a fact, five facts a
+day asked for by hand, and thirty claims looked up in any twenty-four hours. A search that
+failed for the provider's own reasons is made once more; it is not charged for. One that
+was cut off may have been, and is not made again.
+
+## The record
+
+`facts`, one row for each time of the day one was due (migration `0024`). It is written
+when the work begins, so a schedule that strikes twice makes one fact, and closed once. A
+row that stays open is one whose making was cut off, and that hour is not tried again.
+The database holds a checked fact to its claim and at least three sources, whatever the
+code says. Claims that were dropped are kept with why, and none is proposed again.
+
+What was sent, or would have been, is in `outbound_messages` like the brief, under the
+same rules: written down before the provider is called, and never sent twice on a guess
+([MESSAGING.md](MESSAGING.md)). A message there is told apart by its kind, its day and its
+slot in the day.
+
+An hour that passes while the machine is asleep is not made up for.
+
+## Tests
+
+| What | Where |
+| --- | --- |
+| Sites, independence, figures, the decision, the briefs | `tests/unit/test_facts.py` |
+| What is taken from a search, and its price | `tests/unit/test_web_search.py` |
+| The file and the hours | `tests/unit/test_facts_config.py` |
+| What the command prints | `tests/unit/test_cli_facts.py` |
+| What the database holds a fact to | `tests/db/test_facts.py` |
+| The whole of it, with a page that tries to be obeyed | `tests/db/workflows/test_facts.py` |
+
+## Left for later
+
+- **Measuring the checker.** How often the shipped checker calls a source a support when
+  it is not is not known. It needs a labelled set of claims
+  and quotes and a live run, as the triage and the job reader have. Until then the record
+  of shadow mode, with every quote in it, is what the owner judges by.
+- **News.** The same channel and the same counting, and a harder question: a claim about
+  today has few independent sources, and most of them read the same agency.

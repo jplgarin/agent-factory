@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, load_output_models
+from apps.shared.facts import load_facts
 from apps.shared.job_tracker import load_job_tracking
 from apps.shared.mail_rules import load_mail_rules
 from apps.shared.mailboxes import load_mailboxes
@@ -23,6 +24,7 @@ from apps.shared.messaging import load_messaging
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.facts import FactActivities
 from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_sending import MailSendActivities
@@ -55,7 +57,8 @@ from integrations.embeddings.fastembed_provider import FastembedProvider
 from integrations.embeddings.models import DEFAULT_MODEL, EmbeddingModel
 from integrations.google.oauth import GoogleOAuth
 from integrations.llm.anthropic.pricing import PRICES
-from integrations.llm.anthropic.provider import AnthropicProvider
+from integrations.llm.anthropic.provider import AnthropicProvider, client_for
+from integrations.llm.anthropic.web_search import AnthropicFactSearch
 from integrations.mail.server import SERVER_NAME, mail_server
 from integrations.mail.tools import MAIL_TOOLS
 from integrations.mcp_client.client import McpToolExecutor, McpToolServer
@@ -64,6 +67,9 @@ from integrations.messaging.telegram import TelegramChannel
 
 # One attempt at a model call, a little under what the workflow allows an attempt.
 LLM_TIMEOUT_S = 280.0
+# Two searches and a short answer. Under the two minutes after which a run with no
+# workflow of its own is taken for lost (apps/worker/lost_runs.py), which a search is.
+SEARCH_TIMEOUT_S = 90.0
 DB_POOL_SIZE = 5
 
 
@@ -343,6 +349,20 @@ def build_activities(
         embedder=LazyEmbeddings(
             DEFAULT_MODEL, lambda: FastembedProvider(DEFAULT_MODEL, models_dir=models_dir)
         ),
+    )
+
+
+def build_facts(settings: WorkerSettings, engine: AsyncEngine) -> FactActivities:
+    """What makes the owner's facts. The search uses the same key as the agents. Without a
+    key there is no search, and nothing is made."""
+    key = settings.anthropic_api_key
+    return FactActivities(
+        space=settings.space,
+        engine=engine,
+        facts=lambda: load_facts(settings.config_dir, settings.space),
+        search=None
+        if key is None
+        else AnthropicFactSearch(client_for(key, timeout_s=SEARCH_TIMEOUT_S)),
     )
 
 

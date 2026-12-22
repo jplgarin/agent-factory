@@ -4,8 +4,9 @@ The system has one way of reaching its owner when he is not at his terminal: a c
 per space, which today is a Telegram bot and tomorrow can be WhatsApp as well. The first
 thing it says is the morning brief, a few lines about what his mail did while he slept.
 
-This is the spine of everything that is to come. News, markets, a fact a day, a plan for
-the week: each of those is a producer of content and all of them leave through here.
+This is the spine of everything that is to come. The first producer beside the brief is a
+few checked facts through the day ([FACTS.md](FACTS.md)). News, markets, a plan for the
+week: each of those will be another, and all of them leave through here.
 
 ## What it is not
 

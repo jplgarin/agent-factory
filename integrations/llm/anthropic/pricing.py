@@ -37,3 +37,9 @@ PRICES = PriceTable(
         "claude-opus-5-5": ModelPrice(rates=_rates("4", "20", "5", "0.20")),
     }
 )
+
+# One search of the web search tool, on top of the tokens it brings: $10 for a thousand. A
+# search that ends in an error is not billed. Read from the tool's own page of the same
+# documentation on 2026-12-22.
+WEB_SEARCH_SOURCE = "https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool"
+WEB_SEARCH_USD = Decimal("0.01")

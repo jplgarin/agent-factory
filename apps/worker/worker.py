@@ -7,6 +7,8 @@ from temporalio.worker import Worker
 from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxRestrictions
 
 from apps.worker.activities import RunActivities, ping
+from apps.worker.facts import FactActivities
+from apps.worker.facts_workflows import FactsListedWorkflow, FactWorkflow
 from apps.worker.jobs import JobTrackerActivities
 from apps.worker.jobs_workflows import (
     JobApplicationsMergedWorkflow,
@@ -66,6 +68,7 @@ PASSTHROUGH_MODULES = (
     "apps.worker.lost_runs_messages",
     "apps.worker.messaging_messages",
     "apps.worker.spend_messages",
+    "apps.worker.facts_messages",
 )
 # Workflows, activities and clients all read and write the same models.
 DATA_CONVERTER: DataConverter = pydantic_data_converter
@@ -100,6 +103,8 @@ WORKFLOWS = (
     MessagingBriefWorkflow,
     MessagingRecentWorkflow,
     SpendWorkflow,
+    FactWorkflow,
+    FactsListedWorkflow,
 )
 
 
@@ -116,6 +121,7 @@ def build_worker(
     lost_runs: LostRunActivities,
     messaging: MessagingActivities,
     spend: SpendActivities,
+    facts: FactActivities,
 ) -> Worker:
     """A worker for one space. It polls that space's task queue and nothing else."""
     return Worker(
@@ -133,6 +139,7 @@ def build_worker(
             *lost_runs.all(),
             *messaging.all(),
             *spend.all(),
+            *facts.all(),
             ping,
         ],
         workflow_runner=workflow_runner(),

@@ -34,7 +34,7 @@ from core.messaging.channel import (
     ChannelUnknownError,
     ChannelUnreachableError,
 )
-from core.messaging.models import Brief
+from core.messaging.models import Message
 from core.messaging.render import written_message
 
 API = "https://api.telegram.org"
@@ -76,18 +76,18 @@ class TelegramChannel:
         self._http = http
         self._token = token
 
-    async def send(self, brief: Brief, *, to: str) -> str:
-        """Write the brief to the owner's chat and give back Telegram's id for it."""
+    async def send(self, message: Message, *, to: str) -> str:
+        """Write the message to the owner's chat and give back Telegram's id for it."""
         try:
             response = await self._http.post(
                 f"{API}/bot{self._token}/sendMessage",
                 json={
                     "chat_id": to,
-                    "text": written_message(brief),
+                    "text": written_message(message),
                     # No `parse_mode` at all. Left out, Telegram reads the text as plain
                     # text, so a character of the message cannot change how it reads.
-                    # The brief is the system's own words and holds no address, and if a
-                    # word of it ever looks like one, no page is fetched to preview it.
+                    # A fact names the sites that state it, and no page is fetched to preview
+                    # one: what a page calls itself is not shown.
                     "link_preview_options": {"is_disabled": True},
                 },
                 timeout=TIMEOUT_S,

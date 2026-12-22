@@ -9,6 +9,13 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from apps.worker.facts_messages import (
+    FACT_WORKFLOW,
+    FACTS_LIST_WORKFLOW,
+    FactsListed,
+    ListFacts,
+    MakeFact,
+)
 from apps.worker.jobs_messages import (
     JOBS_LIST_WORKFLOW,
     JOBS_MERGE_WORKFLOW,
@@ -79,6 +86,10 @@ MAILBOX_STATUS_TIMEOUT = timedelta(seconds=20)
 MAILBOX_CHECK_TIMEOUT = timedelta(seconds=70)
 # The worker reads its database, and asks no provider.
 MAIL_DRAFTS_TIMEOUT = timedelta(seconds=20)
+# The one id a fact asked for by hand is made under.
+FACT_BY_HAND = "owner-fact-by-hand"
+# The same as a fact of the schedule has (apps/worker/schedules.py).
+FACT_WORKFLOW_TIMEOUT = timedelta(minutes=30)
 # The worker reads the report that is there and writes the new one.
 JOB_REPORT_TIMEOUT = timedelta(seconds=90)
 # The worker asks the mailbox three times: whether it holds the draft, to send it, and
@@ -134,6 +145,15 @@ class Runs(Protocol):
 
     async def what_was_said(self, request: RecentMessages) -> WhatWasSaid:
         """Ask the space's worker what its channel to the owner has done."""
+        ...
+
+    async def list_facts(self, request: ListFacts) -> FactsListed:
+        """Ask the space's worker what it told the owner and what it turned down."""
+        ...
+
+    async def make_fact(self, request: MakeFact) -> bool:
+        """Start the making of one fact now and do not wait for it, which takes a minute
+        or two. False if one asked for by hand is being made already."""
         ...
 
     async def read_spend(self, request: SpendRequest) -> SpendRead:
@@ -303,6 +323,34 @@ class TemporalRuns:
             result_type=WhatWasSaid,
             execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
+
+    async def list_facts(self, request: ListFacts) -> FactsListed:
+        if request.space is not self._space:
+            raise ValueError("a space's facts are read in that space")
+        return await self._client.execute_workflow(
+            FACTS_LIST_WORKFLOW,
+            request,
+            id=f"owner-facts-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=FactsListed,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def make_fact(self, request: MakeFact) -> bool:
+        if request.space is not self._space:
+            raise ValueError("a space's facts are made in that space")
+        try:
+            await self._client.start_workflow(
+                FACT_WORKFLOW,
+                request,
+                # One at a time: a second start while the first is going is refused.
+                id=FACT_BY_HAND,
+                task_queue=self._space.task_queue,
+                execution_timeout=FACT_WORKFLOW_TIMEOUT,
+            )
+        except WorkflowAlreadyStartedError:
+            return False
+        return True
 
     async def read_spend(self, request: SpendRequest) -> SpendRead:
         if request.space is not self._space:
