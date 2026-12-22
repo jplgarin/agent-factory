@@ -66,6 +66,8 @@ from apps.worker.messaging_messages import (
     SendBrief,
     WhatWasSaid,
 )
+from apps.worker.news_messages import MAX_LISTED as MAX_LISTED_NEWS
+from apps.worker.news_messages import FeedsRead, ListNews, MakeNews, NewsListed, ReadFeeds
 from apps.worker.spend_messages import SpendRead, SpendRequest
 from core.audit.chain import verify_chain
 from core.domain.agent import instance_id
@@ -727,6 +729,58 @@ async def make_owner_fact(gateway: Caller) -> dict[str, bool]:
     if not started:
         raise HTTPException(status.HTTP_409_CONFLICT, "a fact is being made already")
     return {"started": True}
+
+
+@router.get("/news")
+async def owner_news(
+    gateway: Caller, limit: Annotated[int, Query(ge=1, le=MAX_LISTED_NEWS)] = 3
+) -> NewsListed:
+    """The news told to this space's owner, the latest first: each story with the outlets
+    that report it and every item that was grouped into it, and how each feed answered
+    (docs/NEWS.md). It is what the news' shadow mode is read with."""
+    try:
+        return await gateway.runs.list_news(ListNews(space=gateway.space, limit=limit))
+    except Exception:
+        log.exception("news_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.post("/news", status_code=status.HTTP_202_ACCEPTED)
+async def make_owner_news(gateway: Caller) -> dict[str, bool]:
+    """Tell the news now, besides the day's own. It goes the way the scheduled one goes,
+    and is carried only where neither shadow mode is on. It takes a minute or two, so this
+    starts it and does not wait; `GET /news` shows what came of it."""
+    try:
+        now = await gateway.runs.list_news(ListNews(space=gateway.space, limit=1))
+        if not now.configured:
+            raise HTTPException(status.HTTP_409_CONFLICT, "the news is switched off")
+        started = await gateway.runs.make_news(MakeNews(space=gateway.space))
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("news_not_started", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+    if not started:
+        raise HTTPException(status.HTTP_409_CONFLICT, "the news is being told already")
+    return {"started": True}
+
+
+@router.get("/news/feeds")
+async def owner_news_feeds(gateway: Caller) -> FeedsRead:
+    """How each feed of the owner's `news.yaml` answers now: read, or the fixed word for
+    why not, how many of its items are new enough to be news, and when its newest was
+    published. Nothing is told and nothing is written down."""
+    try:
+        return await gateway.runs.read_feeds(ReadFeeds(space=gateway.space))
+    except Exception:
+        log.exception("feeds_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
 
 
 @router.get("/spend")

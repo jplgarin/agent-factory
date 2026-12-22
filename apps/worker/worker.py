@@ -39,6 +39,8 @@ from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.mailbox_workflows import MailboxAuthBeginWorkflow, MailboxAuthCompleteWorkflow
 from apps.worker.messaging import MessagingActivities
 from apps.worker.messaging_workflows import MessagingBriefWorkflow, MessagingRecentWorkflow
+from apps.worker.news import NewsActivities
+from apps.worker.news_workflows import NewsFeedsReadWorkflow, NewsListedWorkflow, NewsWorkflow
 from apps.worker.spend import SpendActivities
 from apps.worker.spend_workflows import SpendWorkflow
 from apps.worker.workflows import AgentRunWorkflow
@@ -69,6 +71,7 @@ PASSTHROUGH_MODULES = (
     "apps.worker.messaging_messages",
     "apps.worker.spend_messages",
     "apps.worker.facts_messages",
+    "apps.worker.news_messages",
 )
 # Workflows, activities and clients all read and write the same models.
 DATA_CONVERTER: DataConverter = pydantic_data_converter
@@ -105,6 +108,9 @@ WORKFLOWS = (
     SpendWorkflow,
     FactWorkflow,
     FactsListedWorkflow,
+    NewsWorkflow,
+    NewsListedWorkflow,
+    NewsFeedsReadWorkflow,
 )
 
 
@@ -122,6 +128,7 @@ def build_worker(
     messaging: MessagingActivities,
     spend: SpendActivities,
     facts: FactActivities,
+    news: NewsActivities,
 ) -> Worker:
     """A worker for one space. It polls that space's task queue and nothing else."""
     return Worker(
@@ -140,6 +147,7 @@ def build_worker(
             *messaging.all(),
             *spend.all(),
             *facts.all(),
+            *news.all(),
             ping,
         ],
         workflow_runner=workflow_runner(),

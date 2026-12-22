@@ -185,6 +185,15 @@ def _parser() -> argparse.ArgumentParser:
         "now", help="make one more now: it asks two models and pays for a search"
     )
 
+    news = commands.add_parser(
+        "news", help="the news told to you from your outlets, and who reports each story"
+    )
+    news.add_argument("--limit", type=int, default=1, help="how many briefs, newest first")
+    news.add_argument("--items", action="store_true", help="show every item grouped into a story")
+    news_actions = news.add_subparsers(dest="action")
+    news_actions.add_parser("now", help="tell the news now, besides the day's own")
+    news_actions.add_parser("feeds", help="how each feed of your news.yaml answers now")
+
     spend = commands.add_parser("spend", help="what your agents cost, by the day and by the month")
     spend.add_argument(
         "--days", type=int, default=DEFAULT_DAYS, help=f"days to show, up to {MAX_DAYS}"
@@ -275,6 +284,12 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "POST", "/facts", None
     if args.command == "facts":
         return "GET", f"/facts?limit={args.limit}", None
+    if args.command == "news" and args.action == "now":
+        return "POST", "/news", None
+    if args.command == "news" and args.action == "feeds":
+        return "GET", "/news/feeds", None
+    if args.command == "news":
+        return "GET", f"/news?limit={args.limit}", None
     if args.command == "spend":
         return "GET", f"/spend?days={args.days}&months={args.months}", None
     if args.command == "mail" and args.action == "shadow":
@@ -766,6 +781,100 @@ def _fact_lines(answer: dict[str, Any], *, quotes: bool = False) -> list[str]:
     return lines
 
 
+# Why a feed gave nothing, in words. A reason that is not here is printed as it is.
+_FEED_WHY = {
+    "stale": "nothing new: its newest item is older than a day and a half",
+    "empty": "it lists nothing with a date",
+    "timed_out": "it did not answer in time",
+    "unreachable": "it could not be reached",
+    "moved_elsewhere": "it sends the reader to another site, which is not followed",
+    "moved_too_often": "it sends the reader on too many times",
+    "too_large": "it is larger than a feed is read",
+    "not_xml": "what answers there is not a feed",
+    "not_a_feed": "what answers there is not a feed",
+    "entities": "it declares entities, which are not read",
+    "encoding": "it is written in an encoding that is not read",
+    "http_403": "the outlet refuses this reader (403)",
+    "http_404": "there is no feed at that address any more (404)",
+    "http_429": "the outlet says it is asked too often (429)",
+}
+_NEWS_WHY = {
+    "no_news": "the feeds held nothing new that was not told before",
+    "not_gathered": "the feeds could not be read",
+}
+
+
+def _feed_lines(feeds: list[dict[str, Any]]) -> list[str]:
+    lines: list[str] = []
+    for feed in feeds:
+        problem = feed["problem"]
+        newest = f", newest {feed['newest'][:16].replace('T', ' ')}" if feed["newest"] else ""
+        state = f"{feed['fresh']} new{newest}" if problem is None else "NOTHING"
+        lines.append(f"  {_one_line(feed['outlet'])}  {_one_line(feed['section'])}  {state}")
+        if problem is not None:
+            lines.append(f"    {_FEED_WHY.get(problem, problem)}{newest}")
+            lines.append(f"    {_one_line(feed['url'])}")
+    return lines
+
+
+def _feeds_read_lines(answer: dict[str, Any]) -> list[str]:
+    """How each feed answers now. An address is the owner's own, from his file."""
+    if not answer["configured"]:
+        return [
+            "No feeds: this space has no news.yaml, or it names no outlet.",
+            "See docs/NEWS.md for what goes in it.",
+        ]
+    feeds = answer["feeds"]
+    silent = sum(feed["problem"] is not None for feed in feeds)
+    return [f"{len(feeds) - silent} of {len(feeds)} feeds answer with news.", *_feed_lines(feeds)]
+
+
+def _story_lines(story: dict[str, Any], *, items: bool) -> list[str]:
+    lines = [f"  [{_one_line(story['section'])}] {_one_line(story['headline'])}"]
+    if story["summary"]:
+        lines.append(f"    {_one_line(story['summary'])}")
+    lines.append(f"    ({_one_line(', '.join(story['outlets']))})")
+    if items:
+        for item in story["items"]:
+            lines.append(f"      {_one_line(item['outlet'])}: {_one_line(item['title'])}")
+            if item["url"]:
+                lines.append(f"        {_one_line(item['url'])}")
+    return lines
+
+
+def _news_lines(answer: dict[str, Any], *, items: bool = False) -> list[str]:
+    """The news of this space, the latest first. A headline is an outlet's words, printed
+    with nothing in it a terminal would act on."""
+    if not answer["configured"]:
+        lines = [
+            "The news is switched off: this space has no news.yaml, or it says so.",
+            "See docs/NEWS.md for what goes in it.",
+        ]
+    else:
+        mode = "shadow mode: gathered and recorded, not sent" if answer["shadow"] else "sending"
+        lines = [
+            f"Every day at {', '.join(answer['at'])}, London time. {mode[0].upper()}{mode[1:]}."
+        ]
+    if not answer["lines"]:
+        return [*lines, "None yet."]
+    for brief in answer["lines"]:
+        lines += [RULE, f"{brief['day']}"]
+        if brief["outcome"] is None:
+            lines.append("  not finished: being made now, or it was cut off")
+            continue
+        if brief["outcome"] == "nothing":
+            lines.append(f"  nothing told: {_NEWS_WHY.get(brief['reason'], brief['reason'])}")
+        for story in brief["stories"]:
+            lines += _story_lines(story, items=items)
+        if not brief["grouped"] and brief["stories"]:
+            lines.append("  Not grouped: the grouper gave no answer, so every item stands alone.")
+        silent = [feed for feed in brief["feeds"] if feed["problem"] is not None]
+        if silent:
+            lines.append(f"  {len(silent)} of {len(brief['feeds'])} feeds gave nothing:")
+            lines += [f"  {line}" for line in _feed_lines(silent)]
+    return lines
+
+
 # What an amount of money is printed in, wide enough for six decimal places.
 _AMOUNT_WIDTH = 12
 # The narrowest a label column gets, so a short answer looks like a long one.
@@ -1140,6 +1249,15 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         ]
     if args.command == "facts":
         return _fact_lines(answer, quotes=args.quotes)
+    if args.command == "news" and args.action == "now":
+        return [
+            "Being made: the feeds are read and the stories chosen. It takes a minute or two.",
+            "Then: af news",
+        ]
+    if args.command == "news" and args.action == "feeds":
+        return _feeds_read_lines(answer)
+    if args.command == "news":
+        return _news_lines(answer, items=args.items)
     if args.command == "spend":
         return _spend_lines(answer)
     if args.command == "mail" and args.action == "shadow":

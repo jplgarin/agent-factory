@@ -21,6 +21,7 @@ from apps.shared.job_tracker import load_job_tracking
 from apps.shared.mail_rules import load_mail_rules
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.messaging import load_messaging
+from apps.shared.news import load_news
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
@@ -39,6 +40,7 @@ from apps.worker.mail_tools import MailTools
 from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.messaging import MessagingActivities
+from apps.worker.news import NewsActivities
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
 from core.domain.tool import ToolDefinition
@@ -64,6 +66,8 @@ from integrations.mail.tools import MAIL_TOOLS
 from integrations.mcp_client.client import McpToolExecutor, McpToolServer
 from integrations.messaging.telegram import TIMEOUT_S as TELEGRAM_TIMEOUT_S
 from integrations.messaging.telegram import TelegramChannel
+from integrations.news.http_feeds import TIMEOUT_S as FEED_TIMEOUT_S
+from integrations.news.http_feeds import HttpFeeds
 
 # One attempt at a model call, a little under what the workflow allows an attempt.
 LLM_TIMEOUT_S = 280.0
@@ -363,6 +367,17 @@ def build_facts(settings: WorkerSettings, engine: AsyncEngine) -> FactActivities
         search=None
         if key is None
         else AnthropicFactSearch(client_for(key, timeout_s=SEARCH_TIMEOUT_S)),
+    )
+
+
+def build_news(settings: WorkerSettings, engine: AsyncEngine) -> NewsActivities:
+    """What tells the owner's news. The feeds are read with a client of their own, which
+    carries no credential of anything: there is nothing in it for an outlet to be sent."""
+    return NewsActivities(
+        space=settings.space,
+        engine=engine,
+        news=lambda: load_news(settings.config_dir, settings.space),
+        feeds=HttpFeeds(httpx.AsyncClient(timeout=FEED_TIMEOUT_S)),
     )
 
 

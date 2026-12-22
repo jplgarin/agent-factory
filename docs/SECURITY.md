@@ -52,6 +52,7 @@ possible attacker. This is the main threat.
 | A message that reads like a notice about an account's security is labelled and left in the inbox, unread, whatever the model made of it and whatever the space's rules say | [MAIL_TRIAGE.md](MAIL_TRIAGE.md#what-is-done-with-a-sorted-message) |
 | An employer's answer from where an application was never heard of marks the application for the owner to check, and so does job mail from a sender the provider could not confirm | [JOB_TRACKER.md](JOB_TRACKER.md#what-a-message-can-and-cannot-do) |
 | What the mailbox's provider found out about a sender's address is read at the sync. A message whose address the provider could not confirm is left for the owner whatever the model answers: no rule is applied and no reply is drafted. A result the sender forged is not read, and a check that passed opens nothing | [MAIL_SYNC.md](MAIL_SYNC.md#who-really-sent-it) |
+| Text read from the web, which is the pages behind a fact and the headlines of the news, reaches a model only fenced, in a tainted run of an agent with no tools whose answer is numbers. The feeds of the news are read by code from the addresses of the owner's file and no other, a feed is followed nowhere but to its own site, and no link found in one is opened | [FACTS.md](FACTS.md#what-a-page-can-do-to-the-owner), [NEWS.md](NEWS.md#what-a-feed-can-do-to-the-owner) |
 
 The last eight came out of a red team on 2026-12-14. Before it, a message could show the
 owner one thing and the model another in four ways that code now stops: a block of a web
@@ -78,6 +79,9 @@ message that claims to be an employer's answer can change how an application sta
 until the owner looks. Where it comes out of nowhere the application is marked for him,
 and a message made to come from the right place is not
 ([JOB_TRACKER.md](JOB_TRACKER.md#what-a-message-can-and-cannot-do)).
+A headline of the news is an outlet's own words on the owner's telephone: one
+plain line with no address in it, and still whatever the outlet, or whoever broke into it,
+chose to write ([NEWS.md](NEWS.md#what-a-feed-can-do-to-the-owner)).
 The evaluation sets measure all of this and do not prove it away.
 
 ### 2. A secret leaks

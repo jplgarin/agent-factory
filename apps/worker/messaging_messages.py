@@ -10,11 +10,12 @@ from datetime import date
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from core.domain.space import Space
-from core.messaging.models import MAX_MESSAGE_CHARS, Channel, Fact, Outcome
+from core.messaging.models import MAX_MESSAGE_CHARS, Channel, Fact, News, Outcome
 
 SEND_BRIEF = "messaging.send_brief"
 BRIEF_WORKFLOW = "MessagingBriefWorkflow"
 SEND_FACT = "messaging.send_fact"
+SEND_NEWS = "messaging.send_news"
 RECENT_MESSAGES = "messaging.recent"
 RECENT_WORKFLOW = "MessagingRecentWorkflow"
 # How many past messages the owner is shown at once.
@@ -50,6 +51,17 @@ class SendFact(_Message):
     fact: Fact
     # The facts' own shadow mode. The channel's holds as well: either one is enough to
     # carry nothing.
+    shadow: bool = True
+
+
+class SendNews(_Message):
+    """Say the news, in its own time of the day."""
+
+    space: Space
+    covers: date
+    slot: int = Field(ge=0, le=99)
+    news: News
+    # The news' own shadow mode. The channel's holds as well.
     shadow: bool = True
 
 

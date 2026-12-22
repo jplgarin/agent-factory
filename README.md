@@ -56,6 +56,12 @@ looks it up on the web, and each sentence is told only if three sources that do 
 on one another state it. Which
 sources are independent is decided by code, and nothing a page says is ever in a message.
 
+And it can tell him **the news of the day** from the outlets he chose
+([docs/NEWS.md](docs/NEWS.md)). Code reads the feeds those outlets publish, a model says
+only which headlines of different outlets are the same story, and code tells the stories
+most of them report, each in an outlet's own headline with the names of those that carry
+it. No model writes a line of it.
+
 `af spend` says **what the agents cost**, by the day, by the month and by agent
 ([docs/SPEND.md](docs/SPEND.md)). Nothing is stored for it: every model call already
 records its cost and the run it belongs to, so the bill is that record read back. Small

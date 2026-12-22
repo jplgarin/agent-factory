@@ -75,6 +75,13 @@ from apps.worker.messaging_messages import (
     SendBrief,
     WhatWasSaid,
 )
+from apps.worker.news_messages import (
+    FeedsRead,
+    ListNews,
+    MakeNews,
+    NewsListed,
+    ReadFeeds,
+)
 from apps.worker.spend_messages import SpendRead, SpendRequest
 from core.audit.chain import ChainHead
 from core.domain.mail import MailProviderKind
@@ -150,6 +157,11 @@ class FakeRuns:
         self.facts_made: list[MakeFact] = []
         self.facts_on = True
         self.fact_under_way = False
+        self.news_asked: list[ListNews] = []
+        self.news_made: list[MakeNews] = []
+        self.feeds_asked: list[ReadFeeds] = []
+        self.news_on = True
+        self.news_under_way = False
         self.begun = MailboxAuthBegun(
             state=AUTH_STATE,
             authorization_url="https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
@@ -322,6 +334,22 @@ class FakeRuns:
         self.facts_made.append(request)
         return not self.fact_under_way
 
+    async def list_news(self, request: ListNews) -> NewsListed:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.news_asked.append(request)
+        return NewsListed(space=request.space, configured=self.news_on, shadow=True)
+
+    async def make_news(self, request: MakeNews) -> bool:
+        self.news_made.append(request)
+        return not self.news_under_way
+
+    async def read_feeds(self, request: ReadFeeds) -> FeedsRead:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.feeds_asked.append(request)
+        return FeedsRead(space=request.space, configured=True)
+
     async def read_spend(self, request: SpendRequest) -> SpendRead:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -467,6 +495,9 @@ ROUTES = [
     ("GET", "/spend"),
     ("GET", "/facts"),
     ("POST", "/facts"),
+    ("GET", "/news"),
+    ("POST", "/news"),
+    ("GET", "/news/feeds"),
     ("GET", "/jobs"),
     ("GET", "/audit/verify"),
     ("GET", "/status"),
@@ -2040,3 +2071,42 @@ async def test_the_search_of_the_facts_can_be_paused_though_it_is_no_agent(api: 
         (Space.PERSONAL, "fact_search.synaption"),
     ):
         assert (await api.post(f"/agents/{name}/pause", space=space)).status_code == 404
+
+
+async def test_the_news_is_asked_of_the_spaces_own_worker(api: Api) -> None:
+    read = await api.get("/news?limit=2", space=Space.PERSONAL)
+    assert (read.status_code, read.json()["shadow"]) == (200, True)
+    assert api.runs[Space.PERSONAL].news_asked == [ListNews(space=Space.PERSONAL, limit=2)]
+    assert api.runs[Space.SYNAPTION].news_asked == []
+    feeds = await api.get("/news/feeds", space=Space.PERSONAL)
+    assert (feeds.status_code, feeds.json()["configured"]) == (200, True)
+    assert api.runs[Space.PERSONAL].feeds_asked == [ReadFeeds(space=Space.PERSONAL)]
+
+
+@pytest.mark.parametrize("limit", ["0", "11", "a"])
+async def test_only_so_many_briefs_of_news_are_shown(api: Api, limit: str) -> None:
+    assert (await api.get(f"/news?limit={limit}", space=Space.PERSONAL)).status_code == 422
+
+
+async def test_news_asked_for_now_is_started_and_not_waited_for(api: Api) -> None:
+    started = await api.post("/news", space=Space.PERSONAL)
+    assert (started.status_code, started.json()) == (202, {"started": True})
+    assert api.runs[Space.PERSONAL].news_made == [MakeNews(space=Space.PERSONAL)]
+
+
+async def test_news_is_not_started_where_it_would_come_to_nothing(api: Api) -> None:
+    runs = api.runs[Space.PERSONAL]
+    runs.news_under_way = True
+    busy = await api.post("/news", space=Space.PERSONAL)
+    assert (busy.status_code, busy.json()["detail"]) == (409, "the news is being told already")
+    runs.news_on, runs.news_made = False, []
+    off = await api.post("/news", space=Space.PERSONAL)
+    assert (off.status_code, off.json()["detail"]) == (409, "the news is switched off")
+    assert runs.news_made == []
+    runs.fail = True
+    for away in (
+        await api.post("/news", space=Space.PERSONAL),
+        await api.get("/news", space=Space.PERSONAL),
+        await api.get("/news/feeds", space=Space.PERSONAL),
+    ):
+        assert away.status_code == 503

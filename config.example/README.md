@@ -122,6 +122,14 @@ unless a file `facts.yaml`, next to `messaging.yaml`, says `enabled: true`
 agents need their prompts: `prompts/fact_writer.md` and `prompts/fact_checker.md`. Each
 fact asks two models and pays for a search.
 
+## The news of the day
+
+The personal space can tell its owner the news from outlets he names. It is off unless a
+file `news.yaml`, next to `messaging.yaml`, says `enabled: true` (docs/NEWS.md). It holds
+the outlets and the feeds of each, the sections, the hours, and a shadow mode of its own.
+The addresses in it are the only ones the worker asks for, and `af news feeds` says which
+of them answer. The one agent needs its prompt, `prompts/news_grouper.md`.
+
 ## Agent permissions
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private

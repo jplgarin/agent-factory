@@ -872,7 +872,7 @@ class OutboundMessageRow(Base):
     __table_args__ = (
         UniqueConstraint("space", "kind", "covers", "slot"),
         CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel"),
-        CheckConstraint("kind IN ('brief', 'fact')", name="kind"),
+        CheckConstraint("kind IN ('brief', 'fact', 'news')", name="kind"),
         CheckConstraint("slot BETWEEN 0 AND 99 AND (kind <> 'brief' OR slot = 0)", name="slot"),
         CheckConstraint("state IN ('intended', 'done')", name="state_known"),
         CheckConstraint(
@@ -964,5 +964,51 @@ class FactRow(Base):
     statements: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     sources: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     rejected: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class NewsBriefRow(Base):
+    """One time of the day the news was due, and what came of it (docs/NEWS.md).
+
+    Written when the work begins and finished with the stories that were told and how each
+    feed answered. A story keeps every item grouped into it, and no item is told twice.
+    """
+
+    __tablename__ = "news_briefs"
+    __table_args__ = (
+        UniqueConstraint("space", "day", "slot"),
+        CheckConstraint("slot BETWEEN 0 AND 99", name="slot"),
+        CheckConstraint("state IN ('making', 'done')", name="state_known"),
+        CheckConstraint("outcome IS NULL OR outcome IN ('told', 'nothing')", name="outcome_known"),
+        CheckConstraint(
+            "(state = 'done') = (outcome IS NOT NULL)"
+            " AND (state = 'done') = (finished_at IS NOT NULL)",
+            name="done_iff_outcome",
+        ),
+        CheckConstraint(
+            "(coalesce(outcome, '') = 'told') = (jsonb_array_length(stories) > 0)"
+            " AND (coalesce(outcome, '') = 'nothing') = (reason IS NOT NULL)",
+            name="told_has_stories",
+        ),
+        CheckConstraint(
+            "coalesce(char_length(reason), 0) <= 60"
+            " AND octet_length(stories::text) <= 600000"
+            " AND octet_length(feeds::text) <= 60000",
+            name="lengths",
+        ),
+        Index(None, "space", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    space: Mapped[Space] = mapped_column(SPACE)
+    day: Mapped[date] = mapped_column(Date)
+    slot: Mapped[int] = mapped_column(SmallInteger)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'making'"))
+    outcome: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    stories: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    feeds: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    grouped: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)

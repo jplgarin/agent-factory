@@ -26,7 +26,7 @@ from core.messaging.models import Channel, Outcome
 from db.models import OutboundMessageRow
 
 INTENDED, DONE = "intended", "done"
-BRIEF, FACT = "brief", "fact"
+BRIEF, FACT, NEWS = "brief", "fact", "news"
 # How much of a provider's reason is kept. A word or a short sentence, never a body.
 MAX_DETAIL_CHARS = 200
 

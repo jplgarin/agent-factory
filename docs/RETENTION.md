@@ -35,6 +35,7 @@ Two kinds of row carry their own end, and the same sweep deletes them once it ha
 | `mail_triage` | The verdict on each message, with the model's summary of it | It is what `af mail triage` and the digest show |
 | `job_applications`, `job_mail` | What the job reader took from each message | It is the owner's record of his applications, and the Excel report is written from it |
 | `facts` | A few public claims a day, with short quotes of public pages. Nothing of the owner's | What was told is what must not be proposed again |
+| `news_briefs` | The headlines that were told, from public feeds, and how each feed answered. Nothing of the owner's | What was told in the last days is what is not told again, and the rest is his record of it |
 | `mail_actions`, `mail_drafts`, `mail_sends` | What was done or would have been done to a message. No text of one | The record the owner decides by |
 | `steps` | Hashes, counts and names. No text | |
 | `audit_events` | Hashes and fixed fields | The audit log is never changed |
