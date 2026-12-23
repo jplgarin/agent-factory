@@ -56,6 +56,9 @@ import httpx
 
 from apps.cli.loopback import LoopbackListener
 from core.domain.space import Space
+from core.markets.models import Reading
+from core.markets.telling import FRED_NOTICE, NAMED, PAGES, PUBLISHERS, line_of, origin_of
+from core.messaging.render import market_line
 from core.spend.models import DEFAULT_DAYS, DEFAULT_MONTHS, MAX_DAYS, MAX_MONTHS
 from core.spend.money import places_needed, written_amount
 
@@ -194,6 +197,14 @@ def _parser() -> argparse.ArgumentParser:
     news_actions.add_parser("now", help="tell the news now, besides the day's own")
     news_actions.add_parser("feeds", help="how each feed of your news.yaml answers now")
 
+    markets = commands.add_parser(
+        "markets", help="how the markets closed, where each figure is from and how it was checked"
+    )
+    markets.add_argument("--limit", type=int, default=1, help="how many times, newest first")
+    markets.add_subparsers(dest="action").add_parser(
+        "now", help="tell it now, besides the day's own: twice a day at most"
+    )
+
     spend = commands.add_parser("spend", help="what your agents cost, by the day and by the month")
     spend.add_argument(
         "--days", type=int, default=DEFAULT_DAYS, help=f"days to show, up to {MAX_DAYS}"
@@ -290,6 +301,10 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "GET", "/news/feeds", None
     if args.command == "news":
         return "GET", f"/news?limit={args.limit}", None
+    if args.command == "markets" and args.action == "now":
+        return "POST", "/markets", None
+    if args.command == "markets":
+        return "GET", f"/markets?limit={args.limit}", None
     if args.command == "spend":
         return "GET", f"/spend?days={args.days}&months={args.months}", None
     if args.command == "mail" and args.action == "shadow":
@@ -878,6 +893,80 @@ def _news_lines(answer: dict[str, Any], *, items: bool = False) -> list[str]:
     return lines
 
 
+_MARKETS_WHY = {
+    # Of a figure.
+    "stale": "the last close there is of it is too old",
+    "disagree": "it does not agree with what it is checked against",
+    "unchecked": "what it is checked against could not be read, or is too far behind",
+    "unconfirmed_jump": "it moved by more than a tenth and nothing official says so yet",
+    "too_few_days": "there are not two closes to compare",
+    # Of a source.
+    "no_key": "there is no key for it in .env",
+    "not_readable": "what it answered is not what it gives",
+    "empty": "it answered with no figure",
+    "moved": "its file has changed and has to be looked at",
+    "timed_out": "it took too long to answer",
+    "unreachable": "it could not be reached",
+    "moved_elsewhere": "it sends the reader to another site, which is not followed",
+    "too_large": "its file is larger than what is read",
+    "http_401": "it does not take the key (401)",
+    "http_402": "the free plan has answered all it answers in a day (402)",
+    "http_403": "it refuses this reader or its key (403)",
+    "http_429": "it says it is asked too often (429)",
+    # Of a morning.
+    "not_read": "the sources could not be read",
+    "no_figures": "no figure could be told",
+    "markets_closed": "the markets were closed",
+}
+
+
+def _reading_lines(reading: Reading) -> list[str]:
+    lines = [f"  Close of {reading.market_day.isoformat()}"]
+    for figure in reading.figures:
+        lines.append(f"  {market_line(line_of(figure), reading.market_day)}")
+        behind = figure.checked_to is not None and figure.checked_to < figure.day
+        checked = f". Checked up to {figure.checked_to}" if behind else ""
+        lines.append(f"    {origin_of(figure)}{checked}")
+        lines.append(f"    look it up: {PAGES[figure.instrument]}")
+    if reading.left_out:
+        lines.append("  Not told:")
+        for one in reading.left_out:
+            lines.append(f"    {NAMED[one.instrument].name}: {_MARKETS_WHY.get(one.why, one.why)}")
+    silent = [state for state in reading.reads if state.problem is not None]
+    if silent:
+        lines.append(f"  {len(silent)} of {len(reading.reads)} documents could not be read:")
+        for state in silent:
+            why = _MARKETS_WHY.get(state.problem or "", state.problem)
+            lines.append(f"    {PUBLISHERS[state.doc.source]}, {state.doc.value}: {why}")
+    return lines
+
+
+def _markets_lines(answer: dict[str, Any]) -> list[str]:
+    """How the markets closed, the latest first, with what the owner needs to check a
+    figure himself. Numbers, days and this system's own words."""
+    if not answer["configured"]:
+        lines = [
+            "The markets are switched off: this space has no markets.yaml, or it says so.",
+            "See docs/MARKETS.md for what goes in it.",
+        ]
+    else:
+        mode = "Shadow mode: read and recorded, not sent" if answer["shadow"] else "Sending"
+        lines = [f"From Tuesday to Saturday at {answer['at']}, London time. {mode}."]
+    if not answer["lines"]:
+        return [*lines, "None yet."]
+    for brief in answer["lines"]:
+        lines += [RULE, f"{brief['day']}"]
+        if brief["outcome"] is None:
+            lines.append("  not finished: being made now, or it was cut off")
+            continue
+        if brief["outcome"] == "nothing":
+            why = _MARKETS_WHY.get(brief["reason"], brief["reason"])
+            lines.append(f"  nothing told: {why}")
+        if brief["reading"] is not None:
+            lines += _reading_lines(Reading.model_validate(brief["reading"]))
+    return [*lines, RULE, FRED_NOTICE]
+
+
 # What an amount of money is printed in, wide enough for six decimal places.
 _AMOUNT_WIDTH = 12
 # The narrowest a label column gets, so a short answer looks like a long one.
@@ -1261,6 +1350,13 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         return _feeds_read_lines(answer)
     if args.command == "news":
         return _news_lines(answer, items=args.items)
+    if args.command == "markets" and args.action == "now":
+        return [
+            "Being read: every source is asked and each figure checked. It takes a minute.",
+            "Then: af markets",
+        ]
+    if args.command == "markets":
+        return _markets_lines(answer)
     if args.command == "spend":
         return _spend_lines(answer)
     if args.command == "mail" and args.action == "shadow":

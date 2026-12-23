@@ -36,11 +36,14 @@ _TOKEN_VALUE = re.compile(
     # without that word in front: a digit straight after a letter is no word boundary.
     r"|\b(?:bot)?\d{6,12}:[A-Za-z0-9_-]{30,}"
 )
+# A key some providers want in the query of the address. The name stays and the key goes.
+_QUERY_KEY = re.compile(r"(?i)([?&](?:api_?key|api_?token|token)=)[^&\s\"'#]+")
 _URL_CREDENTIALS = re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+@")
 
 
 def _scrub(text: str) -> str:
     text = _TOKEN_VALUE.sub(REDACTED, text)
+    text = _QUERY_KEY.sub(rf"\g<1>{REDACTED}", text)
     return _URL_CREDENTIALS.sub(f"{REDACTED}@", text)
 
 
@@ -115,9 +118,10 @@ def configure_logging(level: str, **context: str) -> None:
         logging.getLogger(name).propagate = True
     # httpx writes a line per request at INFO, with the address in it. A sync makes one
     # request per message, which is noise. The address of a request to Telegram holds the
-    # bot's token (integrations/messaging/telegram.py), which is a secret: so this
+    # bot's token (integrations/messaging/telegram.py), and that of a request for the
+    # markets the key of its source, which are secrets: so this
     # silence is not only for the noise, and it is not to be lifted to debug something.
-    # The redactor above knows that token's shape as well, for the day somebody does.
+    # The redactor above knows the shape of both as well, for the day somebody does.
     logging.getLogger("httpx").setLevel(max(root.level, logging.WARNING))
     # At DEBUG the IMAP library writes down what it sends and receives, line by line, and
     # that is the mailbox itself.

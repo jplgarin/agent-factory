@@ -859,6 +859,51 @@ class MemoryEpisodeRow(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
 
 
+class MarketBriefRow(Base):
+    """One time of the day the markets were due, and what came of it (docs/MARKETS.md).
+
+    Written when the work begins and closed with the figures that were told, those that
+    were left out and why, and how each source answered. A figure that was only compared
+    with is not here: the terms of one of the sources do not let it be kept.
+    """
+
+    __tablename__ = "market_briefs"
+    __table_args__ = (
+        UniqueConstraint("space", "day", "slot"),
+        CheckConstraint("slot BETWEEN 0 AND 99", name="slot"),
+        CheckConstraint("state IN ('making', 'done')", name="state_known"),
+        CheckConstraint("outcome IS NULL OR outcome IN ('told', 'nothing')", name="outcome_known"),
+        CheckConstraint(
+            "(state = 'done') = (outcome IS NOT NULL)"
+            " AND (state = 'done') = (finished_at IS NOT NULL)",
+            name="done_iff_outcome",
+        ),
+        CheckConstraint(
+            "(coalesce(outcome, '') <> 'told'"
+            " OR coalesce(jsonb_array_length(reading -> 'figures'), 0) > 0)"
+            " AND (coalesce(outcome, '') = 'nothing') = (reason IS NOT NULL)",
+            name="told_has_figures",
+        ),
+        CheckConstraint(
+            "coalesce(char_length(reason), 0) <= 60"
+            " AND coalesce(octet_length(reading::text), 0) <= 60000",
+            name="lengths",
+        ),
+        Index(None, "space", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    space: Mapped[Space] = mapped_column(SPACE)
+    day: Mapped[date] = mapped_column(Date)
+    slot: Mapped[int] = mapped_column(SmallInteger)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'making'"))
+    outcome: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    reading: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
 class OutboundMessageRow(Base):
     """One thing the system set out to say to its owner (docs/MESSAGING.md).
 
@@ -872,7 +917,7 @@ class OutboundMessageRow(Base):
     __table_args__ = (
         UniqueConstraint("space", "kind", "covers", "slot"),
         CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel"),
-        CheckConstraint("kind IN ('brief', 'fact', 'news')", name="kind"),
+        CheckConstraint("kind IN ('brief', 'fact', 'news', 'markets')", name="kind"),
         CheckConstraint("slot BETWEEN 0 AND 99 AND (kind <> 'brief' OR slot = 0)", name="slot"),
         CheckConstraint("state IN ('intended', 'done')", name="state_known"),
         CheckConstraint(

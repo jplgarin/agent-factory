@@ -14,6 +14,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import TemporalRuns
 from apps.shared.facts import Facts
 from apps.shared.job_tracker import JobTracking
+from apps.shared.markets import Markets
 from apps.shared.messaging import Messaging
 from apps.shared.news import News
 from apps.worker import catalog as worker_catalog
@@ -47,6 +49,7 @@ from apps.worker.mail_sync import GoogleAccess, ImapAccess, MailReach, MailSyncA
 from apps.worker.mail_tools import MailTools
 from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
+from apps.worker.markets import MarketsActivities
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from apps.worker.messaging import MessagingActivities
 from apps.worker.news import NewsActivities
@@ -63,6 +66,7 @@ from core.llm.models import LLMRequest, LLMResponse
 from core.llm.pricing import PriceTable
 from core.llm.provider import LLMError
 from core.mail.rules import DEFAULT_RULES, MailRules
+from core.markets.models import Doc
 from core.memory.embedding import FakeEmbeddingProvider
 from core.messaging.channel import (
     ChannelRefusedError,
@@ -91,6 +95,7 @@ from tests.fixtures.gmail_fake import FakeGmail
 from tests.fixtures.google_fake import CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN, FakeGoogle
 from tests.fixtures.imap_fake import FakeImap
 from tests.fixtures.smtp_fake import FakeSmtp
+from tests.unit.market_docs import TODAY
 from tests.unit.runtime_fakes import (
     MAILBOXES,
     ORCHESTRATOR,
@@ -446,6 +451,22 @@ class FakeFeeds:
         return Fetched(problem=answer) if isinstance(answer, str) else Fetched(body=answer)
 
 
+class FakeMarkets:
+    """The sources of the markets: a document for each a test puts in, or the word for why
+    there is none. A list is what it answers one time after another."""
+
+    def __init__(self) -> None:
+        self.documents: dict[Doc, bytes | str | list[bytes | str]] = {}
+        self.asked: list[Doc] = []
+
+    async def read(self, doc: Doc) -> Fetched:
+        self.asked.append(doc)
+        answer = self.documents.get(doc, "http_404")
+        if isinstance(answer, list):
+            answer = answer.pop(0)
+        return Fetched(problem=answer) if isinstance(answer, str) else Fetched(body=answer)
+
+
 @dataclass
 class MailAuth:
     """What authorises and syncs mailboxes in the bench's space, with Google, Gmail and an
@@ -500,6 +521,10 @@ class MailAuth:
     news: NewsActivities
     news_settings: list[News]
     feeds: FakeFeeds
+    # What tells him how the markets closed, on the morning the invented figures are of.
+    markets: MarketsActivities
+    market_settings: list[Markets]
+    sources: FakeMarkets
     # Where the tracker writes its report. The folder is not there until a test makes it.
     reports_dir: Path | None = None
     # The database, where a test has it, to log in to as the space's gateway role: the
@@ -707,6 +732,7 @@ def mail_auth_for(
     carried: list[Message] = []
     fact_settings, web = [Facts()], FakeWeb()
     news_settings, feeds = [News()], FakeFeeds()
+    market_settings, sources = [Markets()], FakeMarkets()
     digests = MailDigestActivities(space=space, engine=engine, sync=sync)
     return MailAuth(
         space,
@@ -762,6 +788,16 @@ def mail_auth_for(
         ),
         news_settings,
         feeds,
+        MarketsActivities(
+            space=space,
+            engine=engine,
+            markets=lambda: market_settings[0],
+            reader=sources,
+            now=lambda: datetime(TODAY.year, TODAY.month, TODAY.day, 8, 30, tzinfo=UTC),
+            pause_s=0,
+        ),
+        market_settings,
+        sources,
         reports_dir,
     )
 
@@ -798,6 +834,7 @@ async def harness(
             SpendActivities(space=bench.space, engine=bench.engine),
             mail_auth.facts,
             mail_auth.news,
+            mail_auth.markets,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

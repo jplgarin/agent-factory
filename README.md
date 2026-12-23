@@ -62,6 +62,11 @@ only which headlines of different outlets are the same story, and code tells the
 most of them report, each in an outlet's own headline with the names of those that carry
 it. No model writes a line of it.
 
+On the morning after each trading day it can tell him **how the markets closed**
+([docs/MARKETS.md](docs/MARKETS.md)): the main indices, gold, oil, currencies and bitcoin.
+No model has a part in it. Each figure is official or was checked against a second source,
+says which, and is not told when the two disagree.
+
 `af spend` says **what the agents cost**, by the day, by the month and by agent
 ([docs/SPEND.md](docs/SPEND.md)). Nothing is stored for it: every model call already
 records its cost and the run it belongs to, so the bill is that record read back. Small

@@ -6,8 +6,9 @@ thing it says is the morning brief, a few lines about what his mail did while he
 
 This is the spine of everything that is to come. The first producer beside the brief is a
 few checked facts through the day ([FACTS.md](FACTS.md)), and the second is the news of
-the day from the owner's own outlets ([NEWS.md](NEWS.md)). Markets, a plan for the week:
-each of those will be another, and all of them leave through here.
+the day from the owner's own outlets ([NEWS.md](NEWS.md)). The third is how the markets
+closed ([MARKETS.md](MARKETS.md)). A plan for the week will be another, and all of them
+leave through here.
 
 ## What it is not
 

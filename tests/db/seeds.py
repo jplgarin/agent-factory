@@ -301,6 +301,15 @@ async def _news_brief(conn: asyncpg.Connection, space: Space) -> None:
     )
 
 
+async def _market_brief(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO market_briefs (space, id, day, slot) VALUES ($1, $2, $3, 0)",
+        space.value,
+        uuid.uuid4(),
+        date(2026, 1, 1) + timedelta(days=next(_DAYS)),
+    )
+
+
 async def _fact(conn: asyncpg.Connection, space: Space) -> None:
     await conn.execute(
         "INSERT INTO facts (space, id, day, slot, topic) VALUES ($1, $2, $3, 0, 'history')",
@@ -432,4 +441,5 @@ SEEDS: dict[str, Seed] = {
     "outbound_messages": _outbound_message,
     "facts": _fact,
     "news_briefs": _news_brief,
+    "market_briefs": _market_brief,
 }

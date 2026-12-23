@@ -65,6 +65,13 @@ from apps.worker.mailbox_messages import (
     MailboxAuthBegun,
     MailboxAuthResult,
 )
+from apps.worker.markets_messages import (
+    MARKETS_LIST_WORKFLOW,
+    MARKETS_WORKFLOW,
+    ListMarkets,
+    MarketsListed,
+    TellMarkets,
+)
 from apps.worker.messages import APPROVAL_SIGNAL, WORKFLOW, ApprovalDecision, RunRequest
 from apps.worker.messaging_messages import (
     BRIEF_WORKFLOW,
@@ -104,6 +111,9 @@ FACT_WORKFLOW_TIMEOUT = timedelta(minutes=30)
 NEWS_BY_HAND = "owner-news-by-hand"
 NEWS_WORKFLOW_TIMEOUT = timedelta(minutes=15)
 FEEDS_TIMEOUT = timedelta(seconds=120)
+# The one id the markets asked for by hand are told under, and the limits of the schedule's.
+MARKETS_BY_HAND = "owner-markets-by-hand"
+MARKETS_WORKFLOW_TIMEOUT = timedelta(minutes=10)
 # The worker reads the report that is there and writes the new one.
 JOB_REPORT_TIMEOUT = timedelta(seconds=90)
 # The worker asks the mailbox three times: whether it holds the draft, to send it, and
@@ -181,6 +191,15 @@ class Runs(Protocol):
 
     async def read_feeds(self, request: ReadFeeds) -> FeedsRead:
         """Ask the space's worker how each of the owner's feeds answers now."""
+        ...
+
+    async def list_markets(self, request: ListMarkets) -> MarketsListed:
+        """Ask the space's worker what it told the owner of the markets."""
+        ...
+
+    async def tell_markets(self, request: TellMarkets) -> bool:
+        """Start the telling of the markets now and do not wait for it. False if one asked
+        for by hand is being made already."""
         ...
 
     async def read_spend(self, request: SpendRequest) -> SpendRead:
@@ -418,6 +437,34 @@ class TemporalRuns:
             result_type=FeedsRead,
             execution_timeout=FEEDS_TIMEOUT,
         )
+
+    async def list_markets(self, request: ListMarkets) -> MarketsListed:
+        if request.space is not self._space:
+            raise ValueError("a space's markets are read in that space")
+        return await self._client.execute_workflow(
+            MARKETS_LIST_WORKFLOW,
+            request,
+            id=f"owner-markets-list-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=MarketsListed,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def tell_markets(self, request: TellMarkets) -> bool:
+        if request.space is not self._space:
+            raise ValueError("a space's markets are told in that space")
+        try:
+            await self._client.start_workflow(
+                MARKETS_WORKFLOW,
+                request,
+                # One at a time: a second start while the first is going is refused.
+                id=MARKETS_BY_HAND,
+                task_queue=self._space.task_queue,
+                execution_timeout=MARKETS_WORKFLOW_TIMEOUT,
+            )
+        except WorkflowAlreadyStartedError:
+            return False
+        return True
 
     async def read_spend(self, request: SpendRequest) -> SpendRead:
         if request.space is not self._space:

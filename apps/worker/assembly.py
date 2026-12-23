@@ -20,6 +20,7 @@ from apps.shared.facts import load_facts
 from apps.shared.job_tracker import load_job_tracking
 from apps.shared.mail_rules import load_mail_rules
 from apps.shared.mailboxes import load_mailboxes
+from apps.shared.markets import load_markets
 from apps.shared.messaging import load_messaging
 from apps.shared.news import load_news
 from apps.shared.settings import WorkerSettings
@@ -39,6 +40,7 @@ from apps.worker.mail_sync import (
 from apps.worker.mail_tools import MailTools
 from apps.worker.mail_triage import MailTriageActivities
 from apps.worker.mailbox_auth import MailboxAuthActivities
+from apps.worker.markets import MarketsActivities
 from apps.worker.messaging import MessagingActivities
 from apps.worker.news import NewsActivities
 from core.domain.agent import AgentSpec
@@ -47,6 +49,7 @@ from core.domain.tool import ToolDefinition
 from core.llm.models import LLMRequest, LLMResponse
 from core.llm.provider import LLMError, LLMProvider
 from core.mail.sync import SyncLimits
+from core.markets.models import Source
 from core.memory.embedding import EmbeddingProvider
 from core.messaging.channel import Channel as ChannelPort
 from core.messaging.models import Channel
@@ -63,6 +66,8 @@ from integrations.llm.anthropic.provider import AnthropicProvider, client_for
 from integrations.llm.anthropic.web_search import AnthropicFactSearch
 from integrations.mail.server import SERVER_NAME, mail_server
 from integrations.mail.tools import MAIL_TOOLS
+from integrations.markets.sources import TIMEOUT_S as MARKETS_TIMEOUT_S
+from integrations.markets.sources import HttpMarkets
 from integrations.mcp_client.client import McpToolExecutor, McpToolServer
 from integrations.messaging.telegram import TIMEOUT_S as TELEGRAM_TIMEOUT_S
 from integrations.messaging.telegram import TelegramChannel
@@ -378,6 +383,24 @@ def build_news(settings: WorkerSettings, engine: AsyncEngine) -> NewsActivities:
         engine=engine,
         news=lambda: load_news(settings.config_dir, settings.space),
         feeds=HttpFeeds(httpx.AsyncClient(timeout=FEED_TIMEOUT_S)),
+    )
+
+
+def build_markets(settings: WorkerSettings, engine: AsyncEngine) -> MarketsActivities:
+    """What tells the owner how the markets closed. Its keys open price lists and nothing
+    of his, and a source whose key is not there is left out and said to be."""
+    return MarketsActivities(
+        space=settings.space,
+        engine=engine,
+        markets=lambda: load_markets(settings.config_dir, settings.space),
+        reader=HttpMarkets(
+            httpx.AsyncClient(timeout=MARKETS_TIMEOUT_S),
+            {
+                Source.EODHD: settings.eodhd_api_key,
+                Source.FRED: settings.fred_api_key,
+                Source.EIA: settings.eia_api_key,
+            },
+        ),
     )
 
 

@@ -33,12 +33,14 @@ from apps.worker.messaging_messages import (
     RECENT_MESSAGES,
     SEND_BRIEF,
     SEND_FACT,
+    SEND_MARKETS,
     SEND_NEWS,
     BriefSent,
     RecentMessages,
     SaidLine,
     SendBrief,
     SendFact,
+    SendMarkets,
     SendNews,
     WhatWasSaid,
 )
@@ -54,6 +56,7 @@ from core.messaging.render import written_message
 from db.messaging import (
     BRIEF,
     FACT,
+    MARKETS,
     NEWS,
     finish_message,
     intend_message,
@@ -129,7 +132,13 @@ class MessagingActivities:
         self._now = now
 
     def all(self) -> list[Callable[..., object]]:
-        return [self.send_brief, self.send_fact, self.send_news, self.recent]
+        return [
+            self.send_brief,
+            self.send_fact,
+            self.send_news,
+            self.send_markets,
+            self.recent,
+        ]
 
     def _own(self, space: Space) -> None:
         if space is not self.space:
@@ -198,6 +207,21 @@ class MessagingActivities:
             settings = settings.model_copy(update={"shadow": True})
         return await self._say(
             settings, request.news, kind=NEWS, covers=request.covers, slot=request.slot
+        )
+
+    @activity.defn(name=SEND_MARKETS)
+    async def send_markets(self, request: SendMarkets) -> BriefSent:
+        """Carry how the markets closed, under everything a brief is under and its own
+        shadow mode besides."""
+        self._own(request.space)
+        settings = self._settings()
+        text = written_message(request.markets)
+        if not settings.enabled:
+            return BriefSent(outcome=Outcome.NOT_CONFIGURED, covers=request.covers, text=text)
+        if request.shadow:
+            settings = settings.model_copy(update={"shadow": True})
+        return await self._say(
+            settings, request.markets, kind=MARKETS, covers=request.covers, slot=request.slot
         )
 
     async def _say(

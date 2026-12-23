@@ -172,5 +172,3 @@ within four hours. After that it is left: the next one has newer news.
   model does as well.
 - **Links.** Whether the message should carry the address of each article is the owner's
   to decide. It is in the record either way.
-- **The markets.** The indices of the day are another producer with another source, and
-  not a feed of headlines.

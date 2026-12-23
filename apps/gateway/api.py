@@ -58,6 +58,8 @@ from apps.worker.mail_send_messages import (
 )
 from apps.worker.mail_triage_messages import MAX_LISTED, ListTriage, TriageListed
 from apps.worker.mailbox_messages import AuthOutcome, BeginMailboxAuth, CompleteMailboxAuth
+from apps.worker.markets_messages import MAX_LISTED as MAX_LISTED_MARKETS
+from apps.worker.markets_messages import ListMarkets, MarketsListed, TellMarkets
 from apps.worker.messages import ApprovalDecision, RunRequest
 from apps.worker.messaging_messages import (
     MAX_SHOWN,
@@ -781,6 +783,44 @@ async def owner_news_feeds(gateway: Caller) -> FeedsRead:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
         ) from None
+
+
+@router.get("/markets")
+async def owner_markets(
+    gateway: Caller, limit: Annotated[int, Query(ge=1, le=MAX_LISTED_MARKETS)] = 1
+) -> MarketsListed:
+    """How the markets closed as it was told to this space's owner, the latest first: each
+    figure with its day, its source and its check, what was left out and why, and how each
+    source answered (docs/MARKETS.md). It is what their shadow mode is read with."""
+    try:
+        return await gateway.runs.list_markets(ListMarkets(space=gateway.space, limit=limit))
+    except Exception:
+        log.exception("markets_unanswered", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+
+
+@router.post("/markets", status_code=status.HTTP_202_ACCEPTED)
+async def tell_owner_markets(gateway: Caller) -> dict[str, bool]:
+    """Tell how the markets closed now, besides the day's own. It goes the way the
+    scheduled one goes, and is carried only where neither shadow mode is on. This starts
+    it and does not wait; `GET /markets` shows what came of it."""
+    try:
+        now = await gateway.runs.list_markets(ListMarkets(space=gateway.space, limit=1))
+        if not now.configured:
+            raise HTTPException(status.HTTP_409_CONFLICT, "the markets are switched off")
+        started = await gateway.runs.tell_markets(TellMarkets(space=gateway.space))
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("markets_not_started", space=gateway.space.value)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer"
+        ) from None
+    if not started:
+        raise HTTPException(status.HTTP_409_CONFLICT, "the markets are being told already")
+    return {"started": True}
 
 
 @router.get("/spend")
