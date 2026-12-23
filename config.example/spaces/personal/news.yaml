@@ -18,8 +18,8 @@ at: ["08:15"]
 sections: [world, politics, economy, science, environment, spain]
 per_section: 2
 
-# The outlets, in your order: where several report a story, the first one's words are
-# shown. These addresses are the only ones the worker asks for. `af news feeds` says which
+# The outlets, in your order. A story is told in the words of the one whose headline says
+# best what happened, and in the first one's where there is no telling. These addresses are the only ones the worker asks for. `af news feeds` says which
 # of them answer; an outlet moves or closes a feed without telling anybody.
 outlets:
   - name: BBC News

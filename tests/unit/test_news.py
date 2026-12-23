@@ -199,6 +199,31 @@ def test_items_the_grouper_puts_together_are_one_story_in_the_owners_first_outle
     assert (other.headline, other.outlets) == ("Nothing to do with it", ("Gamma",))
 
 
+def test_a_story_is_told_in_the_words_of_the_item_the_grouper_named() -> None:
+    """The first outlet may have an analysis where another has the news."""
+    items = [
+        item("Alpha", "Why the new rule will be hard to enforce", place=1),
+        item("Beta", "Parliament passes the new rule", place=4, summary="By two votes."),
+    ]
+    (story,) = stories_of(items, groups((1, 2), matters=(2,)), ORDER)
+    assert (story.headline, story.summary) == ("Parliament passes the new rule", "By two votes.")
+    assert (story.outlets, story.place, story.pick) == (("Alpha", "Beta"), 4, 0)
+    # With nothing named, the owner's first outlet.
+    (story,) = stories_of(items, groups((1, 2)), ORDER)
+    assert story.headline == "Why the new rule will be hard to enforce"
+
+
+def test_the_words_shown_are_always_those_of_an_outlet_that_is_named_with_them() -> None:
+    """Beta prints Alpha's text, so it is not counted, and nor are its words shown."""
+    wire = "The minister resigned on Tuesday after a vote in parliament went against her."
+    items = [
+        item("Alpha", "Minister resigns", summary=wire),
+        item("Beta", "Minister quits", summary=wire),
+    ]
+    (story,) = stories_of(items, groups((1, 2), matters=(2,)), ORDER)
+    assert (story.outlets, story.headline) == (("Alpha",), "Minister resigns")
+
+
 def test_a_story_goes_in_the_section_most_of_its_outlets_file_it_under() -> None:
     """One paper's world news is another's economy."""
     items = [

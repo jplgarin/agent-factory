@@ -101,6 +101,13 @@ def _link(entry: ET.Element) -> str:
     return ""
 
 
+def _iso(text: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
 def _when(text: str) -> datetime | None:
     """A date as RSS writes it or as Atom does. One without a zone is taken for UTC."""
     text = text.strip()
@@ -109,10 +116,10 @@ def _when(text: str) -> datetime | None:
     try:
         when = parsedate_to_datetime(text)
     except (TypeError, ValueError):
-        try:
-            when = datetime.fromisoformat(text)
-        except ValueError:
-            return None
+        # Science breaks its dates over three lines: the day, the hour and the zone.
+        when = _iso(text) or _iso("".join(text.split()))
+    if when is None:
+        return None
     return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
 
 
