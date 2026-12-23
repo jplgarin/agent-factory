@@ -54,4 +54,4 @@ class FactCheck(SourceVerdict):
 
 class NewsGrouping(Grouping):
     """What the news grouper answers: which of the numbered headlines report the same
-    event. Numbers and no text. Code decides what is told (docs/NEWS.md)."""
+    event, and which matter most. Numbers and no text. Code decides what is told (docs/NEWS.md)."""

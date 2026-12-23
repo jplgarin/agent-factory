@@ -34,6 +34,8 @@ MAX_STORIES = 12
 # A group larger than this is not one story: it is a model that put everything together.
 MAX_GROUP = 15
 MAX_GROUPS = 60
+# How many items the grouper may say matter most.
+MAX_PICKS = 24
 
 GROUP_BUDGET = Budget(max_steps=3, max_tokens=40_000, max_cost_usd=Decimal("0.08"), timeout_s=180)
 
@@ -94,10 +96,12 @@ class Group(_Model):
 
 
 class Grouping(_Model):
-    """What the grouper answers: the items that belong together. Numbers and no text, so
-    there is nothing in its answer for a headline to have put there."""
+    """What the grouper answers: the items that belong together, and those that matter
+    most, the first of them first. Numbers and no text, so there is nothing in its answer
+    for a headline to have put there."""
 
     stories: tuple[Group, ...] = Field(default=(), max_length=MAX_GROUPS)
+    matters: tuple[int, ...] = Field(default=(), max_length=2 * MAX_PICKS)
 
 
 class Story(_Model):
@@ -111,6 +115,9 @@ class Story(_Model):
     outlets: tuple[str, ...] = Field(min_length=1)
     # Where the item whose words are shown stands in its feed.
     place: int = Field(default=0, ge=0)
+    # Where the grouper put it among those that matter most, the first being 0. None if it
+    # did not name it.
+    pick: int | None = Field(default=None, ge=0)
     newest: AwareDatetime
     # Everything that was grouped into it. None of these is told again.
     items: tuple[Item, ...] = Field(min_length=1)

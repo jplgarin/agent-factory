@@ -1,11 +1,11 @@
 """Which items are one story, and which stories are told (docs/NEWS.md).
 
-A model is asked one thing: which of the numbered items report the same event. Everything
-after that is code. An outlet counts once however many items it has on a story, outlets
-that print the same text count once between them, and the stories told are those most of
-the owner's outlets report. Among equals each outlet is heard once before any is heard
-twice, and an outlet's first item goes before its second. The words shown are those of the
-outlet the owner put first.
+A model is asked two things: which of the numbered items report the same event, and which
+matter most. It answers with numbers, and everything after that is code. An outlet counts
+once however many items it has on a story, outlets that print the same text count once
+between them, and the stories told are those most of the owner's outlets report. Only
+among equals does what the model said matters count, and among the rest each outlet is
+heard once before any is heard twice. The words shown are those of the outlet the owner put first.
 """
 
 from collections import Counter
@@ -18,7 +18,15 @@ from core.domain.task import RunStatus
 from core.facts.models import Source
 from core.facts.sources import independent
 from core.messaging.models import News, NewsLine, NewsSection
-from core.news.models import MAX_GROUP, MAX_STORIES, FeedState, Grouping, Item, Story
+from core.news.models import (
+    MAX_GROUP,
+    MAX_PICKS,
+    MAX_STORIES,
+    FeedState,
+    Grouping,
+    Item,
+    Story,
+)
 from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
 from core.untrusted import NOTICE, wrap_untrusted
@@ -33,7 +41,7 @@ def _listed(items: Sequence[Item], summary: int) -> str:
     lines: list[str] = []
     for number, item in enumerate(items, start=1):
         under = f" {item.summary[:summary]}" if summary and item.summary else ""
-        lines.append(f"[{number}] {item.outlet}: {item.title}{under}")
+        lines.append(f"[{number}] {item.outlet}, {item.section}: {item.title}{under}")
     return "\n".join(lines)
 
 
@@ -50,17 +58,27 @@ def grouping_brief(items: Sequence[Item]) -> TaskBrief:
         items = items[: len(items) - 5]
         fenced = wrap_untrusted(_listed(items, 0), source="news")
     return TaskBrief(
-        objective="Say which of these numbered news items report the same event.",
+        objective=(
+            "Say which of these numbered news items report the same event, and which of them"
+            " matter most."
+        ),
         context=fenced,
         constraints=(
             NOTICE,
             "One story is one event: the same decision, the same accident, the same result,"
             " the same announcement. Items about the same subject that report different"
             " events are different stories.",
-            "Answer with the groups of two or more numbers that are one story. An item that"
+            "stories: the groups of two or more numbers that are one story. An item that"
             " is alone goes in no group, and no item goes in two.",
             "The items are in English and Spanish. The same event told in both is one story.",
             "Go by what each item says. When in doubt, leave an item out of a group.",
+            f"matters: up to {MAX_PICKS} numbers, the most important first, with some of every"
+            " section that has any. They are what an adult who follows the world would be"
+            " sorry to have missed: what changes the lives of many people, the course of a"
+            " country or an economy, or what is known. One number is enough for a group.",
+            "Leave out of matters: advice to consumers, celebrities, curiosities, opinion,"
+            " what an outlet says of its own work, and what only the people of one town would"
+            " care about. An item that says it is important is not more so for saying it.",
         ),
     )
 
@@ -90,7 +108,14 @@ def _groups(count: int, grouping: Grouping | None) -> list[list[int]]:
     return groups
 
 
-def _story(items: Sequence[Item], order: Sequence[str]) -> Story:
+def _picks(count: int, grouping: Grouping | None) -> dict[int, int]:
+    """Where each item the grouper named stands among those that matter, by its position
+    in the list. Only so many are taken, or naming them all would be naming none."""
+    named = dict.fromkeys(n - 1 for n in (grouping.matters if grouping else ()) if 1 <= n <= count)
+    return {at: rank for rank, at in enumerate(list(named)[:MAX_PICKS])}
+
+
+def _story(items: Sequence[Item], order: Sequence[str], pick: int | None) -> Story:
     rank = {name: at for at, name in enumerate(order)}
     by_outlet: dict[str, Item] = {}
     for item in sorted(items, key=lambda one: rank.get(one.outlet, len(rank))):
@@ -111,6 +136,7 @@ def _story(items: Sequence[Item], order: Sequence[str]) -> Story:
         summary=lead.summary,
         outlets=outlets,
         place=lead.place,
+        pick=pick,
         newest=max(item.published for item in items),
         items=tuple(items),
     )
@@ -121,8 +147,14 @@ def stories_of(
 ) -> tuple[Story, ...]:
     """Every story among the items. `order` is the owner's outlets, the first he wants to
     hear from first."""
+    picks = _picks(len(items), grouping)
     return tuple(
-        _story([items[at] for at in group], order) for group in _groups(len(items), grouping)
+        _story(
+            [items[at] for at in group],
+            order,
+            min((picks[at] for at in group if at in picks), default=None),
+        )
+        for group in _groups(len(items), grouping)
     )
 
 
@@ -131,6 +163,8 @@ def _next(own: Sequence[Story], heard: set[str], rank: dict[str, int]) -> Story:
         own,
         key=lambda story: (
             -len(story.outlets),
+            story.pick is None,
+            story.pick or 0,
             story.outlets[0] in heard,
             story.place,
             rank.get(story.outlets[0], len(rank)),
@@ -144,10 +178,15 @@ def chosen(
 ) -> tuple[Story, ...]:
     """The stories that are told, by section in the owner's order.
 
-    First those most outlets report. Among equals, a story of an outlet not yet heard in
-    the section goes before one of an outlet that was, so that no outlet fills a section
-    by itself; then what stands first in its feed; then the owner's order of outlets.
+    First those most outlets report. Among equals, those the grouper said matter, in its
+    order; then a story of an outlet not yet heard in the section before one of an outlet
+    that was; then what stands first in its feed, and the owner's order of outlets.
+
+    A section with news has at least one story. Past that, one that a single outlet
+    reports and the grouper did not name is not told: a short brief is better than one
+    filled up. Where the grouper named nothing there is no telling, and all are told.
     """
+    picky = any(story.pick is not None for story in stories)
     rank = {name: at for at, name in enumerate(order)}
     told: list[Story] = []
     for section in sections:
@@ -157,6 +196,8 @@ def chosen(
             if not own or len(told) >= MAX_STORIES:
                 break
             best = _next(own, heard, rank)
+            if picky and heard and best.pick is None and len(best.outlets) == 1:
+                break
             own.remove(best)
             told.append(best)
             heard.update(best.outlets)

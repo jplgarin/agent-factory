@@ -187,7 +187,8 @@ def test_the_news_grouper_can_only_answer_with_numbers() -> None:
     assert load_output_models((grouper,))[grouper.output_schema] is NewsGrouping
     assert grouper.budgets == GROUP_BUDGET
     assert {name: field.annotation for name, field in NewsGrouping.model_fields.items()} == {
-        "stories": tuple[Group, ...]
+        "stories": tuple[Group, ...],
+        "matters": tuple[int, ...],
     }
     assert {name: field.annotation for name, field in Group.model_fields.items()} == {
         "items": tuple[int, ...]
