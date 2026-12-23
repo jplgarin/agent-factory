@@ -15,6 +15,7 @@ else's mail cannot write to the owner however it is talked into trying.
 """
 
 from datetime import date
+from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated
 
@@ -134,5 +135,48 @@ class News(_Model):
     feeds_silent: int = Field(default=0, ge=0)
 
 
+MarketName = Annotated[str, StringConstraints(min_length=1, max_length=40)]
+
+
+class MarketLine(_Model):
+    """One close: a name, a number and what it did since the close before it."""
+
+    name: MarketName
+    value: Decimal = Field(allow_inf_nan=False)
+    # How many decimals it is quoted with, and what it is counted in, if that needs saying.
+    decimals: int = Field(ge=0, le=6)
+    unit: str = Field(default="", max_length=30)
+    change_pct: Decimal = Field(allow_inf_nan=False)
+    # The day it is the close of. Said on the line when it is not the day of the message.
+    day: date
+
+
+class MarketSection(_Model):
+    name: str = Field(min_length=1, max_length=30)
+    lines: tuple[MarketLine, ...] = Field(min_length=1, max_length=20)
+
+
+class MarketOrigin(_Model):
+    """Where some of the figures come from and what they are worth, in our own words."""
+
+    says: str = Field(min_length=1, max_length=160)
+    names: tuple[MarketName, ...] = Field(min_length=1, max_length=20)
+
+
+class Markets(_Model):
+    """How the markets closed (docs/MARKETS.md).
+
+    Numbers, days, and this system's own words. Nothing in it was written by a model or by
+    whoever publishes a figure.
+    """
+
+    day: date
+    sections: tuple[MarketSection, ...] = Field(min_length=1, max_length=6)
+    origins: tuple[MarketOrigin, ...] = Field(min_length=1, max_length=8)
+    # What the owner asked for and is not told this time, because it could not be read or
+    # did not agree with its check.
+    left_out: tuple[MarketName, ...] = Field(default=(), max_length=20)
+
+
 # What a channel can be asked to carry.
-Message = Brief | Fact | News
+Message = Brief | Fact | News | Markets

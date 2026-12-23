@@ -18,23 +18,38 @@ TIMEOUT_S = 15.0
 MAX_BYTES = 3_000_000
 MAX_HOPS = 3
 OK = 200
-HEADERS = {
-    # Said plainly: this is one person's reader, and an outlet may refuse it.
-    "User-Agent": "agent-factory/1.0 (personal feed reader)",
-    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml",
-}
+# Said plainly: this is one person's reader, and an outlet may refuse it.
+USER_AGENT = "agent-factory/1.0 (personal feed reader)"
+ACCEPT = "application/rss+xml, application/atom+xml, application/xml, text/xml"
 
 
 class HttpFeeds:
-    def __init__(self, http: httpx.AsyncClient) -> None:
+    """What the markets are read with as well, which are other documents of the same web
+    (integrations/markets/sources.py)."""
+
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        accept: str = ACCEPT,
+        max_bytes: int = MAX_BYTES,
+        timeout_s: float = TIMEOUT_S,
+    ) -> None:
         self._http = http
+        self._headers = {"User-Agent": USER_AGENT, "Accept": accept}
+        self._max_bytes = max_bytes
+        self._timeout_s = timeout_s
 
     async def read(self, url: str) -> Fetched:
         site = site_of(url)
         try:
             for _ in range(MAX_HOPS + 1):
                 async with self._http.stream(
-                    "GET", url, headers=HEADERS, follow_redirects=False, timeout=TIMEOUT_S
+                    "GET",
+                    url,
+                    headers=self._headers,
+                    follow_redirects=False,
+                    timeout=self._timeout_s,
                 ) as response:
                     if response.is_redirect:
                         onward = urljoin(url, response.headers.get("location", ""))
@@ -48,7 +63,7 @@ class HttpFeeds:
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
                         body += chunk
-                        if len(body) > MAX_BYTES:
+                        if len(body) > self._max_bytes:
                             return Fetched(problem="too_large")
                     return Fetched(body=bytes(body))
         except httpx.TimeoutException:
