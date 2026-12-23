@@ -73,6 +73,11 @@ class WorkerSettings(Settings):
     # space has no Telegram channel and says nothing through one. It is never logged and
     # never leaves the worker.
     telegram_token: SecretStr | None = None
+    # The keys the markets are read with (docs/MARKETS.md), each free and each optional.
+    # Without one, what that source publishes is not told, or not checked and so not told.
+    eodhd_api_key: SecretStr | None = None
+    fred_api_key: SecretStr | None = None
+    eia_api_key: SecretStr | None = None
     # A folder of the owner's computer that reports are written into (the job
     # applications, SPEC 5.4). Without one no report is written.
     reports_dir: Path | None = None
@@ -88,6 +93,9 @@ class WorkerSettings(Settings):
         "google_client_secret",
         "icloud_app_password",
         "telegram_token",
+        "eodhd_api_key",
+        "fred_api_key",
+        "eia_api_key",
         "reports_dir",
         mode="before",
     )

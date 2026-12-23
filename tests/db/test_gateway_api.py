@@ -68,6 +68,7 @@ from apps.worker.mailbox_messages import (
     MailboxAuthBegun,
     MailboxAuthResult,
 )
+from apps.worker.markets_messages import ListMarkets, MarketsListed, TellMarkets
 from apps.worker.messages import ApprovalDecision, RunRequest
 from apps.worker.messaging_messages import (
     BriefSent,
@@ -157,6 +158,10 @@ class FakeRuns:
         self.facts_made: list[MakeFact] = []
         self.facts_on = True
         self.fact_under_way = False
+        self.markets_asked: list[ListMarkets] = []
+        self.markets_told: list[TellMarkets] = []
+        self.markets_on = True
+        self.markets_under_way = False
         self.news_asked: list[ListNews] = []
         self.news_made: list[MakeNews] = []
         self.feeds_asked: list[ReadFeeds] = []
@@ -350,6 +355,16 @@ class FakeRuns:
         self.feeds_asked.append(request)
         return FeedsRead(space=request.space, configured=True)
 
+    async def list_markets(self, request: ListMarkets) -> MarketsListed:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.markets_asked.append(request)
+        return MarketsListed(space=request.space, configured=self.markets_on, shadow=True)
+
+    async def tell_markets(self, request: TellMarkets) -> bool:
+        self.markets_told.append(request)
+        return not self.markets_under_way
+
     async def read_spend(self, request: SpendRequest) -> SpendRead:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -498,6 +513,8 @@ ROUTES = [
     ("GET", "/news"),
     ("POST", "/news"),
     ("GET", "/news/feeds"),
+    ("GET", "/markets"),
+    ("POST", "/markets"),
     ("GET", "/jobs"),
     ("GET", "/audit/verify"),
     ("GET", "/status"),
@@ -2092,6 +2109,36 @@ async def test_news_asked_for_now_is_started_and_not_waited_for(api: Api) -> Non
     started = await api.post("/news", space=Space.PERSONAL)
     assert (started.status_code, started.json()) == (202, {"started": True})
     assert api.runs[Space.PERSONAL].news_made == [MakeNews(space=Space.PERSONAL)]
+
+
+async def test_the_markets_are_asked_of_the_spaces_own_worker(api: Api) -> None:
+    read = await api.get("/markets?limit=2", space=Space.PERSONAL)
+    assert (read.status_code, read.json()["shadow"]) == (200, True)
+    assert api.runs[Space.PERSONAL].markets_asked == [ListMarkets(space=Space.PERSONAL, limit=2)]
+    assert api.runs[Space.SYNAPTION].markets_asked == []
+    started = await api.post("/markets", space=Space.PERSONAL)
+    assert (started.status_code, started.json()) == (202, {"started": True})
+    assert api.runs[Space.PERSONAL].markets_told == [TellMarkets(space=Space.PERSONAL)]
+    for limit in ("0", "11", "a"):
+        refused = await api.get(f"/markets?limit={limit}", space=Space.PERSONAL)
+        assert refused.status_code == 422
+
+
+async def test_the_markets_are_not_started_where_it_would_come_to_nothing(api: Api) -> None:
+    runs = api.runs[Space.PERSONAL]
+    runs.markets_under_way = True
+    busy = await api.post("/markets", space=Space.PERSONAL)
+    assert (busy.status_code, busy.json()["detail"]) == (409, "the markets are being told already")
+    runs.markets_on, runs.markets_told = False, []
+    off = await api.post("/markets", space=Space.PERSONAL)
+    assert (off.status_code, off.json()["detail"]) == (409, "the markets are switched off")
+    assert runs.markets_told == []
+    runs.fail = True
+    for away in (
+        await api.post("/markets", space=Space.PERSONAL),
+        await api.get("/markets", space=Space.PERSONAL),
+    ):
+        assert away.status_code == 503
 
 
 async def test_news_is_not_started_where_it_would_come_to_nothing(api: Api) -> None:

@@ -130,6 +130,15 @@ the outlets and the feeds of each, the sections, the hours, and a shadow mode of
 The addresses in it are the only ones the worker asks for, and `af news feeds` says which
 of them answer. The one agent needs its prompt, `prompts/news_grouper.md`.
 
+## How the markets closed
+
+The personal space can tell its owner how the markets closed, from Tuesday to Saturday. It
+is off unless a file `markets.yaml`, next to `messaging.yaml`, says `enabled: true`
+(docs/MARKETS.md). It holds the hour, what is told, and a shadow mode of its own. Where a
+figure is read from and how it is checked is in code. The three keys it uses are secrets
+and are not here: they are `AF_EODHD_API_KEY_PERSONAL`, `AF_FRED_API_KEY_PERSONAL` and
+`AF_EIA_API_KEY_PERSONAL` in `.env`.
+
 ## Agent permissions
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private

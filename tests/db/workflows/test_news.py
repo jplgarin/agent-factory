@@ -261,6 +261,22 @@ async def test_a_feed_that_fails_does_not_stop_the_others(
     assert line.grouped is True
 
 
+async def test_a_feed_having_a_bad_moment_is_asked_once_more(
+    harness: Harness, mail_auth: MailAuth
+) -> None:
+    switch_on(mail_auth)
+    mail_auth.feeds.documents |= {
+        ALPHA: [b"<html><body>Busy</body></html>", rss("A bridge opens")],
+        # Asked twice and no more, and one that says no is asked once.
+        BETA: ["http_503", "unreachable"],
+        GAMMA: ["http_403"],
+    }
+    gathered = await mail_auth.news.gather(Gather(space=harness.space))
+    assert [feed.problem for feed in gathered.feeds] == [None, "unreachable", "http_403"]
+    assert [item.title for item in gathered.items] == ["A bridge opens"]
+    assert sorted(mail_auth.feeds.asked) == [ALPHA, ALPHA, BETA, BETA, GAMMA]
+
+
 async def test_a_feed_that_does_not_answer_in_time_is_given_up(
     harness: Harness, mail_auth: MailAuth, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -43,7 +43,7 @@ from apps.worker.news_messages import (
     Start,
 )
 from core.domain.space import Space
-from core.news.feeds import FeedReader
+from core.news.feeds import FeedReader, worth_another_try
 from core.news.items import gathered, items_of
 from core.news.models import MAX_AGE, FeedRef, FeedState, Item
 from core.news.rss import NotAFeedError, parse
@@ -61,6 +61,8 @@ log = structlog.get_logger(__name__)
 # How long all the feeds together may take, and how many are read at a time.
 GATHER_LIMIT_S = 60.0
 AT_A_TIME = 6
+# How long a feed that failed is left alone before it is asked once more.
+PAUSE_S = 3.0
 # How far back what was told is remembered: longer than an item stays news.
 REMEMBERED = MAX_AGE + timedelta(days=2)
 TIMED_OUT = "timed_out"
@@ -79,12 +81,14 @@ class NewsActivities:
         news: Callable[[], News],
         feeds: FeedReader,
         now: Callable[[], datetime] = _utc_now,
+        pause_s: float = PAUSE_S,
     ) -> None:
         self.space = space
         self.engine = engine
         self.feeds = feeds
         self._news = news
         self._now = now
+        self._pause_s = pause_s
 
     def all(self) -> list[Callable[..., object]]:
         return [self.begin, self.gather, self.finish, self.listed, self.feeds_read]
@@ -107,6 +111,15 @@ class NewsActivities:
             return OFF
 
     async def _read(self, feed: FeedRef, now: datetime) -> tuple[tuple[Item, ...], FeedState]:
+        """One feed, asked for once more if it answered as a site does that is having a bad
+        moment. Without that, a minute of trouble takes a section out of the day's news."""
+        found, state = await self._read_once(feed, now)
+        if not worth_another_try(state.problem):
+            return found, state
+        await asyncio.sleep(self._pause_s)
+        return await self._read_once(feed, now)
+
+    async def _read_once(self, feed: FeedRef, now: datetime) -> tuple[tuple[Item, ...], FeedState]:
         fetched = await self.feeds.read(feed.url)
         problem = fetched.problem
         if fetched.body is not None:

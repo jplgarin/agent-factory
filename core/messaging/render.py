@@ -11,12 +11,16 @@ provider with the whole message. So the holes are squeezed by code before they a
 over, and a value that cannot be squeezed to fit is cut.
 """
 
+from datetime import date
+
 from core.messaging.models import (
     MAX_LINE_CHARS,
     MAX_MESSAGE_CHARS,
     MAX_OUTLETS_NAMED,
     Brief,
     Fact,
+    MarketLine,
+    Markets,
     Message,
     News,
     NewsLine,
@@ -70,6 +74,8 @@ def written_message(message: Message) -> str:
         return _written_fact(message)
     if isinstance(message, News):
         return _written_news(message)
+    if isinstance(message, Markets):
+        return _written_markets(message)
     return _written_brief(message)
 
 
@@ -114,6 +120,29 @@ def _written_news(news: News) -> str:
     if len(whole) <= MAX_MESSAGE_CHARS:
         return whole
     return _news(news, summaries=False)[:MAX_MESSAGE_CHARS]
+
+
+def market_line(line: MarketLine, day: date) -> str:
+    """One close, with its day if it is not `day`."""
+    unit = f" {one_line(line.unit)}" if line.unit else ""
+    # Rounded first, so that what rounds to nothing is not written as minus nothing.
+    change = round(line.change_pct, 2) or abs(line.change_pct) * 0
+    said = f"{one_line(line.name)}: {line.value:,.{line.decimals}f}{unit} ({change:+.2f}%)"
+    return said if line.day == day else f"{said}, close of {line.day.isoformat()}"
+
+
+def _written_markets(markets: Markets) -> str:
+    lines = [f"Markets, close of {markets.day.isoformat()}."]
+    for section in markets.sections:
+        lines += ["", one_line(section.name).upper()]
+        lines += [market_line(line, markets.day) for line in section.lines]
+    lines += ["", "Where each figure comes from:"]
+    for origin in markets.origins:
+        says = one_line(origin.says, limit=len(origin.says))
+        lines.append(f"- {', '.join(one_line(name) for name in origin.names)}: {says}")
+    if markets.left_out:
+        lines += ["", f"Not told today: {', '.join(markets.left_out)}. Why: af markets"]
+    return "\n".join(lines)[:MAX_MESSAGE_CHARS]
 
 
 def _written_brief(brief: Brief) -> str:

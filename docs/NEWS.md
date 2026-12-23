@@ -132,6 +132,8 @@ new, so the example reads its `latest` feed. That one, and those of El País and
 answered later the same day. Science breaks its dates over several lines, which this
 reader now takes. An outlet moves or closes a feed without telling anybody, so
 `af news feeds` is the test, and it is the first thing to run after copying the file.
+A feed that does not answer, answers with an error of its own, or gives a page in place of
+its feed is asked once more a few seconds later. Nature did the last of these one afternoon.
 
 Some outlets cannot be read this way at all. Reuters and the Associated Press closed
 their public feeds, Agence France-Presse has none, CNN's still answer with stories
@@ -170,5 +172,3 @@ within four hours. After that it is left: the next one has newer news.
   model does as well.
 - **Links.** Whether the message should carry the address of each article is the owner's
   to decide. It is in the record either way.
-- **The markets.** The indices of the day are another producer with another source, and
-  not a feed of headlines.

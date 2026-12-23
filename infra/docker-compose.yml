@@ -200,6 +200,10 @@ services:
       AF_GOOGLE_CLIENT_SECRET: ${AF_GOOGLE_CLIENT_SECRET_PERSONAL:-}
       AF_ICLOUD_APP_PASSWORD: ${AF_ICLOUD_APP_PASSWORD_PERSONAL:-}
       AF_TELEGRAM_TOKEN: ${AF_TELEGRAM_TOKEN_PERSONAL:-}
+      # The markets are the personal space's, and so are their keys (docs/MARKETS.md).
+      AF_EODHD_API_KEY: ${AF_EODHD_API_KEY_PERSONAL:-}
+      AF_FRED_API_KEY: ${AF_FRED_API_KEY_PERSONAL:-}
+      AF_EIA_API_KEY: ${AF_EIA_API_KEY_PERSONAL:-}
       AF_MAIL_WINDOW_DAYS: ${AF_MAIL_WINDOW_DAYS_PERSONAL:-30}
       AF_REPORTS_DIR: /reports
     # Only this space's folder of the private configuration (ADR 0002).

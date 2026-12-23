@@ -91,6 +91,7 @@ The evaluation sets measure all of this and do not prove it away.
 | Google authorisation (refresh token) | Sealed in the database with a key only that space's worker holds; bound to its space, table and row. The gateway has no key and no grant on the table. Never logged ([MAILBOXES.md](MAILBOXES.md#secrets-in-the-database)) |
 | iCloud app-specific password | In `.env`, given only to that space's worker. Works for mail only and can be withdrawn at Apple at any time |
 | Anthropic key | One per space, in `.env`. Can be revoked in the console. The daily caps bound what a run of this system spends, not what a thief spends |
+| The keys the markets are read with | Three free ones, in `.env`, given to the personal space's worker only. They open price lists and nothing of the owner's. They travel in the address of a request, so no address of that kind is logged, recorded or returned ([MARKETS.md](MARKETS.md#what-a-source-can-do-to-the-owner)) |
 | Gateway tokens | One per space, compared in constant time. The gateway listens on the machine itself only ([GATEWAY.md](GATEWAY.md#who-is-calling)) |
 | Backup passphrase | Backups are sealed with scrypt and AES-256-GCM; a backup without the passphrase is noise ([BACKUP.md](BACKUP.md#how-a-file-is-sealed)) |
 

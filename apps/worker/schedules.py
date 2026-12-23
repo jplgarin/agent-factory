@@ -26,6 +26,7 @@ from temporalio.client import (
 )
 
 from apps.shared.facts import Facts
+from apps.shared.markets import Markets
 from apps.shared.messaging import ZONE, Messaging
 from apps.shared.news import News
 from apps.shared.space_config import ConfigFileError
@@ -35,6 +36,7 @@ from apps.worker.lost_runs_messages import LOST_RUNS_WORKFLOW, CloseLostRuns
 from apps.worker.mail_messages import SYNC_WORKFLOW, SyncMailbox
 from apps.worker.mail_sync import SYNCED_PROVIDERS, Mailboxes
 from apps.worker.mail_triage_messages import TRIAGE_WORKFLOW, TriageMailbox
+from apps.worker.markets_messages import MARKETS_SPACES, MARKETS_WORKFLOW, TellMarkets
 from apps.worker.messaging_messages import BRIEF_WORKFLOW, SendBrief
 from apps.worker.news_messages import NEWS_SPACES, NEWS_WORKFLOW, MakeNews
 from core.domain.space import Space
@@ -481,6 +483,64 @@ async def set_up_news_schedules(
     changes = await _reconcile(client, NEWS_SCHEDULE_PREFIX, wanted, first_at_once=False)
     log.info(
         "news_schedules_ready",
+        created=changes.created,
+        updated=changes.updated,
+        removed=changes.removed,
+    )
+    return changes
+
+
+MARKETS_SCHEDULE_PREFIX = "owner-markets-"
+MARKETS_SCHEDULE_ID = f"{MARKETS_SCHEDULE_PREFIX}0"
+MARKETS_WORKFLOW_TIMEOUT = timedelta(minutes=10)
+# Like the news: yesterday's close is as good at noon as at half past eight.
+MARKETS_CATCHUP_WINDOW = timedelta(hours=4)
+# From Tuesday to Saturday, Sunday being 0: the morning after each day the markets open.
+MARKETS_DAYS = ScheduleRange(2, 6)
+
+
+def markets_schedule(space: Space, at: time) -> Schedule:
+    return Schedule(
+        action=ScheduleActionStartWorkflow(
+            MARKETS_WORKFLOW,
+            TellMarkets(space=space, slot=0),
+            id=MARKETS_SCHEDULE_ID,
+            task_queue=space.task_queue,
+            execution_timeout=MARKETS_WORKFLOW_TIMEOUT,
+        ),
+        spec=ScheduleSpec(
+            calendars=[
+                ScheduleCalendarSpec(
+                    hour=[ScheduleRange(at.hour)],
+                    minute=[ScheduleRange(at.minute)],
+                    day_of_week=[MARKETS_DAYS],
+                )
+            ],
+            time_zone_name=ZONE,
+        ),
+        policy=SchedulePolicy(
+            overlap=ScheduleOverlapPolicy.SKIP,
+            catchup_window=MARKETS_CATCHUP_WINDOW,
+        ),
+    )
+
+
+async def set_up_markets_schedule(
+    client: Client, space: Space, markets: Callable[[], Markets]
+) -> ScheduleChanges | None:
+    """Make the space's markets have their schedule, or none where they are switched off.
+    A file that cannot be read changes nothing."""
+    if space not in MARKETS_SPACES:
+        return None
+    try:
+        settings = markets()
+    except ConfigFileError as error:
+        log.error("markets_unreadable", problem=str(error))
+        return None
+    wanted = {MARKETS_SCHEDULE_ID: markets_schedule(space, settings.at)} if settings.enabled else {}
+    changes = await _reconcile(client, MARKETS_SCHEDULE_PREFIX, wanted, first_at_once=False)
+    log.info(
+        "markets_schedule_ready",
         created=changes.created,
         updated=changes.updated,
         removed=changes.removed,

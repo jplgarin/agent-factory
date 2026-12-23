@@ -1,0 +1,30 @@
+# How the markets closed, told in the morning (docs/MARKETS.md). Without this file, or with
+# `enabled: false`, nothing is asked and nothing is told.
+#
+# No model has a part in it. Each figure has its source and its check fixed in code, and one
+# that does not agree with its check is not told.
+
+enabled: false
+
+# A shadow mode of the markets alone. While it is on they are read and recorded, and not
+# sent, whatever messaging.yaml says. `af markets` shows them.
+shadow: true
+
+# When, in London time, from Tuesday to Saturday: the morning after each day the markets
+# open. A change here needs `make up`; the rest of this file is read every time.
+at: "08:30"
+
+# What is told, in this order within each section. Take out what you do not want.
+show:
+  - sp500
+  - nasdaq
+  - nikkei225
+  - ibex35
+  - eurostoxx50
+  - gold
+  - brent
+  - eurusd
+  - gbpusd
+  - eurgbp
+  - usdjpy
+  - bitcoin

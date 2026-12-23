@@ -44,6 +44,8 @@ def test_redacts_secret_keys_at_any_depth() -> None:
         "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl",
         "telegram 123456789:FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK",
         "POST https://api.telegram.org/bot123456789:FAKE-FAKE_FAKEFAKEFAKEFAKEFAKEFAKEFA/sendMessage",
+        "GET https://eodhd.com/api/eod/GSPC.INDX?api_token=FAKE.FAKE123&fmt=json",
+        "GET https://api.eia.gov/v2/?length=5&api_key=FAKEFAKE",
     ],
 )
 def test_redacts_token_shaped_values_under_ordinary_keys(text: str) -> None:
