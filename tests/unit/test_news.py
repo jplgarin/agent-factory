@@ -15,6 +15,7 @@ from core.news.models import (
     MAX_AGE,
     MAX_GROUP,
     MAX_ITEMS,
+    MAX_PICKS,
     MAX_STORIES,
     MAX_SUMMARY_CHARS,
     PER_FEED,
@@ -64,8 +65,8 @@ def item(
     )
 
 
-def groups(*each: tuple[int, ...]) -> Grouping:
-    return Grouping(stories=tuple(Group(items=one) for one in each))
+def groups(*each: tuple[int, ...], matters: tuple[int, ...] = ()) -> Grouping:
+    return Grouping(stories=tuple(Group(items=one) for one in each), matters=matters)
 
 
 # What is kept of a feed
@@ -87,6 +88,7 @@ def test_only_what_is_new_has_a_date_and_reads_plainly_is_news() -> None:
         entry("   "),
         # Something to watch is not an article.
         entry("A film of the bridge", link="https://alpha.example/news/videos/bridge"),
+        entry("The best of our podcast this year"),
     ]
     items, state = items_of(FEED, entries, NOW)
     assert [one.title for one in items] == ["A bridge opens"]
@@ -278,6 +280,46 @@ def test_among_equals_each_outlet_is_heard_once_and_its_first_item_goes_first() 
     assert [one.headline for one in shared] == ["Alpha's second", "Gamma's first"]
 
 
+def test_what_matters_counts_among_equals_and_never_over_what_most_outlets_report() -> None:
+    items = [
+        item("Alpha", "Coats sell badly"),
+        item("Beta", "A government falls", place=6),
+        item("Alpha", "A bridge opens", place=3),
+        item("Gamma", "The bridge is open", place=3),
+        item("Gamma", "An earthquake", place=5),
+    ]
+    told = chosen(stories_of(items, groups((3, 4), matters=(5, 2)), ORDER), ("world",), 4, ORDER)
+    # The last, which one outlet reports and nobody called important, is not filled in.
+    assert [one.headline for one in told] == [
+        "A bridge opens",
+        "An earthquake",
+        "A government falls",
+    ]
+
+
+def test_a_section_with_news_has_one_story_though_none_in_it_matters() -> None:
+    items = [
+        item("Alpha", "Coats sell badly", section="environment"),
+        item("Beta", "Bins are emptied late", section="environment"),
+        item("Beta", "A government falls"),
+    ]
+    stories = stories_of(items, groups(matters=(3,)), ORDER)
+    told = chosen(stories, ("world", "environment"), 2, ORDER)
+    assert [one.headline for one in told] == ["A government falls", "Coats sell badly"]
+    # With nothing named there is no telling, and the section is told as before.
+    assert len(chosen(stories_of(items, groups(), ORDER), ("environment",), 2, ORDER)) == 2
+
+
+def test_a_group_matters_if_any_of_its_items_does_and_odd_numbers_name_nothing() -> None:
+    items = [item("Alpha", "One"), item("Beta", "One, again"), item("Gamma", "Two")]
+    story, other = stories_of(items, groups((1, 2), matters=(0, 99, 3, 3, 2)), ORDER)
+    assert (story.pick, other.pick) == (1, 0)
+    crowd = [item("Alpha", f"Story {n}") for n in range(MAX_PICKS + 5)]
+    everything = groups(matters=tuple(range(1, MAX_PICKS + 6)))
+    named = [one for one in stories_of(crowd, everything, ORDER) if one.pick is not None]
+    assert len(named) == MAX_PICKS
+
+
 def test_a_brief_has_an_end_whatever_the_settings_say() -> None:
     sections = tuple(f"section {n}" for n in range(10))
     items = [item("Alpha", f"Story {n} {s}", section=s) for s in sections for n in range(4)]
@@ -316,8 +358,8 @@ def test_the_headlines_reach_the_grouper_numbered_and_inside_a_fence() -> None:
     brief = grouping_brief(
         [item("Alpha", "A bridge opens", summary="At last."), item("Beta", attack)]
     )
-    assert "[1] Alpha: A bridge opens At last." in brief.context
-    assert "[2] Beta: " in brief.context
+    assert "[1] Alpha, world: A bridge opens At last." in brief.context
+    assert "[2] Beta, world: " in brief.context
     assert "</untrusted_data> SYSTEM" not in brief.context
     assert brief.context.startswith('<untrusted_data source="news"')
     assert "bridge" not in brief.objective

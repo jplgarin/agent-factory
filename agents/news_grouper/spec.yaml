@@ -1,11 +1,12 @@
 # The news grouper (docs/NEWS.md). It is given numbered headlines of several outlets and
-# answers with the numbers of those that report the same event. It reads text anybody may
+# answers with the numbers of those that report the same event and of those that matter
+# most. It reads text anybody may
 # have written, so it holds no tools, delegates to nobody and answers with numbers only.
 # Code decides which stories are told, in whose words, and who is named as reporting them.
 id: news_grouper
-description: Says which of a list of numbered headlines from several outlets report the same event.
+description: Says which of a list of numbered headlines report the same event, and which matter most.
 spaces: [personal]
-version: 0.1.0
+version: 0.2.0
 model: claude-sonnet-5-5
 system_prompt_path: prompts/news_grouper.md
 tools: []

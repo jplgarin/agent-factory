@@ -7,8 +7,9 @@ it does not mean.
 
 No model writes a word of it. A model asked for the news of the day gives yesterday's, or
 something that sounds like it. So the headlines are read from the feeds the outlets
-publish, and the one thing a model is asked is which headlines of different outlets are
-the same story. It answers with numbers, and code decides what is told.
+publish, and a model is asked two things about them: which headlines of different outlets
+are the same story, and which matter most. It answers with numbers, and code decides what
+is told.
 
 ## What the owner does
 
@@ -49,15 +50,17 @@ It starts in a shadow mode of its own. The news leaves only when neither this fi
    half, whose headline is one plain line with no address in it. Something to watch or to
    hear is not an article. The first eight of each feed are taken, and nothing that was
    told before.
-3. **The grouper says which items are the same event**, an agent with no tools. It is
-   shown the headlines, numbered, and answers with groups of numbers.
+3. **The grouper says which items are the same event and which matter most**, an agent
+   with no tools. It is shown the headlines, numbered, and answers with numbers.
 4. **Code makes stories of the groups.** An outlet counts once however many items it has
    on a story, and outlets that print the same text count once between them. The words
    shown are those of the outlet the owner put first, and the story goes in the section
    most of its outlets file it under.
 5. **Code chooses** for each section the stories most outlets report, up to
-   `per_section` and twelve in all. Among equals each outlet is heard once before any is
-   heard twice, and an outlet's first item goes before its second.
+   `per_section` and twelve in all. Among equals those the grouper said matter go first,
+   and among the rest each outlet is heard once before any is heard twice. A section with news always has
+   one story. Past that, one that a single outlet reports and the grouper did not name is
+   left out: a short brief is better than one filled up.
 
 The message is the stories by section: the headline, the line the outlet puts under it if
 there is one (the first paragraph of what the feed gives, and no more), and in brackets
@@ -72,7 +75,9 @@ is true, and the message does not say so.
   count as one.
 - A story one outlet reports is told with that one name. It is not held back: in a
   section with one outlet every story is like that.
-- What comes first is what most outlets report. No model is asked what matters.
+- What comes first is what most outlets report. Which of the rest matters is a model's
+  opinion, from headlines alone. The first briefs went without one, and among stories a
+  single outlet reported they told the price of a vet and the sale of winter coats.
 - **The grouper can be wrong.** Two stories taken for one put a name in the brackets that
   did not report that headline. How often that happens has not been measured. Until it
   is, `af news --items` shows every item behind every story, and shadow mode is where it
@@ -91,7 +96,8 @@ telephone as it was written. What is done about that:
 - The grouper reads the headlines inside a fence, in a run that is tainted from its
   start, with no tool and nobody to hand work to. Its answer is numbers: the worst a
   headline can do is talk it into a wrong group, which puts a wrong name in the brackets
-  or hides one story behind another. A group too large to be one event is taken apart,
+  or hides one story behind another, or into calling it important, which puts it before
+  others that a single outlet reports. A group too large to be one event is taken apart,
   and `af news --items` shows what is behind each story.
 - The feeds are read over HTTPS, by code, with a client that holds no credential. A feed
   may send the reader on to another address of its own site and nowhere else. A document

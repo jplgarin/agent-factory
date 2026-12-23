@@ -39,6 +39,7 @@ _PARAGRAPH_END = re.compile(
 )
 # What an outlet files next to its articles and is not one: something to watch or hear.
 _NOT_ARTICLES = frozenset({"video", "videos", "av", "audio", "podcast", "podcasts"})
+_NOT_ARTICLE_TITLE = re.compile(r"\bpodcasts?\b", re.IGNORECASE)
 STALE = "stale"
 EMPTY = "empty"
 UNDATED = "undated"
@@ -97,8 +98,10 @@ def _address(link: str) -> str:
     return link if plain_page and len(link) <= MAX_URL_CHARS else ""
 
 
-def _is_article(link: str) -> bool:
-    return _NOT_ARTICLES.isdisjoint(urlsplit(link).path.lower().split("/"))
+def _is_article(entry: Entry) -> bool:
+    if _NOT_ARTICLE_TITLE.search(entry.title):
+        return False
+    return _NOT_ARTICLES.isdisjoint(urlsplit(entry.link).path.lower().split("/"))
 
 
 def _are_labels(items: Sequence[Item]) -> bool:
@@ -120,7 +123,7 @@ def items_of(
         when = entry.published
         if when is None or not now - MAX_AGE <= when <= now + CLOCK_SLACK:
             continue
-        if not _is_article(entry.link):
+        if not _is_article(entry):
             continue
         title = _headline(entry.title)
         if title is None:
