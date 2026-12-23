@@ -61,6 +61,9 @@ class Item(_Model):
     # Where the outlet says the article is. Kept for the record and never opened.
     url: str = Field(default="", max_length=MAX_URL_CHARS)
     published: AwareDatetime
+    # Where it stands among the news of its feed, the first being 0. An outlet puts first
+    # what it thinks matters most, or what is newest.
+    place: int = Field(default=0, ge=0)
 
     @property
     def key(self) -> str:
@@ -77,7 +80,9 @@ class FeedState(_Model):
     url: str
     # Why it gave nothing, as a fixed word. None if it was read.
     problem: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*$", max_length=40)
-    # How many of its items are new enough to be news, and when its newest was published.
+    # How many items it lists, how many of them are new enough to be news, and when its
+    # newest was published.
+    listed: int = Field(default=0, ge=0)
     fresh: int = Field(default=0, ge=0)
     newest: AwareDatetime | None = None
 
@@ -104,6 +109,8 @@ class Story(_Model):
     # The outlets that report it, each counted once and copies of one text counted once,
     # in the owner's order.
     outlets: tuple[str, ...] = Field(min_length=1)
+    # Where the item whose words are shown stands in its feed.
+    place: int = Field(default=0, ge=0)
     newest: AwareDatetime
     # Everything that was grouped into it. None of these is told again.
     items: tuple[Item, ...] = Field(min_length=1)

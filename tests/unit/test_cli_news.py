@@ -113,16 +113,18 @@ def test_the_feeds_are_shown_one_by_one_with_why_one_gives_nothing() -> None:
             feed(),
             feed(outlet="Old", problem="stale", fresh=0, newest="2024-08-22T10:00:00Z"),
             feed(outlet="Odd", problem="http_500", fresh=0, newest=None),
+            feed(outlet="Bare", problem="undated", fresh=0, newest=None, listed=20),
         ],
     }
     code, out, _ = run(Gateway({FEEDS: (200, read)}), "news", "feeds")
     assert code == 0
-    assert out[0] == "1 of 3 feeds answer with news."
+    assert out[0] == "1 of 4 feeds answer with news."
+    assert "    none of the items it lists has a date this reader knows, 20 listed" in out
     assert "  Alpha  world  4 new, newest 2026-12-23 07:30" in out
     assert "  Old  world  NOTHING" in out
     assert any("older than a day and a half, newest 2024-08-22 10:00" in line for line in out)
     assert "    http_500" in out
-    assert out.count("    https://alpha.example/rss") == 2
+    assert out.count("    https://alpha.example/rss") == 3
     none = run(Gateway({FEEDS: (200, {"space": "personal", "configured": False})}), "news", "feeds")
     assert none[1][0].startswith("No feeds")
 

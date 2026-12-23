@@ -29,7 +29,8 @@ _UTF8_MARK = b"\xef\xbb\xbf"
 _ROOTS = frozenset({"rss", "rdf", "feed"})
 _TITLE = ("title",)
 _SUMMARY = ("description", "summary", "subtitle")
-_DATES = ("pubdate", "published", "updated", "date")
+# The names a date goes by, in RSS, in Atom and in the vocabularies journals add to them.
+_DATES = ("pubdate", "published", "updated", "date", "publicationdate", "coverdate", "issued")
 
 
 class NotAFeedError(Exception):
@@ -64,9 +65,22 @@ def _name(element: ET.Element) -> str:
     return element.tag.rsplit("}", 1)[-1].lower()
 
 
+def _namespace(element: ET.Element) -> str:
+    return element.tag.rpartition("}")[0]
+
+
+def _children(entry: ET.Element) -> list[ET.Element]:
+    """An item's own elements, and then those other vocabularies added to it. Several
+    papers write a second title for their pictures or a label for the section, under the
+    same name, and the item's own is the headline wherever it stands."""
+    own = _namespace(entry)
+    return sorted(entry, key=lambda child: _namespace(child) != own)
+
+
 def _child_text(entry: ET.Element, names: tuple[str, ...]) -> str:
+    children = _children(entry)
     for wanted in names:
-        for child in entry:
+        for child in children:
             if _name(child) == wanted:
                 text = "".join(child.itertext()).strip()
                 if text:
@@ -76,7 +90,7 @@ def _child_text(entry: ET.Element, names: tuple[str, ...]) -> str:
 
 def _link(entry: ET.Element) -> str:
     """RSS writes the address as the element's text and Atom as an attribute."""
-    for child in entry:
+    for child in _children(entry):
         if _name(child) != "link":
             continue
         if child.get("rel", "alternate") != "alternate":

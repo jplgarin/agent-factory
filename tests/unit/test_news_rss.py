@@ -40,6 +40,22 @@ def test_the_older_kind_of_rss_is_read_and_a_date_without_a_zone_is_utc() -> Non
     assert parse(RDF) == [Entry("A paper", "", "https://a.example/4", WHEN)]
 
 
+def test_a_journals_own_name_for_a_date_is_read() -> None:
+    feed = b"""<rss xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/"><channel>
+<item><title>A paper</title><prism:publicationDate>2026-12-22T10:00:00Z</prism:publicationDate>
+</item></channel></rss>"""
+    assert parse(feed)[0].published == WHEN
+
+
+def test_the_items_own_title_is_the_headline_wherever_another_vocabularys_stands() -> None:
+    feed = b"""<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item>
+<media:title>Politics</media:title><media:description>A picture</media:description>
+<title>Parliament passes the budget</title><description>By two votes.</description>
+</item></channel></rss>"""
+    (one,) = parse(feed)
+    assert (one.title, one.summary) == ("Parliament passes the budget", "By two votes.")
+
+
 def test_a_few_plain_encodings_are_read() -> None:
     latin = '<?xml version="1.0" encoding="ISO-8859-1"?><rss><channel><item>'
     latin += "<title>Caf\u00e9</title></item></channel></rss>"

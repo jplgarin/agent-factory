@@ -46,11 +46,10 @@ outlets:
       - {section: economy, url: "https://www.cnbc.com/id/20910258/device/rss/rss.html"}
       - {section: economy, url: "https://www.cnbc.com/id/10000664/device/rss/rss.html"}
       - {section: world, url: "https://www.cnbc.com/id/100727362/device/rss/rss.html"}
+  # A weekly: the feeds of its sections go days without anything new, and this one does not.
   - name: The Economist
     feeds:
-      - {section: world, url: "https://www.economist.com/the-world-this-week/rss.xml"}
-      - {section: economy, url: "https://www.economist.com/finance-and-economics/rss.xml"}
-      - {section: science, url: "https://www.economist.com/science-and-technology/rss.xml"}
+      - {section: world, url: "https://www.economist.com/latest/rss.xml"}
   - name: Nature
     feeds:
       - {section: science, url: "https://www.nature.com/nature.rss"}
@@ -60,7 +59,10 @@ outlets:
   - name: The Guardian
     feeds:
       - {section: environment, url: "https://www.theguardian.com/uk/environment/rss"}
-  - name: RTVE
+  # RTVE is not here: its feeds still answer, with the news of June 2022.
+  - name: El País
     feeds:
-      - {section: spain, url: "https://api2.rtve.es/rss/temas_noticias.xml"}
-      - {section: spain, url: "https://api2.rtve.es/rss/temas_espana.xml"}
+      - {section: spain, url: "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/espana/portada"}
+  - name: El Mundo
+    feeds:
+      - {section: spain, url: "https://e00-elmundo.uecdn.es/elmundo/rss/espana.xml"}

@@ -784,7 +784,9 @@ def _fact_lines(answer: dict[str, Any], *, quotes: bool = False) -> list[str]:
 # Why a feed gave nothing, in words. A reason that is not here is printed as it is.
 _FEED_WHY = {
     "stale": "nothing new: its newest item is older than a day and a half",
-    "empty": "it lists nothing with a date",
+    "empty": "it answers and lists nothing",
+    "undated": "none of the items it lists has a date this reader knows",
+    "labels": "its titles are names of sections and not headlines",
     "timed_out": "it did not answer in time",
     "unreachable": "it could not be reached",
     "moved_elsewhere": "it sends the reader to another site, which is not followed",
@@ -812,7 +814,8 @@ def _feed_lines(feeds: list[dict[str, Any]]) -> list[str]:
         state = f"{feed['fresh']} new{newest}" if problem is None else "NOTHING"
         lines.append(f"  {_one_line(feed['outlet'])}  {_one_line(feed['section'])}  {state}")
         if problem is not None:
-            lines.append(f"    {_FEED_WHY.get(problem, problem)}{newest}")
+            listed = f", {feed['listed']} listed" if feed.get("listed") else ""
+            lines.append(f"    {_FEED_WHY.get(problem, problem)}{newest}{listed}")
             lines.append(f"    {_one_line(feed['url'])}")
     return lines
 

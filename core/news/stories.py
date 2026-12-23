@@ -3,10 +3,12 @@
 A model is asked one thing: which of the numbered items report the same event. Everything
 after that is code. An outlet counts once however many items it has on a story, outlets
 that print the same text count once between them, and the stories told are those most of
-the owner's outlets report, the newest first among equals. The words shown are those of
-the outlet the owner put first.
+the owner's outlets report. Among equals each outlet is heard once before any is heard
+twice, and an outlet's first item goes before its second. The words shown are those of the
+outlet the owner put first.
 """
 
+from collections import Counter
 from collections.abc import Sequence
 from datetime import date
 
@@ -99,11 +101,16 @@ def _story(items: Sequence[Item], order: Sequence[str]) -> Story:
     ]
     outlets = tuple(voice.site for voice in independent(voices))
     lead = by_outlet[outlets[0]]
+    # The section most of its outlets file it under, and the first outlet's where they
+    # are even: one paper's world news is another's economy.
+    votes = Counter(item.section for item in by_outlet.values())
+    section = max(votes, key=lambda name: (votes[name], name == lead.section))
     return Story(
-        section=lead.section,
+        section=section,
         headline=lead.title,
         summary=lead.summary,
         outlets=outlets,
+        place=lead.place,
         newest=max(item.published for item in items),
         items=tuple(items),
     )
@@ -119,17 +126,41 @@ def stories_of(
     )
 
 
+def _next(own: Sequence[Story], heard: set[str], rank: dict[str, int]) -> Story:
+    return min(
+        own,
+        key=lambda story: (
+            -len(story.outlets),
+            story.outlets[0] in heard,
+            story.place,
+            rank.get(story.outlets[0], len(rank)),
+            -story.newest.timestamp(),
+        ),
+    )
+
+
 def chosen(
-    stories: Sequence[Story], sections: Sequence[str], per_section: int
+    stories: Sequence[Story], sections: Sequence[str], per_section: int, order: Sequence[str]
 ) -> tuple[Story, ...]:
-    """The stories that are told, by section in the owner's order: those most outlets
-    report, and among equals the newest."""
+    """The stories that are told, by section in the owner's order.
+
+    First those most outlets report. Among equals, a story of an outlet not yet heard in
+    the section goes before one of an outlet that was, so that no outlet fills a section
+    by itself; then what stands first in its feed; then the owner's order of outlets.
+    """
+    rank = {name: at for at, name in enumerate(order)}
     told: list[Story] = []
     for section in sections:
         own = [story for story in stories if story.section == section]
-        own.sort(key=lambda story: (-len(story.outlets), -story.newest.timestamp()))
-        told += own[:per_section]
-    return tuple(told[:MAX_STORIES])
+        heard: set[str] = set()
+        for _ in range(per_section):
+            if not own or len(told) >= MAX_STORIES:
+                break
+            best = _next(own, heard, rank)
+            own.remove(best)
+            told.append(best)
+            heard.update(best.outlets)
+    return tuple(told)
 
 
 def message_of(day: date, stories: Sequence[Story], feeds: Sequence[FeedState]) -> News:

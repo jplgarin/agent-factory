@@ -10,6 +10,7 @@ import re
 from collections.abc import Collection, Sequence
 from datetime import datetime
 from itertools import zip_longest
+from urllib.parse import urlsplit
 
 from core.facts.checking import unfit
 from core.facts.sources import site_of
@@ -32,8 +33,20 @@ _TAG = re.compile(r"<[^<>]{0,2000}>")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 # What a feed adds under its own text and no reader wants.
 _TAIL = re.compile(r"\s*(Continue reading|Read more|Leer m\u00e1s)\b.*$", re.IGNORECASE)
+# Where a paragraph of a feed's text ends.
+_PARAGRAPH_END = re.compile(
+    r"</p\s*>|<br\s*/?>|</div\s*>|</li\s*>|</h[1-6]\s*>|\n\s*\n", re.IGNORECASE
+)
+# What an outlet files next to its articles and is not one: something to watch or hear.
+_NOT_ARTICLES = frozenset({"video", "videos", "av", "audio", "podcast", "podcasts"})
 STALE = "stale"
 EMPTY = "empty"
+UNDATED = "undated"
+LABELS = "labels"
+# A feed whose titles are mostly this short gives the name of a section where the headline
+# should be: "Politics", "The weather". It takes a few items to tell.
+_LABEL_WORDS = 3
+_ENOUGH_TO_TELL = 5
 
 
 def plain(text: str) -> str:
@@ -52,9 +65,20 @@ def _headline(text: str) -> str | None:
     return title if title and unfit(title, ()) is None else None
 
 
+def _first_paragraph(text: str) -> str:
+    """A feed's text often holds the line under the headline and then the article's first
+    paragraph, with nothing but markup between them. Only the first is taken."""
+    for paragraph in _PARAGRAPH_END.split(html.unescape(text)):
+        said = plain(paragraph)
+        if said:
+            return said
+    return ""
+
+
 def _under(text: str, title: str) -> str:
-    """The line under a headline: its first whole sentences, if they add anything."""
-    summary = _TAIL.sub("", plain(text))
+    """The line under a headline: the first whole sentences of its first paragraph, if
+    they add anything."""
+    summary = _TAIL.sub("", _first_paragraph(text))
     if not summary or unfit(summary, ()) is not None:
         return ""
     kept = ""
@@ -73,6 +97,15 @@ def _address(link: str) -> str:
     return link if plain_page and len(link) <= MAX_URL_CHARS else ""
 
 
+def _is_article(link: str) -> bool:
+    return _NOT_ARTICLES.isdisjoint(urlsplit(link).path.lower().split("/"))
+
+
+def _are_labels(items: Sequence[Item]) -> bool:
+    short = sum(len(item.title.split()) <= _LABEL_WORDS for item in items)
+    return len(items) >= _ENOUGH_TO_TELL and short * 2 > len(items)
+
+
 def items_of(
     feed: FeedRef, entries: Sequence[Entry], now: datetime
 ) -> tuple[tuple[Item, ...], FeedState]:
@@ -87,6 +120,8 @@ def items_of(
         when = entry.published
         if when is None or not now - MAX_AGE <= when <= now + CLOCK_SLACK:
             continue
+        if not _is_article(entry.link):
+            continue
         title = _headline(entry.title)
         if title is None:
             continue
@@ -98,14 +133,21 @@ def items_of(
                 summary=_under(entry.summary, title),
                 url=_address(entry.link),
                 published=when,
+                place=len(items),
             )
         )
-    problem = None if items else (STALE if dated else EMPTY)
+    problem = None
+    if not items:
+        problem = STALE if dated else (UNDATED if entries else EMPTY)
+    elif _are_labels(items):
+        # Nobody could tell what these are about, the owner or the grouper.
+        items, problem = [], LABELS
     state = FeedState(
         outlet=feed.outlet,
         section=feed.section,
         url=feed.url,
         problem=problem,
+        listed=len(entries),
         fresh=len(items),
         newest=newest,
     )
