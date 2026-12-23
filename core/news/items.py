@@ -42,6 +42,11 @@ _NOT_ARTICLES = frozenset({"video", "videos", "av", "audio", "podcast", "podcast
 STALE = "stale"
 EMPTY = "empty"
 UNDATED = "undated"
+LABELS = "labels"
+# A feed whose titles are mostly this short gives the name of a section where the headline
+# should be: "Politics", "The weather". It takes a few items to tell.
+_LABEL_WORDS = 3
+_ENOUGH_TO_TELL = 5
 
 
 def plain(text: str) -> str:
@@ -96,6 +101,11 @@ def _is_article(link: str) -> bool:
     return _NOT_ARTICLES.isdisjoint(urlsplit(link).path.lower().split("/"))
 
 
+def _are_labels(items: Sequence[Item]) -> bool:
+    short = sum(len(item.title.split()) <= _LABEL_WORDS for item in items)
+    return len(items) >= _ENOUGH_TO_TELL and short * 2 > len(items)
+
+
 def items_of(
     feed: FeedRef, entries: Sequence[Entry], now: datetime
 ) -> tuple[tuple[Item, ...], FeedState]:
@@ -129,6 +139,9 @@ def items_of(
     problem = None
     if not items:
         problem = STALE if dated else (UNDATED if entries else EMPTY)
+    elif _are_labels(items):
+        # Nobody could tell what these are about, the owner or the grouper.
+        items, problem = [], LABELS
     state = FeedState(
         outlet=feed.outlet,
         section=feed.section,

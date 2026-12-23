@@ -786,6 +786,7 @@ _FEED_WHY = {
     "stale": "nothing new: its newest item is older than a day and a half",
     "empty": "it answers and lists nothing",
     "undated": "none of the items it lists has a date this reader knows",
+    "labels": "its titles are names of sections and not headlines",
     "timed_out": "it did not answer in time",
     "unreachable": "it could not be reached",
     "moved_elsewhere": "it sends the reader to another site, which is not followed",

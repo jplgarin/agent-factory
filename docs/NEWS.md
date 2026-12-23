@@ -98,7 +98,8 @@ telephone as it was written. What is done about that:
   is read up to three megabytes, one that declares entities is refused before a parser
   sees it, and each feed has fifteen seconds.
 - A feed that stops goes on answering with what it last held. So an item with no date is
-  not news, and a feed whose newest item is old is shown as `stale`, not as working.
+  not news, and a feed whose newest item is old is shown as `stale`, not as working. One whose
+  titles are the names of its sections is shown as `labels`, and nothing of it is told.
 
 ## What leaves the machine
 
@@ -116,18 +117,19 @@ with every item alone, and the record says it was not grouped.
 
 ## The feeds of the example
 
-The example names nine outlets. Their addresses were taken from the outlets' own pages
+The example names eleven outlets. Their addresses were taken from the outlets' own pages
 and from public lists of feeds. On 2026-12-23 they were tried from the owner's machine:
 BBC News, the Financial Times, Al Jazeera, Bloomberg, CNBC, Nature and the Guardian
 answered with news. The Economist is a weekly and the feeds of its sections had nothing
-new, so the example reads its `latest` feed, which has not been tried. Science answered
-with nothing this reader could date. An outlet moves or closes a feed without telling
-anybody, so `af news feeds` is the test, and it is the first thing to run after copying
-the file.
+new, so the example reads its `latest` feed. That one, and those of El País and El Mundo,
+have not been tried. Science answered with nothing this reader could date. An outlet moves
+or closes a feed without telling anybody, so `af news feeds` is the test, and it is the
+first thing to run after copying the file.
 
 Some outlets cannot be read this way at all. Reuters and the Associated Press closed
 their public feeds, Agence France-Presse has none, CNN's still answer with stories
-from 2024, and RTVE's with those of June 2022. Outlets that charge for their articles give the headline and a line.
+from 2024, and RTVE's with those of June 2022. Outlets that charge for their articles give
+the headline and a line.
 
 ## The record
 

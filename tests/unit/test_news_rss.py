@@ -47,6 +47,15 @@ def test_a_journals_own_name_for_a_date_is_read() -> None:
     assert parse(feed)[0].published == WHEN
 
 
+def test_the_items_own_title_is_the_headline_wherever_another_vocabularys_stands() -> None:
+    feed = b"""<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item>
+<media:title>Politics</media:title><media:description>A picture</media:description>
+<title>Parliament passes the budget</title><description>By two votes.</description>
+</item></channel></rss>"""
+    (one,) = parse(feed)
+    assert (one.title, one.summary) == ("Parliament passes the budget", "By two votes.")
+
+
 def test_a_few_plain_encodings_are_read() -> None:
     latin = '<?xml version="1.0" encoding="ISO-8859-1"?><rss><channel><item>'
     latin += "<title>Caf\u00e9</title></item></channel></rss>"

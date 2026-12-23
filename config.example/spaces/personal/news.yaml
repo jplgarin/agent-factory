@@ -59,5 +59,10 @@ outlets:
   - name: The Guardian
     feeds:
       - {section: environment, url: "https://www.theguardian.com/uk/environment/rss"}
-  # The section `spain` has no outlet here. RTVE's feeds still answer, with the news of
-  # June 2022, and it publishes no other. An outlet of yours goes here like the others.
+  # RTVE is not here: its feeds still answer, with the news of June 2022.
+  - name: El País
+    feeds:
+      - {section: spain, url: "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/espana/portada"}
+  - name: El Mundo
+    feeds:
+      - {section: spain, url: "https://e00-elmundo.uecdn.es/elmundo/rss/espana.xml"}

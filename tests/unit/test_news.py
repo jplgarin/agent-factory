@@ -133,11 +133,28 @@ def test_a_feed_that_stopped_says_so_and_one_with_no_dates_too() -> None:
 
 
 def test_only_the_first_few_items_of_a_feed_are_taken() -> None:
-    many = [entry(f"Story number {n}", link=f"https://alpha.example/{n}") for n in range(30)]
+    many = [entry(f"The story number {n}", link=f"https://alpha.example/{n}") for n in range(30)]
     items, state = items_of(FEED, many, NOW)
-    assert [one.title for one in items] == [f"Story number {n}" for n in range(PER_FEED)]
+    assert [one.title for one in items] == [f"The story number {n}" for n in range(PER_FEED)]
     assert [one.place for one in items] == list(range(PER_FEED))
     assert (state.fresh, state.listed) == (30, 30)
+
+
+def test_a_feed_of_section_names_is_not_a_feed_of_headlines() -> None:
+    labels = [
+        "Politics",
+        "The weather",
+        "Elections",
+        "Crime",
+        "Interview",
+        "A real headline of a paper",
+    ]
+    items, state = items_of(FEED, [entry(one) for one in labels], NOW)
+    assert (items, state.problem, state.fresh) == ((), "labels", 0)
+    # A few short headlines among others are headlines, and so is a feed of only a few.
+    mixed = [*labels[:2], *(f"The council votes on plan {n}" for n in range(4))]
+    assert len(items_of(FEED, [entry(one) for one in mixed], NOW)[0]) == 6
+    assert len(items_of(FEED, [entry(one) for one in labels[:4]], NOW)[0]) == 4
 
 
 def test_items_are_taken_in_turn_and_each_is_told_once() -> None:
