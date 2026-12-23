@@ -55,6 +55,17 @@ async def test_each_document_is_asked_of_its_own_source_with_its_own_key_or_none
     assert len({str(request.url) for request in asked}) == len(Doc)
 
 
+async def test_only_the_eia_is_told_where_this_program_can_be_read_about() -> None:
+    """It refuses a program that gives only its name. The address is the owner's public
+    repository, so nobody is told it who does not ask for it."""
+    reader, asked = markets(lambda _: httpx.Response(200))
+    for doc in Doc:
+        await reader.read(doc)
+        said = asked[-1].headers["user-agent"]
+        assert said.startswith("agent-factory/1.0 (")
+        assert ("+https://github.com/" in said) is (doc.source is Source.EIA)
+
+
 async def test_only_the_last_weeks_are_asked_for() -> None:
     reader, asked = markets(lambda _: httpx.Response(200))
     await reader.read(Doc.EODHD_GOLD)

@@ -49,7 +49,9 @@ def test_each_figure_is_shown_with_its_source_its_check_and_where_to_look_it_up(
         "    look it up: https://fred.stlouisfed.org/series/SP500",
     ]
     ibex = out.index("  IBEX 35: 1,231.00 (+2.58%)")
-    assert out[ibex + 1].endswith("in line with Banco de España. Checked up to 2030-01-22")
+    assert out[ibex + 1].endswith(
+        "Banco de España up to 2030-01-22, and this close not checked yet"
+    )
     # What the terms of FRED's API ask for.
     assert out[-1] == FRED_NOTICE
 
@@ -104,6 +106,7 @@ def test_every_word_a_figure_can_be_left_out_with_is_explained() -> None:
         figures.DISAGREE,
         figures.UNCHECKED,
         figures.JUMP,
+        figures.REPEATED,
         figures.TOO_FEW,
     }
     assert words <= set(_MARKETS_WHY)

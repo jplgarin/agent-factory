@@ -899,6 +899,7 @@ _MARKETS_WHY = {
     "disagree": "it does not agree with what it is checked against",
     "unchecked": "what it is checked against could not be read, or is too far behind",
     "unconfirmed_jump": "it moved by more than a tenth and nothing official says so yet",
+    "unconfirmed_repeat": "it is the close of the day before given again, and not checked yet",
     "too_few_days": "there are not two closes to compare",
     # Of a source.
     "no_key": "there is no key for it in .env",
@@ -924,9 +925,7 @@ def _reading_lines(reading: Reading) -> list[str]:
     lines = [f"  Close of {reading.market_day.isoformat()}"]
     for figure in reading.figures:
         lines.append(f"  {market_line(line_of(figure), reading.market_day)}")
-        behind = figure.checked_to is not None and figure.checked_to < figure.day
-        checked = f". Checked up to {figure.checked_to}" if behind else ""
-        lines.append(f"    {origin_of(figure)}{checked}")
+        lines.append(f"    {origin_of(figure)}")
         lines.append(f"    look it up: {PAGES[figure.instrument]}")
     if reading.left_out:
         lines.append("  Not told:")

@@ -31,12 +31,13 @@ class HttpFeeds:
         self,
         http: httpx.AsyncClient,
         *,
+        user_agent: str = USER_AGENT,
         accept: str = ACCEPT,
         max_bytes: int = MAX_BYTES,
         timeout_s: float = TIMEOUT_S,
     ) -> None:
         self._http = http
-        self._headers = {"User-Agent": USER_AGENT, "Accept": accept}
+        self._headers = {"User-Agent": user_agent, "Accept": accept}
         self._max_bytes = max_bytes
         self._timeout_s = timeout_s
 

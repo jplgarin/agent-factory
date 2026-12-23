@@ -72,7 +72,8 @@ PAGES: dict[Instrument, str] = {
 
 
 def origin_of(figure: Figure) -> str:
-    """Where a figure comes from and what it is worth, in one line."""
+    """Where a figure comes from and what it is worth, in one line. One that is ahead of
+    its check says so: the close told is then the one nobody else has said yet."""
     source = PUBLISHERS[figure.source]
     if figure.checked_with is None:
         return f"official, {source}"
@@ -81,7 +82,10 @@ def origin_of(figure: Figure) -> str:
         case Standing.CONFIRMED:
             return f"{source}, the same close {checked} has"
         case Standing.IN_LINE:
-            return f"not official, {source}, in line with {checked}"
+            said = f"not official, {source}, in line with {checked}"
+            if figure.checked_to is None or figure.checked_to >= figure.day:
+                return said
+            return f"{said} up to {figure.checked_to}, and this close not checked yet"
         case Standing.AGREED:
             return f"no official price exists, {source}, in line with {checked}"
         case Standing.OFFICIAL:

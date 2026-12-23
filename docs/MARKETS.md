@@ -67,16 +67,20 @@ it out.
   have are the same to two hundredths of one per cent. A day only one of them has is not
   told yet, so if FRED is late the figure is of the day before and says so.
 - **In line, an index** (IBEX 35, Euro Stoxx 50): Banco de España does not publish the
-  value. It publishes what each index has gained since the year began, a day late. So what
-  the index did between each of the last five days it has is worked out from both, and has
-  to be the same to a tenth of a point. This proves the series up to that day. The last
-  close is usually one day ahead of it, `af markets` says up to when it was checked, and a
-  last day that moved more than a tenth is held back until it is.
+  value. It publishes what each index has gained since the year began, to three decimals
+  and a day late. So each close says what the index stood at when the year began, and the
+  last six days have to say the same, to two hundredths of one per cent. A day that says
+  otherwise is wrong, and it is not told, nor is the day after it, which is told against it.
+- **The close Banco de España has not seen yet.** The last one is usually a day ahead of
+  its check. The message says so: up to which day it was checked, and that this close was
+  not. It is held back if it moved more than a tenth, or if it is the close of the day
+  before given again.
 - **In line, gold.** The National Bank of Poland publishes a price for a gram, in złoty,
   each working day, and does not say of which hour of which day. Turned into dollars an
   ounce it has to lie where gold traded on that day or the one before, give or take one and
   a half per cent. This tells a wrong unit, a wrong market or a stuck price from a right
-  one. It does not prove the figure to the dollar.
+  one. It does not prove the figure to the dollar. What is said above of a close that is
+  ahead of its check holds for gold too.
 - **Two markets** (bitcoin): the last two closes are within half a per cent.
 
 What could not be checked is not told. An official figure that cannot be read is not
@@ -118,6 +122,9 @@ closed. A morning missed because the machine was off is made up for within four 
 - Each source is asked over HTTPS, followed nowhere but to its own site, given twenty-five
   seconds and ten megabytes, and asked once more only if it answered as a site does that is
   having a bad moment.
+- The EIA refuses a program that gives only its name, and answers one that says where it can
+  be read about. So it is given the address of this public repository, which names its
+  owner. No other source is.
 - The keys go in the addresses, because the three sources want them there. So a document is
   asked for by a name, what comes back is the document or a fixed word, and no address
   reaches a log, the record or the history. The keys open price lists and nothing of the
@@ -137,11 +144,18 @@ kind of message ([MESSAGING.md](MESSAGING.md)).
 
 ## What was tried, and what was not yet
 
-On 2026-12-23 the owner's machine read the five indices and gold from EODHD, FRED's three
-series, the ECB, Banco de España, the National Bank of Poland, and Kraken's and Coinbase's
-current prices. Three things are written from their documentation and have not been asked
-yet from there: the EIA, whose key comes later, and the daily candles of Kraken and
-Coinbase. Whether each check holds morning after morning is what shadow mode is for.
+It first ran on the owner's machine on 2026-12-23, and told ten of twelve figures.
+
+- **The Euro Stoxx 50 was wrong, and was not told.** EODHD gave the close of one day again
+  for the next. Banco de España had the index moving, so the check stopped it. On the other
+  fourteen days compared, and on every day of the IBEX 35, the two agreed to a thousandth of
+  one per cent. That is why the check is now that narrow, why a close given twice is held
+  back before the bank has seen it, and why one wrong day no longer takes a week with it.
+- **Brent was refused** (403), at the EIA's front door and not for its key. Since 2026-12-18
+  it turns away programs that do not say who they are, as others have reported. It is now
+  told.
+
+Whether each check holds morning after morning is what shadow mode is for.
 
 ## Tests
 

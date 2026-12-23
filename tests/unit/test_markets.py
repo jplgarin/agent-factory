@@ -110,12 +110,51 @@ def test_an_index_nobody_official_gives_is_told_if_it_moved_as_they_say() -> Non
     assert (ibex.day, ibex.checked_to) == (YESTERDAY, working_days(YESTERDAY, 2)[0])
 
 
-def test_an_index_that_moved_otherwise_is_not_told() -> None:
+def quoted(closes: dict[date, float], known: dict[date, float]) -> dict[Doc, bytes | str]:
+    """The Euro Stoxx 50 as EODHD quotes it, and as Banco de España knows it."""
+    gained = gains(known, base=950)
+    return {
+        Doc.EODHD_EUROSTOXX50: docs.eodhd(closes),
+        Doc.BDE_INDICATORS: docs.bde(gained, gained),
+    }
+
+
+def test_the_close_of_the_day_before_given_again_is_not_told() -> None:
+    """What EODHD gave for the Euro Stoxx 50 on the first day this ran."""
     closes = climbing()
-    wrong = gains({**closes, sorted(closes)[-3]: 1010.0}, base=950)
-    reading = look({Doc.BDE_INDICATORS: docs.bde(wrong, gains(closes, base=950))})
-    assert why(reading, Instrument.IBEX35) == "disagree"
-    assert one(reading, Instrument.EUROSTOXX50).day == YESTERDAY
+    before, last = sorted(closes)[-2:]
+    again = closes | {last: closes[before]}
+    # Banco de España has not seen the day yet, and then it has.
+    behind = {day: close for day, close in closes.items() if day != last}
+    assert why(look(quoted(again, behind)), Instrument.EUROSTOXX50) == "unconfirmed_repeat"
+    assert why(look(quoted(again, closes)), Instrument.EUROSTOXX50) == "disagree"
+    assert one(look(quoted(again, closes)), Instrument.IBEX35).day == last
+    assert why(look({Doc.EODHD_GOLD: docs.eodhd(again)}), Instrument.GOLD) == "unconfirmed_repeat"
+
+
+def test_a_wrong_day_takes_no_day_with_it_but_the_next() -> None:
+    closes = climbing()
+    days = sorted(closes)
+    for back, told in ((-1, False), (-2, False), (-3, True), (-4, True)):
+        wrong = closes | {days[back]: closes[days[back]] * 1.002}
+        reading = look(quoted(wrong, closes))
+        assert (Instrument.EUROSTOXX50 in {f.instrument for f in reading.figures}) is told
+        if not told:
+            assert why(reading, Instrument.EUROSTOXX50) == "disagree"
+
+
+def test_a_series_that_is_another_index_is_not_told() -> None:
+    other = {day: 1000.0 + 25 * n for n, day in enumerate(climbing())}
+    assert why(look(quoted(other, climbing())), Instrument.EUROSTOXX50) == "disagree"
+
+
+def test_gold_is_checked_with_the_price_of_this_morning_when_there_is_one() -> None:
+    closes = climbing() | {TODAY: 1240.0}
+    gold = one(
+        look({Doc.NBP_GOLD: docs.nbp_gold(closes), Doc.NBP_DOLLAR: docs.nbp_dollar(closes)}),
+        Instrument.GOLD,
+    )
+    assert (gold.day, gold.checked_to) == (YESTERDAY, YESTERDAY)
 
 
 @pytest.mark.parametrize("day", [date(2030, 1, 2), date(2030, 1, 3), date(2030, 1, 8)])
@@ -136,8 +175,8 @@ def test_a_check_that_is_too_far_behind_checks_nothing() -> None:
     old = dict(list(gains(closes, base=950).items())[:-5])
     reading = look({Doc.BDE_INDICATORS: docs.bde(old, old)})
     assert why(reading, Instrument.IBEX35) == "unchecked"
-    few = dict(list(gains(closes, base=950).items())[-2:])
-    assert why(look({Doc.BDE_INDICATORS: docs.bde(few, few)}), Instrument.IBEX35) == "unchecked"
+    lone = dict(list(gains(closes, base=950).items())[-1:])
+    assert why(look({Doc.BDE_INDICATORS: docs.bde(lone, lone)}), Instrument.IBEX35) == "unchecked"
     past = dict(list(climbing().items())[:-5])
     gold = look({Doc.NBP_GOLD: docs.nbp_gold(past), Doc.NBP_DOLLAR: docs.nbp_dollar(past)})
     assert why(gold, Instrument.GOLD) == "unchecked"
@@ -276,7 +315,14 @@ def test_the_message_says_each_figure_its_day_and_where_it_comes_from() -> None:
     assert "\nEUR/USD: 1.2500 (+0.00%)\n" in said
     assert "\nBitcoin: 50,000 USD at midnight UTC (+0.20%)\n" in said
     assert "\n- S&P 500, Nikkei 225: EODHD, the same close the St. Louis Fed has\n" in said
-    assert "- IBEX 35, Euro Stoxx 50: not official, EODHD, in line with Banco de España" in said
+    assert (
+        "- IBEX 35, Euro Stoxx 50: not official, EODHD, in line with Banco de España up to"
+        " 2030-01-22, and this close not checked yet\n"
+    ) in said
+    # Once the bank has the day there is nothing to add.
+    gained = gains(climbing(), base=950)
+    seen = look({Doc.BDE_INDICATORS: docs.bde(gained, gained)})
+    assert "in line with Banco de España\n" in written_message(message_of(seen))
     assert "- EUR/USD, GBP/USD, EUR/GBP, USD/JPY: official, the European Central Bank" in said
     assert said.endswith("Not told today: Nasdaq Composite. Why: af markets")
     assert len(said) < MAX_MESSAGE_CHARS / 2
