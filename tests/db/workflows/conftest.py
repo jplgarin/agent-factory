@@ -431,15 +431,18 @@ class FakeWeb:
 
 class FakeFeeds:
     """The web the news is read from: a document for each address a test puts in, or the
-    word for why there is none. It remembers what was asked for."""
+    word for why there is none. A list is what an address answers one time after another.
+    It remembers what was asked for."""
 
     def __init__(self) -> None:
-        self.documents: dict[str, bytes | str] = {}
+        self.documents: dict[str, bytes | str | list[bytes | str]] = {}
         self.asked: list[str] = []
 
     async def read(self, url: str) -> Fetched:
         self.asked.append(url)
         answer = self.documents.get(url, "http_404")
+        if isinstance(answer, list):
+            answer = answer.pop(0)
         return Fetched(problem=answer) if isinstance(answer, str) else Fetched(body=answer)
 
 
@@ -754,7 +757,9 @@ def mail_auth_for(
         FactActivities(space=space, engine=engine, facts=lambda: fact_settings[0], search=web),
         fact_settings,
         web,
-        NewsActivities(space=space, engine=engine, news=lambda: news_settings[0], feeds=feeds),
+        NewsActivities(
+            space=space, engine=engine, news=lambda: news_settings[0], feeds=feeds, pause_s=0
+        ),
         news_settings,
         feeds,
         reports_dir,
