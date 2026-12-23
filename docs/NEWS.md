@@ -23,7 +23,7 @@ shadow: true                 # gathered and recorded, and not sent
 at: ["08:15"]                # London time, up to three
 sections: [world, economy]   # in the order they are told
 per_section: 2
-outlets:                     # in your order: the first one's words are shown
+outlets:                     # in your order
   - name: BBC News
     feeds:
       - {section: world, url: "https://feeds.bbci.co.uk/news/world/rss.xml"}
@@ -54,7 +54,8 @@ It starts in a shadow mode of its own. The news leaves only when neither this fi
    with no tools. It is shown the headlines, numbered, and answers with numbers.
 4. **Code makes stories of the groups.** An outlet counts once however many items it has
    on a story, and outlets that print the same text count once between them. The words
-   shown are those of the outlet the owner put first, and the story goes in the section
+   shown are one outlet's own: of the item the grouper named as saying what happened, or
+   else of the outlet the owner put first. The story goes in the section
    most of its outlets file it under.
 5. **Code chooses** for each section the stories most outlets report, up to
    `per_section` and twelve in all. Among equals those the grouper said matter go first,
@@ -128,9 +129,9 @@ and from public lists of feeds. On 2026-12-23 they were tried from the owner's m
 BBC News, the Financial Times, Al Jazeera, Bloomberg, CNBC, Nature and the Guardian
 answered with news. The Economist is a weekly and the feeds of its sections had nothing
 new, so the example reads its `latest` feed. That one, and those of El País and El Mundo,
-have not been tried. Science answered with nothing this reader could date. An outlet moves
-or closes a feed without telling anybody, so `af news feeds` is the test, and it is the
-first thing to run after copying the file.
+answered later the same day. Science breaks its dates over several lines, which this
+reader now takes. An outlet moves or closes a feed without telling anybody, so
+`af news feeds` is the test, and it is the first thing to run after copying the file.
 
 Some outlets cannot be read this way at all. Reuters and the Associated Press closed
 their public feeds, Agence France-Presse has none, CNN's still answer with stories

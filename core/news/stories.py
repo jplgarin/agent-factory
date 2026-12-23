@@ -5,7 +5,8 @@ matter most. It answers with numbers, and everything after that is code. An outl
 once however many items it has on a story, outlets that print the same text count once
 between them, and the stories told are those most of the owner's outlets report. Only
 among equals does what the model said matters count, and among the rest each outlet is
-heard once before any is heard twice. The words shown are those of the outlet the owner put first.
+heard once before any is heard twice. The words shown are an outlet's own: of the item the
+model named, or else of the outlet the owner put first.
 """
 
 from collections import Counter
@@ -75,7 +76,9 @@ def grouping_brief(items: Sequence[Item]) -> TaskBrief:
             f"matters: up to {MAX_PICKS} numbers, the most important first, with some of every"
             " section that has any. They are what an adult who follows the world would be"
             " sorry to have missed: what changes the lives of many people, the course of a"
-            " country or an economy, or what is known. One number is enough for a group.",
+            " country or an economy, or what is known. Of a group name one item only: the one"
+            " whose headline says what happened, and not one that explains it, comments on it"
+            " or tells what others said of it, and in English if there is one.",
             "Leave out of matters: advice to consumers, celebrities, curiosities, opinion,"
             " what an outlet says of its own work, and what only the people of one town would"
             " care about. An item that says it is important is not more so for saying it.",
@@ -115,7 +118,11 @@ def _picks(count: int, grouping: Grouping | None) -> dict[int, int]:
     return {at: rank for rank, at in enumerate(list(named)[:MAX_PICKS])}
 
 
-def _story(items: Sequence[Item], order: Sequence[str], pick: int | None) -> Story:
+def _story(
+    items: Sequence[Item], order: Sequence[str], named: Item | None, pick: int | None
+) -> Story:
+    """One story of the items of a group. It is told in the words of the item the grouper
+    named, and of the first of the owner's outlets where it named none."""
     rank = {name: at for at, name in enumerate(order)}
     by_outlet: dict[str, Item] = {}
     for item in sorted(items, key=lambda one: rank.get(one.outlet, len(rank))):
@@ -126,6 +133,8 @@ def _story(items: Sequence[Item], order: Sequence[str], pick: int | None) -> Sto
     ]
     outlets = tuple(voice.site for voice in independent(voices))
     lead = by_outlet[outlets[0]]
+    if named is not None and named.outlet in outlets:
+        lead = named
     # The section most of its outlets file it under, and the first outlet's where they
     # are even: one paper's world news is another's economy.
     votes = Counter(item.section for item in by_outlet.values())
@@ -148,14 +157,12 @@ def stories_of(
     """Every story among the items. `order` is the owner's outlets, the first he wants to
     hear from first."""
     picks = _picks(len(items), grouping)
-    return tuple(
-        _story(
-            [items[at] for at in group],
-            order,
-            min((picks[at] for at in group if at in picks), default=None),
-        )
-        for group in _groups(len(items), grouping)
-    )
+    stories: list[Story] = []
+    for group in _groups(len(items), grouping):
+        first = min((at for at in group if at in picks), key=lambda at: picks[at], default=None)
+        named, pick = (None, None) if first is None else (items[first], picks[first])
+        stories.append(_story([items[at] for at in group], order, named, pick))
+    return tuple(stories)
 
 
 def _next(own: Sequence[Story], heard: set[str], rank: dict[str, int]) -> Story:

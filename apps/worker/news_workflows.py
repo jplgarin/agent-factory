@@ -2,7 +2,7 @@
 
 The owner's feeds are read by code. One agent is shown the headlines and says which of
 them report the same event, in numbers. Code makes stories of that, chooses the ones most
-outlets report, and tells them in the words of the outlet the owner put first.
+outlets report, and tells each in the words of one of those outlets.
 
 If the agent gives no answer the news is told all the same, every item alone: who reports
 a story is then known less well, and the record says that nothing was grouped.

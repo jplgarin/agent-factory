@@ -47,6 +47,16 @@ def test_a_journals_own_name_for_a_date_is_read() -> None:
     assert parse(feed)[0].published == WHEN
 
 
+def test_a_date_broken_over_lines_is_read() -> None:
+    """As Science writes its own."""
+    feed = b"""<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+ xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<item rdf:about="https://a.example/5"><title>A paper</title><dc:date>2026-12-22
+T10:00:00
+Z</dc:date></item></rdf:RDF>"""
+    assert parse(feed)[0].published == WHEN
+
+
 def test_the_items_own_title_is_the_headline_wherever_another_vocabularys_stands() -> None:
     feed = b"""<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item>
 <media:title>Politics</media:title><media:description>A picture</media:description>
