@@ -45,8 +45,8 @@ def test_the_example_is_switched_off_and_names_the_outlets_in_order() -> None:
     read = load_news(ROOT / "config.example", Space.PERSONAL)
     assert (read.enabled, read.shadow) == (False, True)
     assert read.order()[0] == "BBC News"
-    assert len(read.order()) == 10
-    assert {feed.section for feed in read.feeds()} == set(DEFAULT_SECTIONS)
+    assert len(read.order()) == 9
+    assert {feed.section for feed in read.feeds()} <= set(read.sections)
 
 
 @pytest.mark.parametrize(

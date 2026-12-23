@@ -97,6 +97,7 @@ class NewsWorkflow:
                 stories_of(gathered.items, grouping, gathered.order),
                 gathered.sections,
                 gathered.per_section,
+                gathered.order,
             )
         reason = None if stories else (NOT_GATHERED if gathered is None else NO_NEWS)
         await workflow.execute_activity(

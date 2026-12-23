@@ -165,7 +165,8 @@ async def test_the_story_most_outlets_report_is_told_first_in_the_first_outlets_
                             summary="For the third time.",
                             outlets=("Alpha", "Beta"),
                         ),
-                        NewsLine(headline="A bridge opens", outlets=("Alpha",)),
+                        # Alpha was heard, so Gamma's story goes before Alpha's other one.
+                        NewsLine(headline="A comet passes", outlets=("Gamma",)),
                     ),
                 ),
             ),

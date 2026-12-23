@@ -50,8 +50,11 @@ def entry(title: str = "A bridge opens", hours: float = 2, **changes: str) -> En
     )
 
 
-def item(outlet: str, title: str, hours: float = 2, section: str = "world", **more: str) -> Item:
+def item(
+    outlet: str, title: str, hours: float = 2, section: str = "world", place: int = 0, **more: str
+) -> Item:
     return Item(
+        place=place,
         outlet=outlet,
         section=section,
         title=title,
@@ -82,6 +85,8 @@ def test_only_what_is_new_has_a_date_and_reads_plainly_is_news() -> None:
         Entry("No date at all", "", "https://alpha.example/2", None),
         entry("Read it at https://evil.example/now"),
         entry("   "),
+        # Something to watch is not an article.
+        entry("A film of the bridge", link="https://alpha.example/news/videos/bridge"),
     ]
     items, state = items_of(FEED, entries, NOW)
     assert [one.title for one in items] == ["A bridge opens"]
@@ -99,6 +104,12 @@ def test_the_line_under_a_headline_is_whole_sentences_that_add_something() -> No
         assert one.summary == ""
     (one,), _ = items_of(FEED, [entry(summary="It spans a river. Continue reading...")], NOW)
     assert one.summary == "It spans a river."
+    # The line under the headline, and then the article, with only markup between them.
+    two = "<p>The mayor says nobody believes the firm</p><p>The mayor of the town has told us."
+    (one,), _ = items_of(FEED, [entry(summary=two)], NOW)
+    assert one.summary == "The mayor says nobody believes the firm"
+    (one,), _ = items_of(FEED, [entry(summary="&lt;p&gt;First.&lt;/p&gt;&lt;p&gt;Second.")], NOW)
+    assert one.summary == "First."
 
 
 def test_an_address_is_kept_only_if_it_is_a_plain_page_over_https() -> None:
@@ -114,16 +125,19 @@ def test_an_address_is_kept_only_if_it_is_a_plain_page_over_https() -> None:
 
 def test_a_feed_that_stopped_says_so_and_one_with_no_dates_too() -> None:
     _, stale = items_of(FEED, [entry(hours=24 * 400)], NOW)
-    _, empty = items_of(FEED, [Entry("x", "", "", None)], NOW)
+    _, undated = items_of(FEED, [Entry("x", "", "", None)] * 3, NOW)
+    _, empty = items_of(FEED, [], NOW)
     assert (stale.problem, stale.newest) == ("stale", NOW - timedelta(days=400))
-    assert (empty.problem, empty.newest) == ("empty", None)
+    assert (undated.problem, undated.newest, undated.listed) == ("undated", None, 3)
+    assert (empty.problem, empty.listed) == ("empty", 0)
 
 
 def test_only_the_first_few_items_of_a_feed_are_taken() -> None:
     many = [entry(f"Story number {n}", link=f"https://alpha.example/{n}") for n in range(30)]
     items, state = items_of(FEED, many, NOW)
     assert [one.title for one in items] == [f"Story number {n}" for n in range(PER_FEED)]
-    assert state.fresh == 30
+    assert [one.place for one in items] == list(range(PER_FEED))
+    assert (state.fresh, state.listed) == (30, 30)
 
 
 def test_items_are_taken_in_turn_and_each_is_told_once() -> None:
@@ -164,6 +178,20 @@ def test_items_the_grouper_puts_together_are_one_story_in_the_owners_first_outle
     assert held.newest == NOW - timedelta(hours=2)
     assert held.items == (items[0], items[2])
     assert (other.headline, other.outlets) == ("Nothing to do with it", ("Gamma",))
+
+
+def test_a_story_goes_in_the_section_most_of_its_outlets_file_it_under() -> None:
+    """One paper's world news is another's economy."""
+    items = [
+        item("Alpha", "Prices rise faster than expected"),
+        item("Beta", "Inflation up", section="economy"),
+        item("Gamma", "Inflation surprises the markets", section="economy"),
+    ]
+    (story,) = stories_of(items, groups((1, 2, 3)), ORDER)
+    assert (story.section, story.headline) == ("economy", "Prices rise faster than expected")
+    # Where they are even, the first outlet's.
+    (story,) = stories_of(items[:2], groups((1, 2)), ORDER)
+    assert story.section == "world"
 
 
 def test_an_outlet_counts_once_and_so_do_outlets_that_print_one_text() -> None:
@@ -207,20 +235,41 @@ def test_the_stories_most_outlets_report_are_told_and_the_newest_among_equals() 
         item("Gamma", "Of another section", section="science"),
     ]
     stories = stories_of(items, groups((3, 4)), ORDER)
-    told = chosen(stories, ("science", "world", "economy"), 2)
+    told = chosen(stories, ("science", "world", "economy"), 2, ORDER)
     assert [one.headline for one in told] == ["Of another section", "Shared", "Alone and new"]
-    assert chosen(stories, ("economy",), 2) == ()
+    assert chosen(stories, ("economy",), 2, ORDER) == ()
+
+
+def test_among_equals_each_outlet_is_heard_once_and_its_first_item_goes_first() -> None:
+    """The first real brief gave a whole section to the outlet that had published last."""
+    items = [
+        item("Alpha", "Alpha's second", place=1),
+        item("Alpha", "Alpha's first"),
+        item("Gamma", "Gamma's first"),
+        item("Beta", "Beta's first"),
+        item("Alpha", "Alpha's third", place=2, hours=0.1),
+    ]
+    told = chosen(stories_of(items, None, ORDER), ("world",), 4, ORDER)
+    assert [one.headline for one in told] == [
+        "Alpha's first",
+        "Beta's first",
+        "Gamma's first",
+        "Alpha's second",
+    ]
+    # A story two outlets report still goes before any that one does.
+    shared = chosen(stories_of(items, groups((1, 4)), ORDER), ("world",), 2, ORDER)
+    assert [one.headline for one in shared] == ["Alpha's second", "Gamma's first"]
 
 
 def test_a_brief_has_an_end_whatever_the_settings_say() -> None:
     sections = tuple(f"section {n}" for n in range(10))
     items = [item("Alpha", f"Story {n} {s}", section=s) for s in sections for n in range(4)]
-    assert len(chosen(stories_of(items, None, ORDER), sections, 4)) == MAX_STORIES
+    assert len(chosen(stories_of(items, None, ORDER), sections, 4, ORDER)) == MAX_STORIES
 
 
 def test_what_is_said_is_the_stories_by_section_and_how_many_feeds_were_silent() -> None:
     items = [item("Alpha", "One"), item("Beta", "Two", section="science"), item("Alpha", "Three")]
-    stories = chosen(stories_of(items, None, ORDER), ("world", "science"), 3)
+    stories = chosen(stories_of(items, None, ORDER), ("world", "science"), 3, ORDER)
     feeds = [
         FeedState(outlet="Alpha", section="world", url="https://alpha.example/rss", fresh=2),
         FeedState(outlet="Beta", section="science", url="https://b.example/rss", problem="stale"),

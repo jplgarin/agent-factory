@@ -29,7 +29,8 @@ _UTF8_MARK = b"\xef\xbb\xbf"
 _ROOTS = frozenset({"rss", "rdf", "feed"})
 _TITLE = ("title",)
 _SUMMARY = ("description", "summary", "subtitle")
-_DATES = ("pubdate", "published", "updated", "date")
+# The names a date goes by, in RSS, in Atom and in the vocabularies journals add to them.
+_DATES = ("pubdate", "published", "updated", "date", "publicationdate", "coverdate", "issued")
 
 
 class NotAFeedError(Exception):

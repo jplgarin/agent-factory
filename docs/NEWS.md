@@ -45,19 +45,23 @@ It starts in a shadow mode of its own. The news leaves only when neither this fi
 ## How it is made
 
 1. **Code reads the feeds**, the addresses of the file and no other.
-2. **Code keeps what is news:** an item with a date, published in the last day and a
-   half, whose headline is one plain line with no address in it. The first eight of each
-   feed are taken, and nothing that was told before.
+2. **Code keeps what is news:** an article with a date, published in the last day and a
+   half, whose headline is one plain line with no address in it. Something to watch or to
+   hear is not an article. The first eight of each feed are taken, and nothing that was
+   told before.
 3. **The grouper says which items are the same event**, an agent with no tools. It is
    shown the headlines, numbered, and answers with groups of numbers.
 4. **Code makes stories of the groups.** An outlet counts once however many items it has
    on a story, and outlets that print the same text count once between them. The words
-   shown are those of the outlet the owner put first.
-5. **Code chooses** for each section the stories most outlets report, the newest first
-   among equals, up to `per_section` and twelve in all.
+   shown are those of the outlet the owner put first, and the story goes in the section
+   most of its outlets file it under.
+5. **Code chooses** for each section the stories most outlets report, up to
+   `per_section` and twelve in all. Among equals each outlet is heard once before any is
+   heard twice, and an outlet's first item goes before its second.
 
 The message is the stories by section: the headline, the line the outlet puts under it if
-there is one, and in brackets the outlets that report it.
+there is one (the first paragraph of what the feed gives, and no more), and in brackets
+the outlets that report it.
 
 ## What "who reports it" means
 
@@ -105,21 +109,25 @@ else.
 
 ## What it costs
 
-Reading feeds costs nothing. A telling is one run of the grouper, a cent or two by
-estimate, and none at all when there are fewer than two new items. It is on the owner's bill (`af spend`) as
+Reading feeds costs nothing. A telling is one run of the grouper, three cents the
+first time it ran, and none at all when there are fewer than two new items. It is on the owner's bill (`af spend`) as
 `news_grouper`. `af pause news_grouper` stops that spending and not the news: it is told
 with every item alone, and the record says it was not grouped.
 
 ## The feeds of the example
 
-The example names ten outlets. Their addresses were taken from the outlets' own pages and
-from public lists of feeds, and **were not tried from where this was written**. An outlet
-moves or closes a feed without telling anybody, so `af news feeds` is the test, and it is
-the first thing to run after copying the file.
+The example names nine outlets. Their addresses were taken from the outlets' own pages
+and from public lists of feeds. On 2026-12-23 they were tried from the owner's machine:
+BBC News, the Financial Times, Al Jazeera, Bloomberg, CNBC, Nature and the Guardian
+answered with news. The Economist is a weekly and the feeds of its sections had nothing
+new, so the example reads its `latest` feed, which has not been tried. Science answered
+with nothing this reader could date. An outlet moves or closes a feed without telling
+anybody, so `af news feeds` is the test, and it is the first thing to run after copying
+the file.
 
 Some outlets cannot be read this way at all. Reuters and the Associated Press closed
-their public feeds, Agence France-Presse has none, and CNN's still answer with stories
-from 2024. Outlets that charge for their articles give the headline and a line.
+their public feeds, Agence France-Presse has none, CNN's still answer with stories
+from 2024, and RTVE's with those of June 2022. Outlets that charge for their articles give the headline and a line.
 
 ## The record
 

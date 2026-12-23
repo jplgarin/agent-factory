@@ -149,6 +149,9 @@ tokens and nothing else. All of it is on the owner's bill (`af spend`): the
 two agents under their names, and the search as `fact_search`, a run of its own that code
 makes and records like any other. `af pause fact_search` stops it.
 
+On the first days it ran, a fact cost about thirteen cents: the writer, and for each fact
+told nearly two looked up and checked.
+
 Three things keep it bounded whatever goes wrong: two tries for each hour, five facts
 a day asked for by hand, and twenty looked up in any twenty-four hours. A search that
 failed for the provider's own reasons is made once more; it is not charged for. One that
