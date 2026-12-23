@@ -36,14 +36,10 @@ KEPT_VALUE, KEPT_CHANGE = Decimal("0.000001"), Decimal("0.0001")
 SAME_CLOSE_PCT = Decimal("0.02")
 # Bitcoin trades at a different price in each place, and by the end of a day not by much.
 SAME_COIN_PCT = Decimal("0.5")
-# How far apart two accounts of what an index did between two days may be, in points of
-# per cent. Banco de España rounds to three decimals.
-SAME_MOVE_POINTS = Decimal("0.1")
 # How many days a check may be behind the figure. A long weekend in Spain or in Poland.
 MAX_CHECK_LAG_DAYS = 5
-# How many of the days it publishes are looked at, and how few still say something.
-MOVES_CHECKED = 5
-MIN_MOVES = 2
+# How many of the days Banco de España publishes are looked at.
+DAYS_CHECKED = 6
 # What a figure that is ahead of its check may have moved since and be told. More than that
 # has happened, and is told once it is confirmed.
 MAX_UNCONFIRMED_PCT = Decimal(10)
@@ -54,7 +50,7 @@ GRAMS_IN_AN_OUNCE = Decimal("31.1034768")
 
 # Why a figure is not told. A document that could not be read gives its own word.
 STALE, DISAGREE, UNCHECKED = "stale", "disagree", "unchecked"
-JUMP = "unconfirmed_jump"
+JUMP, REPEATED = "unconfirmed_jump", "unconfirmed_repeat"
 TOO_FEW = "too_few_days"
 
 _SATURDAY = 5
@@ -128,40 +124,52 @@ def _same_closes(series: Series, other: Series, tolerance_pct: Decimal) -> _Told
     return _Told(last=last, before=before, checked_to=last.day)
 
 
-def _moves(
-    gained: Mapping[date, Decimal], closes: Mapping[date, Decimal]
-) -> list[tuple[date, Decimal, Decimal]]:
-    """What the index did between each two days that both have, as each of them says it.
+def _hold_back(series: Series, confirmed: Decimal, since: date) -> None:
+    """What a figure that is ahead of its check has to pass without it: not to have leapt,
+    and not to be the close of the day before given again. An index does not close twice
+    at one value to its last decimal, and a seller of prices that missed a day does."""
+    ahead = [close.close for close in series if close.day >= since]
+    if any(one == other for one, other in pairwise(ahead)):
+        raise _LeaveOutError(REPEATED)
+    if _apart_pct(ahead[-1], confirmed) > MAX_UNCONFIRMED_PCT:
+        raise _LeaveOutError(JUMP)
 
-    What is published is what the index gained since the year began, so between two days of
-    one year it is one gain over the other. Over a new year it is the second gain alone,
-    from the last close of the old year."""
-    found: list[tuple[date, Decimal, Decimal]] = []
-    days = sorted(day for day in gained if day in closes)
-    for earlier, later in pairwise(days):
-        start = Decimal(1) + gained[earlier] / HUNDRED
-        since = closes[earlier]
-        if earlier.year != later.year:
-            start = Decimal(1)
-            since = closes[max(day for day in closes if day.year == earlier.year)]
-        theirs = ((1 + gained[later] / HUNDRED) / start - 1) * HUNDRED
-        found.append((later, theirs, (closes[later] / since - 1) * HUNDRED))
+
+def _borne_out(
+    gained: Mapping[date, Decimal], closes: Mapping[date, Decimal]
+) -> dict[date, bool | None]:
+    """Whether each of the last days both have is the same close in both.
+
+    What is published is what the index gained since the year began. So each day says what
+    the index stood at when the year before ended, and every day of a year says the same.
+    A day that says otherwise than most of the others is the one that is wrong, and the
+    others are not wrong with it. Where that last close of the old year is at hand, it is
+    one of them. None if there is nothing to compare a day with."""
+    days = sorted(day for day in gained if day in closes)[-DAYS_CHECKED:]
+    began = {day: closes[day] / (1 + gained[day] / HUNDRED) for day in days}
+    found: dict[date, bool | None] = {}
+    for day in days:
+        others = [began[other] for other in days if other != day and other.year == day.year]
+        if old := [other for other in closes if other.year == day.year - 1]:
+            others.append(closes[max(old)])
+        same = sum(_apart_pct(began[day], other) <= SAME_CLOSE_PCT for other in others)
+        found[day] = 2 * same > len(others) if others else None
     return found
 
 
-def _same_moves(series: Series, gained: Mapping[date, Decimal]) -> _Told:
-    """The last close, if the index moved over the last days as an official body says it
-    did. That body is a day behind, so the last day may be ahead of the check."""
+def _same_gains(series: Series, gained: Mapping[date, Decimal]) -> _Told:
+    """The last close, if an official body says the index gained what these closes say.
+    That body is a day behind, so the last day may be ahead of the check."""
     last, before = _last_two(series)
     closes = {close.day: close.close for close in series}
-    moves = _moves(gained, closes)[-MOVES_CHECKED:]
-    if len(moves) < MIN_MOVES or (last.day - moves[-1][0]).days > MAX_CHECK_LAG_DAYS:
+    borne_out = _borne_out(gained, closes)
+    checked_to = max(borne_out, default=date.min)
+    if (last.day - checked_to).days > MAX_CHECK_LAG_DAYS or borne_out[checked_to] is None:
         raise _LeaveOutError(UNCHECKED)
-    if any(abs(theirs - ours) > SAME_MOVE_POINTS for _, theirs, ours in moves):
+    # The close before is told as well, as what the last one is compared with.
+    if not all(borne_out.get(day, True) for day in (last.day, before.day, checked_to)):
         raise _LeaveOutError(DISAGREE)
-    checked_to = moves[-1][0]
-    if _apart_pct(last.close, closes[checked_to]) > MAX_UNCONFIRMED_PCT:
-        raise _LeaveOutError(JUMP)
+    _hold_back(series, closes[checked_to], checked_to)
     return _Told(last=last, before=before, checked_to=checked_to)
 
 
@@ -187,9 +195,9 @@ def _in_range(every: Series, over: Series, gold: Series, dollar: Series) -> _Tol
     slack = GOLD_SLACK_PCT / HUNDRED
     if not min(lows) * (1 - slack) <= ounce <= max(highs) * (1 + slack):
         raise _LeaveOutError(DISAGREE)
-    if _apart_pct(last.close, ounce) > MAX_UNCONFIRMED_PCT:
-        raise _LeaveOutError(JUMP)
-    return _Told(last=last, before=before, checked_to=min(bank.day, last.day))
+    checked_to = min(bank.day, last.day)
+    _hold_back(over, ounce, checked_to)
+    return _Told(last=last, before=before, checked_to=checked_to)
 
 
 def _ecb_series(rates: Mapping[str, Series], instrument: Instrument) -> Series:
@@ -290,7 +298,7 @@ class _Desk:
                 gained = self._check(
                     recipe.checks[0], lambda body: parse.bde(body, code=code, name=name)
                 )
-                return _same_moves(series, gained)
+                return _same_gains(series, gained)
             case Instrument.GOLD:
                 every = self._quote(recipe.doc)
                 gold = self._check(recipe.checks[0], parse.nbp_gold)

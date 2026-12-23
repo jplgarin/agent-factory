@@ -21,6 +21,9 @@ from integrations.news.http_feeds import HttpFeeds
 TIMEOUT_S = 25.0
 # Banco de España gives every day since 2000 in one file, of about two megabytes.
 MAX_BYTES = 10_000_000
+# The EIA answers a program that says where it can be read about, and refuses (403) one
+# that gives only its name. Only the EIA is told this: it is the owner's public repository.
+EIA_USER_AGENT = "agent-factory/1.0 (+https://github.com/jplgarin/agent-factory)"
 ACCEPT = "application/json, application/xml, text/xml, text/csv, */*;q=0.1"
 # How far back is asked for. A new year needs the last closes of the old one, and what is
 # compared is the last few days that two sources both have.
@@ -71,6 +74,13 @@ class HttpMarkets:
         now: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._documents = HttpFeeds(http, accept=ACCEPT, max_bytes=MAX_BYTES, timeout_s=TIMEOUT_S)
+        self._eia = HttpFeeds(
+            http,
+            user_agent=EIA_USER_AGENT,
+            accept=ACCEPT,
+            max_bytes=MAX_BYTES,
+            timeout_s=TIMEOUT_S,
+        )
         self._keys = keys
         self._now = now
 
@@ -106,4 +116,7 @@ class HttpMarkets:
 
     async def read(self, doc: Doc) -> Fetched:
         address = self._address(doc)
-        return Fetched(problem=NO_KEY) if address is None else await self._documents.read(address)
+        if address is None:
+            return Fetched(problem=NO_KEY)
+        reader = self._eia if doc.source is Source.EIA else self._documents
+        return await reader.read(address)
