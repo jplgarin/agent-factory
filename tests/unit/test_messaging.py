@@ -10,6 +10,7 @@ from core.messaging.models import (
     MAX_MESSAGE_CHARS,
     Brief,
     Channel,
+    Document,
     Fact,
     KindCount,
     MailLine,
@@ -159,6 +160,24 @@ def test_a_brief_names_who_wrote_what_needs_him_and_makes_no_link_of_it() -> Non
         ("no readable address", None),
         ("mail.example", None),
     ]
+
+
+def test_what_is_kept_of_a_file_is_its_name_and_its_size_and_nothing_in_it() -> None:
+    sheet = Document(
+        lines=("Your job applications as they stand now: 3.",),
+        filename="job_applications.xlsx",
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        content=b"Acme Robotics and everything else that is in the file" * 100,
+    )
+    said = written_message(sheet)
+    assert said == (
+        "Your job applications as they stand now: 3.\n[file] job_applications.xlsx, 5 KB"
+    )
+    assert "Acme" not in repr(sheet)
+    with pytest.raises(ValidationError):
+        Document(lines=("x",), filename="../etc/passwd", media_type="text/plain", content=b"x")
+    with pytest.raises(ValidationError):
+        Document(lines=("x",), filename="a.xlsx", media_type="text/plain", content=b"")
 
 
 def test_no_template_is_told_who_wrote() -> None:

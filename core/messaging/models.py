@@ -30,6 +30,8 @@ MAX_LINE_CHARS = 120
 MAX_MAIL_LINES = 6
 # How many lines an answer to the owner runs to.
 MAX_REPLY_LINES = 30
+# How large a file sent to the owner may be. Far under what a channel takes.
+MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
 # What a whole rendered message may run to. Telegram refuses more than 4096 characters.
 MAX_MESSAGE_CHARS = 3500
 
@@ -238,4 +240,19 @@ class Reply(_Model):
     lines: tuple[ReplyLine, ...] = Field(min_length=1, max_length=MAX_REPLY_LINES)
 
 
-Message = Brief | Fact | News | Markets | Reply
+class Document(_Model):
+    """A file of the owner's own, sent because he asked for it himself, with a few lines
+    of the system's own words about it.
+
+    The first thing that leaves through the channel which is not a short text. Whoever
+    carries it holds the whole file, so it is sent only if the owner's own file says files
+    may be ([docs/CONVERSATION.md](../../docs/CONVERSATION.md)). What is recorded of it is
+    its name and its size, never what is in it."""
+
+    lines: tuple[ReplyLine, ...] = Field(min_length=1, max_length=MAX_REPLY_LINES)
+    filename: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+    media_type: str = Field(pattern=r"^[a-z]+/[a-z0-9.+-]{1,100}$")
+    content: bytes = Field(min_length=1, max_length=MAX_DOCUMENT_BYTES, repr=False)
+
+
+Message = Brief | Fact | News | Markets | Reply | Document

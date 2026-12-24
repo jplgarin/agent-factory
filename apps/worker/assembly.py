@@ -16,7 +16,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, load_output_models
-from apps.shared.conversation import load_conversation
+from apps.shared.conversation import Conversation, load_conversation
 from apps.shared.facts import load_facts
 from apps.shared.job_tracker import load_job_tracking
 from apps.shared.mail_rules import load_mail_rules
@@ -417,6 +417,7 @@ def build_listening(
     spend: SpendActivities,
     news: NewsActivities,
     markets: MarketsActivities,
+    jobs: JobTrackerActivities,
 ) -> Listening:
     """What reads the messages the owner writes to his space's bot (docs/CONVERSATION.md).
 
@@ -434,6 +435,9 @@ def build_listening(
     def channel() -> Messaging:
         return load_messaging(settings.config_dir, settings.space)
 
+    def conversation() -> Conversation:
+        return load_conversation(settings.config_dir, settings.space)
+
     return Listening(
         space=settings.space,
         engine=engine,
@@ -446,9 +450,11 @@ def build_listening(
             spend=spend,
             news=news,
             markets=markets,
+            jobs=jobs,
             channel=channel,
+            conversation=conversation,
         ),
-        conversation=lambda: load_conversation(settings.config_dir, settings.space),
+        conversation=conversation,
         channel=channel,
     )
 

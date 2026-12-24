@@ -10,6 +10,7 @@ that is there and put back into the one that replaces it.
 """
 
 import contextlib
+import io
 import os
 import uuid
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from core.jobs.report import MessageRow, Report, cell_text, fingerprint
 from core.jobs.track import Status
 
 FILE_NAME = "job_applications.xlsx"
+MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 APPLICATIONS = "Applications"
 TIMELINE = "Timeline"
 APPROACHES = "Approaches"
@@ -347,6 +349,23 @@ def render(report: Report, kept: Kept) -> Workbook:
     # How the next writing knows whether anything is new.
     book.properties.identifier = fingerprint(report)
     return book
+
+
+def rendered(report: Report, folder: Path | None) -> bytes:
+    """The report as the bytes of a workbook, for sending it to the owner when he asks.
+
+    Made from the record as it stands and written nowhere, so it is up to date whether or
+    not a program has the file of his folder open. His own cells are taken from that
+    file as it was last saved. If it is not there or cannot be read, they are left empty
+    rather than the report not being made.
+    """
+    kept = Kept()
+    if folder is not None:
+        with contextlib.suppress(UnreadableReportError):
+            kept = read_kept(folder / FILE_NAME)
+    out = io.BytesIO()
+    render(report, kept).save(out)
+    return out.getvalue()
 
 
 def write(report: Report, folder: Path) -> bool:

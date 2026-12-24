@@ -104,6 +104,7 @@ from integrations.sheets.job_workbook import (
     FolderNotWritableError,
     ReportInUseError,
     UnreadableReportError,
+    rendered,
     write,
 )
 
@@ -537,6 +538,37 @@ class JobTrackerActivities:
         return ApplicationsMerged(
             outcome=SetOutcome.OK, applied=request.apply, groups=tuple(groups)
         )
+
+    async def workbook(self) -> tuple[bytes, int] | None:
+        """The owner's report as the bytes of a file, and how many applications it holds.
+        None if the tracker is switched off.
+
+        For sending it to him when he asks for it himself (docs/CONVERSATION.md). It is
+        made from the record as it stands and written nowhere, so it is the same report
+        whether or not he has the file of his folder open. This is not an activity and
+        no agent reaches it.
+        """
+        try:
+            tracking = self._tracking()
+        except ConfigFileError:
+            tracking = OFF
+        if not tracking.enabled:
+            return None
+        async with self._engine.connect() as conn:
+            applications, loose = await tracked(conn, self._space)
+            unread = await waiting_count(conn, self._space)
+        report = report_of(
+            applications,
+            loose,
+            now=self._now(),
+            no_response_days=tracking.no_response_days,
+            unread=unread,
+        )
+        # Off the event loop: it reads a file and builds one.
+        content = await asyncio.to_thread(rendered, report, self._reports_dir)
+        # A count. Nothing out of a message.
+        log.info("job_report_made_to_send", applications=len(report.applications))
+        return content, len(report.applications)
 
     @activity.defn(name=JOBS_REPORT)
     async def report(self, request: ListJobs) -> ReportWritten:

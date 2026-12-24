@@ -6,6 +6,7 @@ with; a link is an address written out and nothing to click; the owner's own col
 survive every rewriting; and a file that is open, or is not a report, is left alone.
 """
 
+import io
 import os
 import uuid
 from dataclasses import replace
@@ -46,6 +47,7 @@ from integrations.sheets.job_workbook import (
     open_marker,
     read_kept,
     render,
+    rendered,
     write,
 )
 
@@ -683,3 +685,46 @@ def test_the_owners_cells_are_read_by_the_id_of_the_application(tmp_path: Path) 
     line = [cell.value for cell in rendered[APPLICATIONS][2]]
     assert (line[head.index(NOTES)], line[head.index(CV)]) == ("call them back", "CV_Engineer.pdf")
     assert rendered.properties.identifier == fingerprint(report(acme()))
+
+
+# The report as a file to send (docs/CONVERSATION.md)
+
+
+def rows_of(content: bytes, sheet: str = APPLICATIONS) -> list[dict[str, Any]]:
+    rows = load_workbook(io.BytesIO(content))[sheet].iter_rows(values_only=True)
+    head = [str(name) for name in next(rows)]
+    return [dict(zip(head, row, strict=True)) for row in rows]
+
+
+def test_the_report_to_send_is_made_from_the_record_and_written_nowhere(tmp_path: Path) -> None:
+    sent = rendered(report(acme()), tmp_path)
+    assert [row["Company"] for row in rows_of(sent)] == ["Acme Robotics"]
+    assert list(tmp_path.iterdir()) == []
+    # With no folder at all it is the same report.
+    assert [row["Company"] for row in rows_of(rendered(report(acme()), None))] == ["Acme Robotics"]
+
+
+def test_the_report_to_send_is_up_to_date_while_the_owners_file_is_open(tmp_path: Path) -> None:
+    """He left it open in Excel and asks for it from his telephone. The file of his folder
+    cannot be replaced then, and what he is sent must not be the old one."""
+    path = tmp_path / FILE_NAME
+    write(report(acme()), tmp_path)
+    owner_writes(path, ACME, **{NOTES: "Kim was friendly."})
+    open_marker(path).write_bytes(b"")
+    before = path.read_bytes()
+    news = report(application(ACME, *acme().messages, message(JobEvent.OFFER, 0.1)))
+    (row,) = rows_of(rendered(news, tmp_path))
+    # The news of today, and his own note as he last saved it.
+    assert (row["Status"], row[NOTES]) == ("Offer", "Kim was friendly.")
+    assert path.read_bytes() == before
+
+
+def test_a_file_in_his_folder_that_cannot_be_read_does_not_stop_the_report(tmp_path: Path) -> None:
+    (tmp_path / FILE_NAME).write_bytes(b"not a workbook")
+    (row,) = rows_of(rendered(report(acme()), tmp_path))
+    assert (row["Company"], row[NOTES]) == ("Acme Robotics", None)
+
+
+def test_text_out_of_mail_is_text_in_the_file_that_is_sent_too() -> None:
+    sheet = load_workbook(io.BytesIO(rendered(hostile_report(), None)))[APPLICATIONS]
+    assert all(cell.data_type != "f" for row in sheet.iter_rows() for cell in row)

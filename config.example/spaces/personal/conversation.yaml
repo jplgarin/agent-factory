@@ -13,3 +13,8 @@ enabled: false
 # answer is built and recorded, and not sent, whatever messaging.yaml says.
 # `af brief sent` shows what would have been answered.
 shadow: true
+
+# Whether a file may be sent to you when you ask for one. Today that is the Excel report
+# of your job applications, by the word `jobs`. It holds names out of your mail, and
+# Telegram's servers hold whatever a bot sends. While this is off you are told so.
+files: false

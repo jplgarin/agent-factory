@@ -78,6 +78,10 @@ read what passes through its bots, and Meta's own documentation says the Cloud A
 decrypts each message when it arrives and keeps it for up to thirty days. So what is in
 the message is the only control there is, and it is used.
 
+One thing leaves through the channel that is not a few lines: the report of his job
+applications, as a file, when he asks the bot for it and only if his own file says files
+may be sent ([CONVERSATION.md](CONVERSATION.md#a-file)).
+
 The one thing of his the brief does carry is the name he gave a mailbox in his own
 configuration, because "a mailbox needs you" without the name is of no use to him.
 
