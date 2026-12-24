@@ -710,6 +710,10 @@ _WHY = {
     "too_few_sources": "fewer than three independent sources state it",
     "contradicted": "a source says otherwise",
     "not_checked": "the checker gave no answer",
+    "no_solid_source": (
+        "three state it, and none is an encyclopedia, a university, a museum, a public body"
+        " or a major newspaper"
+    ),
     "none_checked": "none of the claims could be checked",
     "no_proposal": "no claim was proposed",
     "day_limit": "as many were looked up today as a day allows",

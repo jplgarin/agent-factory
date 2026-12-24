@@ -79,29 +79,61 @@ NOT_SOURCES = (
 )
 _NOT_SOURCES = frozenset(NOT_SOURCES)
 
-# Read before the others when a search brings more pages than are read. This is an order
-# and nothing else: a site named here counts for one like any other.
+# The sites that answer for what they write: universities, public bodies and museums by
+# the kind of their address, and encyclopedias, learned societies and newspapers of record
+# by name. Two things go by this list. They are read before the others when a search
+# brings more pages than are read. And a sentence is told only if one of the three that
+# state it is among them (core/facts/checking.py). A site named here still counts for one.
 _FIRST_KINDS = frozenset({"ac", "edu", "gov", "int", "mil", "museum"})
 _FIRST = frozenset(
     {
+        "abc.net.au",
+        "apnews.com",
         "bbc.co.uk",
         "bbc.com",
+        "bfi.org.uk",
         "britannica.com",
         "britishmuseum.org",
+        "cbc.ca",
+        "economist.com",
+        "elpais.com",
+        "ft.com",
+        "guggenheim.org",
         "history.com",
+        "ieee.org",
+        "jstor.org",
+        "lemonde.fr",
+        "louvre.fr",
         "metmuseum.org",
         "moma.org",
+        "nationalgallery.org.uk",
         "nationalgeographic.com",
         "nature.com",
         "newscientist.com",
+        "newyorker.com",
+        "nobelprize.org",
         "npr.org",
+        "nytimes.com",
+        "oxfordreference.com",
         "pbs.org",
+        "quantamagazine.org",
         "reuters.com",
+        "rijksmuseum.nl",
+        "royalsociety.org",
+        "science.org",
+        "sciencenews.org",
         "scientificamerican.com",
         "smithsonianmag.com",
         "tate.org.uk",
+        "theatlantic.com",
         "theguardian.com",
+        "time.com",
         "unesco.org",
+        "washingtonpost.com",
+        # Anybody can write there, and what stays is watched and has to name where it is
+        # from. For what is told here, which is old and well documented, it holds up.
+        "wikipedia.org",
+        "worldhistory.org",
     }
 )
 # How many pages are read about one fact, and the longest address that can be.
@@ -163,12 +195,13 @@ def pages_to_read(urls: Sequence[str]) -> tuple[str, ...]:
         if not url.isascii() or urlsplit(url).path.lower().endswith(".pdf"):
             continue
         chosen.setdefault("wikipedia.org" if site in _WIKIPEDIA else site, url)
-    first = [url for site, url in chosen.items() if _answers_for_it(site)]
-    rest = [url for site, url in chosen.items() if not _answers_for_it(site)]
+    first = [url for site, url in chosen.items() if answers_for_it(site)]
+    rest = [url for site, url in chosen.items() if not answers_for_it(site)]
     return tuple([*first, *rest][:MAX_PAGES])
 
 
-def _answers_for_it(site: str) -> bool:
+def answers_for_it(site: str) -> bool:
+    """Whether a site is one that answers for what it writes."""
     return site in _FIRST or not _FIRST_KINDS.isdisjoint(site.split(".")[1:])
 
 

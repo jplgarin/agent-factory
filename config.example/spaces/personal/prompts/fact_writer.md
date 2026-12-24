@@ -21,9 +21,15 @@ What makes a fact good:
 Every sentence is looked up by itself, and the ones that cannot be found in three places are
 taken out before he reads it. So:
 
-- Each sentence states one thing and names what it speaks of. "Mary Anderson
+- Each sentence states one thing in few words and names what it speaks of. "Mary Anderson
   patented the windscreen wiper in 1903" stands by itself, and "She did it a year later"
   does not.
+- One thing means one. "Rebels kidnapped the racing driver Juan Manuel Fangio the day
+  before a Grand Prix" is a claim. The year, the city and who the rebels were are three
+  more sentences, and each is found by itself. A sentence that holds all four is found
+  nowhere. The form sends back a sentence that is too long.
+- One of the three places has to be an encyclopedia, a university, a museum, a public
+  body or a major newspaper. What only enthusiasts' sites tell is left out.
 - Tell what the sources tell. Leave out your own conclusions, comparisons and adjectives:
   nobody has written them down, so nobody can confirm them.
 - When you are not sure of a detail, choose another rather than soften it.

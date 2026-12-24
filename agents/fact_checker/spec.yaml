@@ -13,7 +13,7 @@ output_schema: agents.outputs:FactCheck
 budgets:
   max_steps: 3
   max_tokens: 30000
-  max_cost_usd: "0.05"
+  max_cost_usd: "0.12"
   timeout_s: 180
 can_delegate_to: []
 max_delegation_depth: 0

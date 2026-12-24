@@ -413,7 +413,9 @@ async def test_an_answer_that_cannot_be_built_is_said_and_the_listening_goes_on(
 async def test_an_answer_that_cannot_be_said_does_not_hold_up_the_messages_behind_it(
     engine: AsyncEngine, worker: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first, second = written("mail"), written("help")
+    first = written("mail")
+    # Messages are taken in the order of their numbers, so the second has the higher one.
+    second = written("help", update_id=first.update_id + 1)
     phone = Phone([first, second])
     heard = listening(engine, phone)
     told = MessagingActivities.reply

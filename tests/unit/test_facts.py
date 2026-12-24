@@ -10,8 +10,10 @@ from collections.abc import Sequence
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 
 from core.domain.task import RunStatus
+from core.domain.tool import validation_problems
 from core.facts.checking import (
     MAX_CONTEXT_CHARS,
     Why,
@@ -25,18 +27,22 @@ from core.facts.checking import (
     writing_brief,
 )
 from core.facts.models import (
-    ASKED_CLAIM_CHARS,
+    ASKED_WORDS,
     MAX_DETAILS,
+    MAX_NUMBERS,
+    MAX_WORDS,
     NEEDED_SOURCES,
     Candidate,
     Judged,
     Passage,
+    Proposal,
     Source,
     StatementVerdict,
     Verdict,
 )
 from core.facts.sources import (
     MAX_PAGES,
+    answers_for_it,
     independent,
     numbers_in,
     pages_to_read,
@@ -60,7 +66,12 @@ def source(site: str, *quotes: str) -> Source:
     return Source(site=site, url=f"https://{site}/a", quotes=quotes or (WORDS[0],))
 
 
-THREE = tuple(source(f"{name}.example", said) for name, said in zip("abc", WORDS, strict=True))
+# A university and two sites of no particular standing.
+THREE = (
+    source("a.edu", WORDS[0]),
+    source("b.example", WORDS[1]),
+    source("c.example", WORDS[2]),
+)
 
 
 # Which pages are one site
@@ -143,7 +154,7 @@ def test_those_that_answer_for_what_they_write_are_read_first_and_one_of_each_si
         "https://www.leeds.ac.uk/lake",
         "https://www.britannica.com/place/Lake",
     ]
-    assert pages_to_read(found) == (found[2], found[5], found[6], found[0], found[1])
+    assert pages_to_read(found) == (found[1], found[2], found[5], found[6], found[0])
 
 
 def test_what_cannot_be_read_or_counts_for_nothing_is_not_asked_for() -> None:
@@ -278,10 +289,51 @@ def judged(sources: Sequence[Source], *answers: StatementVerdict) -> Judged:
 
 def test_three_independent_sources_are_enough_and_two_are_not() -> None:
     assert judged(THREE, said(1, 2, 3)) == Judged(
-        text=CLAIM, stated_by=("a.example", "b.example", "c.example")
+        text=CLAIM, stated_by=("a.edu", "b.example", "c.example")
     )
     two = judged(THREE, said(1, 2))
-    assert (two.stated_by, two.why) == (("a.example", "b.example"), "too_few_sources")
+    assert (two.stated_by, two.why) == (("a.edu", "b.example"), "too_few_sources")
+
+
+def test_three_that_agree_are_not_enough_if_none_answers_for_what_it_writes() -> None:
+    """The first fact that passed was stated by blogs, a shop that sells bulbs and a site
+    about conspiracies. It was true. Three such sites can also repeat one mistake, each in
+    its own words, and nothing here would see it."""
+    blogs = tuple(source(f"{name}.example", said) for name, said in zip("abc", WORDS, strict=True))
+    nobody = judged(blogs, said(1, 2, 3))
+    assert (nobody.why, nobody.stated_by) == (
+        "no_solid_source",
+        ("a.example", "b.example", "c.example"),
+    )
+    for solid in ("wikipedia.org", "britannica.com", "nasa.gov", "leeds.ac.uk", "louvre.fr"):
+        with_one = (source(solid, WORDS[0]), *blogs[1:])
+        assert judged(with_one, said(1, 2, 3)).why is None
+    # It has to be one of those that state the sentence, and not only one that was found.
+    beside = (*blogs, source("britannica.com", "Arnold sold Benz cars."))
+    assert judged(beside, said(1, 2, 3)).why == "no_solid_source"
+    # Too few is still said as too few, and a source against it still comes first.
+    assert judged(blogs, said(1, 2)).why == "too_few_sources"
+    assert judged(blogs, said(1, 2, contradicts=(3,))).why == "contradicted"
+
+
+@pytest.mark.parametrize(
+    ("site", "answers"),
+    [
+        ("harvard.edu", True),
+        ("ox.ac.uk", True),
+        ("nasa.gov", True),
+        ("esa.int", True),
+        ("gov.uk", False),
+        ("wikipedia.org", True),
+        ("nytimes.com", True),
+        ("educationblog.example", False),
+        ("edu.example", False),
+        ("conspiracytheory.net", False),
+        ("ledsavings.com.au", False),
+    ],
+)
+def test_which_sites_answer_for_what_they_write(site: str, answers: bool) -> None:
+    assert answers_for_it(site) is answers
     assert NEEDED_SOURCES == 3
 
 
@@ -323,11 +375,11 @@ def test_each_sentence_of_a_fact_stands_or_falls_by_itself() -> None:
     """Three sites state the claim, three the last detail and one the detail between."""
     more = "Walter Arnold was driving a Benz."
     sources = (*THREE, source("d.example", "Arnold sold Benz cars."), source("e.example", "Benz."))
-    answers = (said(1, 2, 3), said(4, statement=2), said(3, 4, 5, statement=3))
+    answers = (said(1, 2, 3), said(4, statement=2), said(1, 4, 5, statement=3))
     first, second, third = settle([CLAIM, more, more], sources, Verdict(statements=answers))
     assert (first.why, second.why, third.why) == (None, "too_few_sources", None)
     assert second.stated_by == ("d.example",)
-    assert third.stated_by == ("c.example", "d.example", "e.example")
+    assert third.stated_by == ("a.edu", "d.example", "e.example")
 
 
 # What is turned down before anything is spent
@@ -367,13 +419,51 @@ def test_a_detail_that_is_not_worth_a_search_is_left_out_and_the_fact_goes_on() 
 # The briefs
 
 
-def test_sentences_are_asked_for_that_fit_in_the_quote_that_has_to_state_them() -> None:
-    """The search quotes 150 characters at most. Asked for claims of 320, the writer gave
-    some no source could be seen to state, and all of them were true."""
+def test_sentences_are_asked_for_that_a_passage_of_a_few_lines_can_state_whole() -> None:
+    """Asked for 160 characters and held to 320, the writer gave thirty words with three
+    things in them, and of eight claims seven were dropped that were true."""
     asked = " ".join(writing_brief("motoring", []).constraints)
-    assert f"one thing in at most {ASKED_CLAIM_CHARS} characters" in asked
+    assert f"one thing in at most {ASKED_WORDS} words" in asked
     assert f"{MAX_DETAILS} sentences that give it depth" in asked
-    assert ASKED_CLAIM_CHARS <= 160
+    assert "one of them is an encyclopedia" in asked
+    assert ASKED_WORDS < MAX_WORDS <= 24
+
+
+def proposed(claim: str, *details: str) -> Proposal:
+    return Proposal.model_validate({"candidates": [{"claim": claim, "details": list(details)}]})
+
+
+def test_a_sentence_that_says_several_things_is_sent_back_to_be_written_again() -> None:
+    """These are claims the writer really proposed. Each is true, and each joins three
+    things that few pages say together. The form now refuses them, so the writer is shown
+    which rule was broken and writes them again before a search is paid for."""
+    crowded = (
+        "In February 1958, the day before the Cuban Grand Prix in Havana, rebels of the"
+        " 26th of July Movement kidnapped Juan Manuel Fangio, the five-time Formula One"
+        " world champion."
+    )
+    with pytest.raises(ValidationError) as refused:
+        proposed(crowded)
+    problem, *_ = validation_problems(refused.value)
+    assert problem.startswith(f"candidates.0.claim: more_than_{MAX_WORDS}_words")
+    # The same thing, said as one thing.
+    plain = "Rebels kidnapped the racing driver Juan Manuel Fangio the day before a Grand Prix."
+    assert proposed(plain, "It happened in Havana in 1958.").candidates[0].claim == plain
+    with pytest.raises(ValidationError) as refused:
+        proposed(plain, "From 1924 to 1939 it capped bulbs at 1,000 hours and fined makers.")
+    problem, *_ = validation_problems(refused.value)
+    assert problem == f"candidates.0.details.0: more_than_{MAX_NUMBERS}_numbers_in_one_sentence"
+
+
+def test_a_number_written_with_its_thousands_is_one_number() -> None:
+    kept = "The members agreed to cap the life of their bulbs at 1,000 hours in 1924."
+    assert proposed("A cartel of bulb makers agreed to make bulbs that died sooner.", kept)
+
+
+def test_a_sentence_that_was_stored_before_is_still_read() -> None:
+    # What was told on the first days is longer than is taken now, and is still shown.
+    long = " ".join(["word"] * 40)
+    assert Judged(text=long).text == long
 
 
 def test_the_writer_is_shown_what_was_told_and_nothing_else() -> None:

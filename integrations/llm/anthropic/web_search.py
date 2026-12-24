@@ -45,6 +45,11 @@ SEARCH_MODEL = "claude-haiku-5-5"
 MAX_SEARCHES = 2
 # How much of one page is read, in tokens.
 MAX_PAGE_TOKENS = 6000
+# How many pages one request reads. A request whose prompt passes 100,000 tokens is billed
+# at five times the rate, all of it (pricing.py), and the pages a request has read are
+# part of its prompt each time the model looks at them again. Five pages read three times
+# over stay under that. Ten in one request did not.
+PAGES_A_REQUEST = 5
 MAX_OUTPUT_TOKENS = 2000
 # The instructions, kept here and not in the private configuration: they are part of what
 # makes the answer usable and hold nothing of the owner's.
@@ -175,22 +180,32 @@ class _Bill:
     def __init__(self) -> None:
         self.usage = LLMUsage()
         self.searches = 0
+        self._tokens_usd = Decimal(0)
 
     def add(self, message: ApiMessage) -> None:
         usage = message.usage
+        this = LLMUsage(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_read_tokens=usage.cache_read_input_tokens or 0,
+            cache_write_tokens=usage.cache_creation_input_tokens or 0,
+        )
+        # Each request is priced by itself, as the provider bills it. Two requests of
+        # 60,000 tokens are two short prompts and not one long one, and a long one costs
+        # five times as much.
+        self._tokens_usd += PRICES.price(SEARCH_MODEL).cost(this)
         self.usage = LLMUsage(
-            input_tokens=self.usage.input_tokens + usage.input_tokens,
-            output_tokens=self.usage.output_tokens + usage.output_tokens,
-            cache_read_tokens=self.usage.cache_read_tokens + (usage.cache_read_input_tokens or 0),
-            cache_write_tokens=self.usage.cache_write_tokens
-            + (usage.cache_creation_input_tokens or 0),
+            input_tokens=self.usage.input_tokens + this.input_tokens,
+            output_tokens=self.usage.output_tokens + this.output_tokens,
+            cache_read_tokens=self.usage.cache_read_tokens + this.cache_read_tokens,
+            cache_write_tokens=self.usage.cache_write_tokens + this.cache_write_tokens,
         )
         if usage.server_tool_use:
             self.searches += usage.server_tool_use.web_search_requests
 
     @property
     def cost(self) -> Decimal:
-        return PRICES.price(SEARCH_MODEL).cost(self.usage) + self.searches * WEB_SEARCH_USD
+        return self._tokens_usd + self.searches * WEB_SEARCH_USD
 
 
 class AnthropicFactSearch:
@@ -213,21 +228,30 @@ class AnthropicFactSearch:
         if not chosen:
             problem = _problem(message) or (None if bill.searches else NOT_SEARCHED)
             return self._found(bill, message, results=len(results), problem=problem)
-        try:
-            message = await create(self._client, fetch_params(chosen))
-        except LLMError as error:
-            # The search is paid for, so what it cost is kept with what went wrong.
-            return self._found(
-                bill, message, results=len(results), problem=f"fetch_{error.kind}"[:40]
-            )
-        bill.add(message)
-        passages, read = passages_in(message, chosen, statements)
+        passages: list[Passage] = []
+        read = 0
+        for start in range(0, len(chosen), PAGES_A_REQUEST):
+            some = chosen[start : start + PAGES_A_REQUEST]
+            try:
+                message = await create(self._client, fetch_params(some))
+            except LLMError as error:
+                if read:
+                    # What the pages before these said is paid for and is still good.
+                    break
+                # The search is paid for, so what it cost is kept with what went wrong.
+                return self._found(
+                    bill, message, results=len(results), problem=f"fetch_{error.kind}"[:40]
+                )
+            bill.add(message)
+            found, pages = passages_in(message, some, statements)
+            passages += found
+            read += pages
         return self._found(
             bill,
             message,
             results=len(results),
             problem=None if read else NOTHING_READ,
-            passages=passages,
+            passages=tuple(passages[:MAX_PASSAGES]),
             pages=read,
         )
 

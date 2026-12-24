@@ -121,7 +121,9 @@ def answers(*each: tuple[tuple[int, ...], tuple[int, ...]]) -> LLMResponse:
 def found(*quotes: str, sites: str = "abcdef", problem: str | None = None) -> Found:
     return Found(
         passages=tuple(
-            Passage(url=f"https://www.{site}.example/page", quote=quote)
+            # Universities, each its own: one of the three that state a sentence has to
+            # answer for what it writes, and these tests are about everything else.
+            Passage(url=f"https://www.{site}.edu/page", quote=quote)
             for site, quote in zip(sites, quotes, strict=False)
         ),
         model="claude-haiku-5-5",
@@ -178,13 +180,13 @@ async def test_a_claim_three_sources_state_is_told_in_the_words_it_was_proposed_
     assert made.said is not None
     assert made.said.outcome is Outcome.SENT
     assert mail_auth.carried == [
-        Fact(topic="motoring", claim=FINE, sites=("a.example", "b.example", "c.example"))
+        Fact(topic="motoring", claim=FINE, sites=("a.edu", "b.edu", "c.edu"))
     ]
     # The second claim was not needed, so nobody paid to look it up.
     assert mail_auth.web.asked == [(FINE,)]
     line = await record(mail_auth)
     assert (line.outcome, line.claim, line.topic) == ("checked", FINE, "motoring")
-    assert [source.site for source in line.sources] == ["a.example", "b.example", "c.example"]
+    assert [source.site for source in line.sources] == ["a.edu", "b.edu", "c.edu"]
     assert line.sources[0].quotes == (WORDS[0],)
 
 
@@ -211,7 +213,7 @@ async def test_a_fact_is_told_in_depth_without_the_details_that_could_not_be_che
         topic="motoring",
         claim=FINE,
         details=(details[2],),
-        sites=("a.example", "b.example", "c.example", "d.example", "e.example"),
+        sites=("a.edu", "b.edu", "c.edu", "d.edu", "e.edu"),
     )
     line = await record(mail_auth)
     assert [(one.text, one.why) for one in line.statements] == [
@@ -275,7 +277,7 @@ async def test_the_next_claim_is_tried_when_the_first_cannot_be_checked(
     assert (await make(harness)).claim == OCTOPUS
     line = await record(mail_auth)
     assert [(one.claim, one.why) for one in line.rejected] == [(FINE, "too_few_sources")]
-    assert line.rejected[0].stated_by == ("a.example", "b.example")
+    assert line.rejected[0].stated_by == ("a.edu", "b.edu")
 
 
 async def test_too_few_sites_are_turned_down_without_asking_the_checker(
@@ -291,7 +293,7 @@ async def test_too_few_sites_are_turned_down_without_asking_the_checker(
     assert mail_auth.carried == []
     # What was found is kept, so that the owner can see whether it was dropped rightly.
     (dropped,) = (await record(mail_auth)).rejected
-    assert [one.site for one in dropped.found] == ["a.example", "b.example", "c.example"]
+    assert [one.site for one in dropped.found] == ["a.edu", "b.edu", "c.edu"]
     assert dropped.found[1].quotes == (WORDS[1],)
     assert (dropped.stated_by, dropped.against) == ((), ())
 
@@ -313,7 +315,7 @@ async def test_when_nothing_can_be_checked_nothing_is_told_and_the_record_says_w
         "contradicted",
         "not_checked",
     ]
-    assert line.rejected[0].against == ("d.example",)
+    assert line.rejected[0].against == ("d.edu",)
     assert mail_auth.carried == []
 
 
