@@ -203,6 +203,9 @@ docker compose exec worker-personal python -m apps.worker.mail_probe personal_gm
 
 ### When the machine sleeps
 
+The brief of the mail, the news and the markets are made up for if the machine wakes within
+four hours of their time, and reach the owner late. A fact is not.
+
 **No mail is copied while the machine is suspended.** A sync that was due in that time is
 not made up for. It goes on at the next 5 minute mark after waking, from where it stood. If
 `last run` shows an old time, compare it with the time the machine woke up before looking

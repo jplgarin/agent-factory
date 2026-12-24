@@ -256,7 +256,11 @@ async def set_up_lost_runs_schedule(client: Client, space: Space) -> ScheduleCha
 
 BRIEF_SCHEDULE = "owner-brief"
 # Reading the record and one call to a provider.
-BRIEF_WORKFLOW_TIMEOUT = timedelta(minutes=5)
+# Room for a worker that comes up some minutes after the schedule started this.
+BRIEF_WORKFLOW_TIMEOUT = timedelta(minutes=15)
+# A brief that was missed while the machine slept is made up for if it wakes within this
+# long. Later than that it is no morning brief, and the owner can ask for it.
+BRIEF_CATCHUP_WINDOW = timedelta(hours=4)
 
 
 def brief_schedule(space: Space, messaging: Messaging) -> Schedule:
@@ -285,11 +289,10 @@ def brief_schedule(space: Space, messaging: Messaging) -> Schedule:
             time_zone_name=ZONE,
         ),
         policy=SchedulePolicy(
-            # One at a time, and a start that was missed is not made up for later in the
-            # day: the record holds one brief per day anyway, and a brief that arrives at
-            # four in the afternoon is not a morning brief.
+            # One at a time. The record holds one brief per day, so one that is made up
+            # for is never a second one.
             overlap=ScheduleOverlapPolicy.SKIP,
-            catchup_window=CATCHUP_WINDOW,
+            catchup_window=BRIEF_CATCHUP_WINDOW,
         ),
     )
 
@@ -429,8 +432,8 @@ NEWS_SCHEDULE_PREFIX = "owner-news-"
 # The feeds have a minute and a half and the grouper its own three.
 NEWS_WORKFLOW_TIMEOUT = timedelta(minutes=15)
 # A telling that was missed while the machine was off is made up for if it comes back
-# within this long: the morning's news is still worth having at noon. A fact or the brief
-# of the mail is not made up for at all.
+# within this long: the morning's news is still worth having at noon. A fact is not made up
+# for at all.
 NEWS_CATCHUP_WINDOW = timedelta(hours=4)
 
 
