@@ -1,5 +1,6 @@
 import asyncio
 import signal
+import sys
 from contextlib import AsyncExitStack
 
 import httpx
@@ -38,6 +39,7 @@ from apps.worker.assembly import (
     build_tool_servers,
     open_tools,
 )
+from apps.worker.config_folder import STAYS_S, FolderLostError, folder_is_lost, until_lost
 from apps.worker.health_server import HealthServer
 from apps.worker.lost_runs import LostRunActivities
 from apps.worker.mail_digest import MailDigestActivities
@@ -61,8 +63,38 @@ CONFIGURATION_HINT = (
 )
 
 
+def told_to_stop() -> asyncio.Event:
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    return stop
+
+
+async def stay_not_ready(settings: WorkerSettings, stays_s: float = STAYS_S) -> None:
+    """Do nothing for a while and end (apps/worker/config_folder.py). No schedule is
+    touched and no mail is read by a worker that does not know what its owner wants."""
+    space = settings.space
+    log.error("configuration_folder_empty", space=space.value, hint=CONFIGURATION_HINT)
+    stop = told_to_stop()
+    health = HealthServer(
+        {"configuration": configuration_check(settings.config_dir, space)},
+        settings.check_timeout_s,
+    )
+    await health.start(settings.health_host, settings.health_port)
+    try:
+        async with asyncio.timeout(stays_s):
+            await stop.wait()
+    except TimeoutError:
+        raise FolderLostError from None
+    finally:
+        await health.stop()
+
+
 async def run(settings: WorkerSettings) -> None:
     space = settings.space
+    if folder_is_lost(settings.config_dir, space):
+        return await stay_not_ready(settings)
     problem = configuration_problem(settings.config_dir, space)
     if problem is not None:
         # The worker still starts, and reports itself as not ready until this is put
@@ -138,18 +170,19 @@ async def run(settings: WorkerSettings) -> None:
         google_client_configured=settings.google_client_id is not None,
     )
 
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, stop.set)
-
+    stop = told_to_stop()
     worker_task = asyncio.create_task(worker.run())
     stop_task = asyncio.create_task(stop.wait())
+    lost_task = asyncio.create_task(until_lost(settings.config_dir, space))
     try:
-        await asyncio.wait({worker_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait({worker_task, stop_task, lost_task}, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        lost = lost_task.done()
+        if lost:
+            log.error("configuration_folder_lost", hint=CONFIGURATION_HINT)
         log.info("worker_stopping")
         stop_task.cancel()
+        lost_task.cancel()
         if not worker_task.done():
             await worker.shutdown()
         await health.stop()
@@ -157,12 +190,18 @@ async def run(settings: WorkerSettings) -> None:
         await google_http.aclose()
         await engine.dispose()
     await worker_task
+    if lost:
+        raise FolderLostError
 
 
 def main() -> None:
     settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
     configure_logging(settings.log_level, service="worker", space=settings.space.value)
-    asyncio.run(run(settings))
+    try:
+        asyncio.run(run(settings))
+    except FolderLostError:
+        # Said in the log already. Docker starts the worker again (infra/docker-compose.yml).
+        sys.exit(1)
 
 
 if __name__ == "__main__":

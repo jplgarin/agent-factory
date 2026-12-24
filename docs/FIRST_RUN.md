@@ -46,12 +46,24 @@ How a wrong path shows itself:
 
 - The space's worker reports itself as not ready, so after about two minutes `make up` ends
   with that worker as unhealthy, and `docker compose ps` shows it so.
-- `docker compose logs worker-personal` has a line `configuration_unusable`, which names the
-  file it did not find.
+- `docker compose logs worker-personal` has a line `configuration_folder_empty`. If the
+  folder is there and a file in it is missing or wrong, the line is `configuration_unusable`
+  and names the file.
 
 Correct the path in `.env` and run `make up` again: the worker is made again with the right
 folder. Before this check existed, the worker started as if the space had no mailboxes, and
 `af mailbox auth` answered `unknown_mailbox`.
+
+**The same line with a path that is right** is Docker Desktop's doing. After it or Windows
+is restarted it starts the containers before the folders of the machine are ready, and gives
+them empty ones that stay empty ([docker/desktop-feedback#731](https://github.com/docker/desktop-feedback/issues/731)).
+A worker that is given one does no work, touches no schedule, and ends after three minutes.
+Docker then starts it again, with the folder as it is by then. One that loses the folder
+while it runs ends within a minute, for the same reason. There is nothing to do but wait; to
+not wait, `docker compose restart worker-personal worker-synaption`.
+
+This happened on the night of 2026-12-23. The worker read the empty folder as "switched off",
+took away the schedules of the morning, and the owner woke up to no message and no error.
 
 ## A port that is taken
 
@@ -191,7 +203,7 @@ docker compose exec worker-personal python -m apps.worker.mail_probe personal_gm
 
 ### When the machine sleeps
 
-**Nothing is copied while the machine is suspended.** A sync that was due in that time is
+**No mail is copied while the machine is suspended.** A sync that was due in that time is
 not made up for. It goes on at the next 5 minute mark after waking, from where it stood. If
 `last run` shows an old time, compare it with the time the machine woke up before looking
 for a fault. To see what Temporal did:
@@ -211,7 +223,7 @@ The lines the sync writes hold a mailbox's ID, numbers, an outcome and a time, a
 out of a message:
 
 ```sh
-docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_record_refused|mailbox_credential_refused|mailbox_checked|mailboxes_unreadable|sync_schedules_ready|configuration_unusable|mail_tool_refused|mail_tool_failed|tool_failed|mcp_connection_failed'
+docker compose logs --since 3h worker-personal | grep -E 'mailbox_synced|mailbox_sync_failed|mailbox_listing_restarted|mailbox_record_refused|mailbox_credential_refused|mailbox_checked|mailboxes_unreadable|sync_schedules_ready|configuration_unusable|configuration_folder_empty|configuration_folder_lost|mail_tool_refused|mail_tool_failed|tool_failed|mcp_connection_failed'
 ```
 
 After `make up` has replaced a container, its log begins empty: the lines from before went
