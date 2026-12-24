@@ -16,16 +16,18 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, load_output_models
+from apps.shared.conversation import load_conversation
 from apps.shared.facts import load_facts
 from apps.shared.job_tracker import load_job_tracking
 from apps.shared.mail_rules import load_mail_rules
 from apps.shared.mailboxes import load_mailboxes
 from apps.shared.markets import load_markets
-from apps.shared.messaging import load_messaging
+from apps.shared.messaging import Messaging, load_messaging
 from apps.shared.news import load_news
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
+from apps.worker.conversation import Answers, Listening
 from apps.worker.facts import FactActivities
 from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_digest import MailDigestActivities
@@ -43,6 +45,7 @@ from apps.worker.mailbox_auth import MailboxAuthActivities
 from apps.worker.markets import MarketsActivities
 from apps.worker.messaging import MessagingActivities
 from apps.worker.news import NewsActivities
+from apps.worker.spend import SpendActivities
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
 from core.domain.tool import ToolDefinition
@@ -52,6 +55,7 @@ from core.mail.sync import SyncLimits
 from core.markets.models import Source
 from core.memory.embedding import EmbeddingProvider
 from core.messaging.channel import Channel as ChannelPort
+from core.messaging.channel import Listener
 from core.messaging.models import Channel
 from core.orchestration.registry import AgentRegistry
 from core.runtime.ports import ToolExecutor
@@ -401,6 +405,51 @@ def build_markets(settings: WorkerSettings, engine: AsyncEngine) -> MarketsActiv
                 Source.EIA: settings.eia_api_key,
             },
         ),
+    )
+
+
+def build_listening(
+    settings: WorkerSettings,
+    engine: AsyncEngine,
+    *,
+    messaging: MessagingActivities,
+    digests: MailDigestActivities,
+    spend: SpendActivities,
+    news: NewsActivities,
+    markets: MarketsActivities,
+) -> Listening:
+    """What reads the messages the owner writes to his space's bot (docs/CONVERSATION.md).
+
+    It asks with a connection of its own, since a request that waits half a minute for
+    something to be written must not be in the way of one that sends. A space with no
+    token has nothing to listen with, and listens to nothing.
+    """
+    listeners: dict[Channel, Listener] = {}
+    if settings.telegram_token is not None:
+        listeners[Channel.TELEGRAM] = TelegramChannel(
+            httpx.AsyncClient(timeout=TELEGRAM_TIMEOUT_S),
+            settings.telegram_token.get_secret_value(),
+        )
+
+    def channel() -> Messaging:
+        return load_messaging(settings.config_dir, settings.space)
+
+    return Listening(
+        space=settings.space,
+        engine=engine,
+        listeners=listeners,
+        messaging=messaging,
+        answers=Answers(
+            space=settings.space,
+            engine=engine,
+            digests=digests,
+            spend=spend,
+            news=news,
+            markets=markets,
+            channel=channel,
+        ),
+        conversation=lambda: load_conversation(settings.config_dir, settings.space),
+        channel=channel,
     )
 
 

@@ -28,6 +28,8 @@ MAX_ATTENTION_LINES = 5
 MAX_LINE_CHARS = 120
 # How many messages a brief names under each heading. How many more there are is said.
 MAX_MAIL_LINES = 6
+# How many lines an answer to the owner runs to.
+MAX_REPLY_LINES = 30
 # What a whole rendered message may run to. Telegram refuses more than 4096 characters.
 MAX_MESSAGE_CHARS = 3500
 
@@ -66,6 +68,9 @@ class Outcome(StrEnum):
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+ReplyLine = Annotated[str, StringConstraints(min_length=1, max_length=MAX_LINE_CHARS)]
 
 
 FactDetail = Annotated[str, StringConstraints(min_length=1, max_length=320)]
@@ -224,4 +229,13 @@ class Markets(_Model):
 
 
 # What a channel can be asked to carry.
-Message = Brief | Fact | News | Markets
+class Reply(_Model):
+    """An answer to something the owner wrote: a few lines of the system's own words.
+
+    Nothing he wrote is repeated in it, so nothing that reached the bot can come back out
+    of it as the assistant's own words ([inbound.py](inbound.py))."""
+
+    lines: tuple[ReplyLine, ...] = Field(min_length=1, max_length=MAX_REPLY_LINES)
+
+
+Message = Brief | Fact | News | Markets | Reply

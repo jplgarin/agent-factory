@@ -118,6 +118,16 @@ Whoever carries the message can read that, so it is off until the owner turns it
 Like a mailbox, a channel starts in shadow mode: the message is built and recorded and
 carried nowhere, and `af brief sent` shows what would have been sent.
 
+## Writing to the bot
+
+A space reads what you write to its bot only if a file `conversation.yaml`, next to
+`messaging.yaml`, says `enabled: true` (docs/CONVERSATION.md). Only the account that
+`messaging.yaml` names in `to` is listened to. What you can ask for is a short list of
+words, each of which reads and changes nothing, and no model reads what you write.
+
+It has a shadow mode of its own: the answer is built and recorded and not sent, and
+`af brief sent` shows it.
+
 ## Facts through the day
 
 The personal space can tell its owner a few things worth knowing each day. It is off

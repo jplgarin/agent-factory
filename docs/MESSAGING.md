@@ -17,9 +17,11 @@ and there is nothing for the policy engine to deny. A run that has read somebody
 mail cannot write to the owner however it is talked into trying, because there is nothing
 to call. This is the same shape as sending mail, which no agent can do either.
 
-It is also not a conversation yet. Nothing is read from Telegram, there is no webhook, and
-the system has no public surface. Reading what the owner writes is a later part and comes
-with its own ADR, because a public endpoint is a decision and not a feature.
+What the owner writes to the bot can be read, if he switches that on
+([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)).
+It is still not a tool and still not a public surface: the worker asks Telegram what was
+written, there is no webhook, and code compares what he wrote with a short list of words
+that read and change nothing. An answer leaves through here like everything else.
 
 ## What goes in a message, and what does not
 
@@ -101,7 +103,7 @@ second channel inherits every one of them.
 | The channel is off | A space with no `messaging.yaml`, or one that says `enabled: false`, says nothing at all. There is no default: a channel is switched on by hand |
 | Shadow mode | A channel that was just switched on records every message and carries none, the same as a mailbox does. `af brief sent` is how the owner reads what would have gone. He turns it off himself |
 | One brief a day | `covers` with `kind` is unique in the space, so a schedule that starts twice says one thing once. The record holds that, not the schedule |
-| The day's limit | At most `MAX_A_DAY` messages actually leave a space in a day, counted back from now. A cap in code and not a setting: it is there for the day something goes wrong, and a setting would be wrong on that day too |
+| The day's limit | At most `MAX_A_DAY` messages actually leave a space in a day, counted back from now. A cap in code and not a setting: it is there for the day something goes wrong, and a setting would be wrong on that day too. An answer to something the owner wrote is not counted and not held by it: those are bounded by how many of his messages a day takes |
 
 ## When nobody knows whether it arrived
 

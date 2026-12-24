@@ -47,8 +47,11 @@ Each space can also **tell its owner things** where he is, through a channel of 
 ([docs/MESSAGING.md](docs/MESSAGING.md)): a Telegram bot today, WhatsApp next. The first
 thing it says is a morning brief of what his mail did, which is counts and the system's
 own words and carries no address, no subject and nothing a model wrote. No agent has a
-tool that reaches the channel, nothing is read from it, and the system still has no
-public surface.
+tool that reaches the channel, and the system still has no public surface.
+The owner can **write to the bot** and be answered ([docs/CONVERSATION.md](docs/CONVERSATION.md)):
+one word out of a short list, compared by code, each of which reads and changes nothing.
+Only his own account is listened to, no model reads what he writes, and the worker asks
+Telegram for it, so nothing calls this machine.
 
 Through the day it can also tell him **something worth knowing**
 ([docs/FACTS.md](docs/FACTS.md)). A model proposes a fact and the story behind it, code

@@ -13,7 +13,8 @@ here rather than in the adapter, so that a second channel inherits all four:
 - a space sends at most `MAX_A_DAY` messages in a day, counted from what actually left.
 
 No agent is given a tool that reaches any of this. It is the worker's own code, started
-by a schedule the owner set up or by his own command through the gateway.
+by a schedule the owner set up, by his own command through the gateway, or by a word he
+wrote to the bot himself (docs/CONVERSATION.md).
 """
 
 from collections.abc import Callable, Sequence
@@ -68,6 +69,7 @@ from db.messaging import (
     FACT,
     MARKETS,
     NEWS,
+    REPLY,
     finish_message,
     intend_message,
     recent_messages,
@@ -266,6 +268,25 @@ class MessagingActivities:
             settings, request.markets, kind=MARKETS, covers=request.covers, slot=request.slot
         )
 
+    async def reply(self, message: Message, *, covers: date, slot: int, shadow: bool) -> BriefSent:
+        """Carry the answer to something the owner wrote (docs/CONVERSATION.md).
+
+        Under everything a brief is under: the channel switched on, its shadow mode, and
+        a place in the record that is said once, so a message of his that is handled
+        twice is answered once. `shadow` is the conversation's own shadow mode.
+
+        This is not an activity and no workflow reaches it. It is called by the worker's
+        own code for a message that code decided was the owner's.
+        """
+        settings = self._settings()
+        if not settings.enabled:
+            return BriefSent(
+                outcome=Outcome.NOT_CONFIGURED, covers=covers, text=written_message(message)
+            )
+        if shadow:
+            settings = settings.model_copy(update={"shadow": True})
+        return await self._say(settings, message, kind=REPLY, covers=covers, slot=slot)
+
     async def _say(
         self, settings: Messaging, message: Message, *, kind: str, covers: date, slot: int = 0
     ) -> BriefSent:
@@ -319,7 +340,9 @@ class MessagingActivities:
                     covers=covers,
                     text=attempt.text,
                 )
-            if await sent_since(conn, self.space, now - DAY) >= MAX_A_DAY:
+            # An answer is not held to the day's limit and does not count against it:
+            # what bounds answers is how many of the owner's messages a day takes.
+            if kind != REPLY and await sent_since(conn, self.space, now - DAY) >= MAX_A_DAY:
                 await finish_message(
                     conn,
                     self.space,

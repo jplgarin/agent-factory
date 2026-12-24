@@ -26,6 +26,7 @@ from core.messaging.models import (
     Message,
     News,
     NewsLine,
+    Reply,
 )
 
 # What the template's holes are called, in the order the template names them. The
@@ -97,12 +98,19 @@ def written(message: Message) -> Written:
         return Written(text=_written_fact(message))
     if isinstance(message, Markets):
         return Written(text=_written_markets(message))
+    if isinstance(message, Reply):
+        return Written(text=_written_reply(message))
     return _written_brief(message)
 
 
 def written_message(message: Message) -> str:
     """The words alone, which is what the record keeps."""
     return written(message).text
+
+
+def _written_reply(reply: Reply) -> str:
+    lines = (one_line(line) for line in reply.lines)
+    return "\n".join(line for line in lines if line)[:MAX_MESSAGE_CHARS]
 
 
 def _written_fact(fact: Fact) -> str:

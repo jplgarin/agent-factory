@@ -282,6 +282,21 @@ async def _mail_action(conn: asyncpg.Connection, space: Space) -> None:
 _DAYS = count()
 
 
+# A number of its own for each seeded message of the owner's.
+_UPDATES = count(1)
+
+
+async def _inbound_message(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO inbound_messages (space, id, channel, update_id, day, sent_at, text)"
+        " VALUES ($1, $2, 'telegram', $3, $4, now(), 'help')",
+        space.value,
+        uuid.uuid4(),
+        next(_UPDATES),
+        date(2026, 1, 1),
+    )
+
+
 async def _outbound_message(conn: asyncpg.Connection, space: Space) -> None:
     await conn.execute(
         "INSERT INTO outbound_messages (space, id, channel, kind, covers, text)"
@@ -439,6 +454,7 @@ SEEDS: dict[str, Seed] = {
     "job_applications": _job_application,
     "job_mail": _job_mail,
     "outbound_messages": _outbound_message,
+    "inbound_messages": _inbound_message,
     "facts": _fact,
     "news_briefs": _news_brief,
     "market_briefs": _market_brief,
