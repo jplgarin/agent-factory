@@ -35,7 +35,7 @@ from core.messaging.channel import (
     ChannelUnreachableError,
 )
 from core.messaging.models import Message
-from core.messaging.render import written_message
+from core.messaging.render import Written, written
 
 API = "https://api.telegram.org"
 # How long one send may take before it counts as unanswered.
@@ -51,6 +51,27 @@ _NEVER_LEFT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, http
 # 502 or a 504 is not one of them: something behind the door may have acted on the
 # request before the answer was lost.
 _TURNED_AWAY = (httpx.codes.TOO_MANY_REQUESTS, httpx.codes.SERVICE_UNAVAILABLE)
+
+
+def _units(text: str) -> int:
+    """The length of a text as Telegram counts it, in UTF-16 units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _entities(said: Written) -> list[dict[str, object]]:
+    """Which parts of the text can be tapped, and where they lead.
+
+    Said beside the text and not in it, so that no character of a headline can make a link
+    or change one. Telegram shows the whole address and asks before it opens one."""
+    return [
+        {
+            "type": "text_link",
+            "offset": _units(said.text[: link.start]),
+            "length": _units(said.text[link.start : link.start + link.length]),
+            "url": link.url,
+        }
+        for link in said.links
+    ]
 
 
 def _reason(body: dict[str, Any] | None, status: int) -> str:
@@ -78,16 +99,19 @@ class TelegramChannel:
 
     async def send(self, message: Message, *, to: str) -> str:
         """Write the message to the owner's chat and give back Telegram's id for it."""
+        said = written(message)
+        links = _entities(said)
         try:
             response = await self._http.post(
                 f"{API}/bot{self._token}/sendMessage",
                 json={
                     "chat_id": to,
-                    "text": written_message(message),
+                    "text": said.text,
+                    **({"entities": links} if links else {}),
                     # No `parse_mode` at all. Left out, Telegram reads the text as plain
                     # text, so a character of the message cannot change how it reads.
-                    # A fact names the sites that state it, and no page is fetched to preview
-                    # one: what a page calls itself is not shown.
+                    # And no page is fetched to preview it, of a site a fact names or of a
+                    # link of the news: what a page calls itself is not shown.
                     "link_preview_options": {"is_disabled": True},
                 },
                 timeout=TIMEOUT_S,

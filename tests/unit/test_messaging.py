@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -12,6 +13,7 @@ from core.messaging.models import (
     Fact,
     News,
     NewsLine,
+    NewsLink,
     NewsSection,
     Outcome,
 )
@@ -20,6 +22,7 @@ from core.messaging.render import (
     TEMPLATE_HOLES,
     one_line,
     template_parameters,
+    written,
     written_message,
 )
 
@@ -182,6 +185,54 @@ def test_the_news_reads_by_section_with_who_reports_each_story() -> None:
         "3 of 22 feeds gave nothing: af news feeds"
     )
     assert "feeds gave nothing" not in written_message(news(feeds=22))
+
+
+def linked(headline: str = "A bridge opens", **more: Any) -> NewsLine:
+    return NewsLine(
+        headline=headline,
+        outlets=("Alpha", "Beta", "Gamma"),
+        link="https://alpha.example/bridge",
+        links=(
+            NewsLink(outlet="Alpha", url="https://alpha.example/bridge"),
+            NewsLink(outlet="Gamma", url="https://gamma.example/puente"),
+        ),
+        **more,
+    )
+
+
+def of_lines(*lines: NewsLine) -> News:
+    return News(day=date(2026, 12, 23), sections=(NewsSection(name="world", lines=lines),))
+
+
+def test_the_headline_and_each_outlet_lead_to_where_the_story_is() -> None:
+    said = written(of_lines(linked(summary="After nine years.")))
+    assert [(said.text[at.start : at.start + at.length], at.url) for at in said.links] == [
+        ("A bridge opens", "https://alpha.example/bridge"),
+        ("Alpha", "https://alpha.example/bridge"),
+        # Beta gave no address that could be used, and is named all the same.
+        ("Gamma", "https://gamma.example/puente"),
+    ]
+    # The addresses are beside the words and not in them.
+    assert "https" not in said.text
+    assert "(Alpha, Beta, Gamma)" in said.text
+    assert said.text.endswith("Tap a headline or an outlet to read it there.")
+    assert said.text == written_message(of_lines(linked(summary="After nine years.")))
+
+
+def test_a_message_that_is_cut_keeps_no_link_past_its_end() -> None:
+    sections = of_lines(*[linked("h" * 200)] * 4).sections * 10
+    said = written(News(day=date(2026, 12, 23), sections=sections))
+    assert len(said.text) == MAX_MESSAGE_CHARS
+    assert said.links
+    assert all(at.start + at.length <= MAX_MESSAGE_CHARS for at in said.links)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://alpha.example/", "https://alpha.example/a b", "tg://resolve?domain=x", ""]
+)
+def test_an_address_that_is_not_a_plain_one_is_no_link(url: str) -> None:
+    with pytest.raises(ValidationError):
+        NewsLink(outlet="Alpha", url=url)
 
 
 def test_news_too_long_for_a_message_loses_the_lines_under_the_headlines_first() -> None:

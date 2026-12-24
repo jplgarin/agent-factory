@@ -46,7 +46,7 @@ from core.domain.agent import AgentSpec
 from core.domain.space import Space
 from core.llm.models import LLMResponse, TextPart
 from core.llm.provider import LLMError
-from core.messaging.models import Channel, News, NewsLine, NewsSection, Outcome
+from core.messaging.models import Channel, News, NewsLine, NewsLink, NewsSection, Outcome
 from core.news.feeds import Fetched
 from tests.db.workflows.conftest import FakeChannel, Harness, MailAuth, schedules_settle
 from tests.db.workflows.test_facts import shipped
@@ -78,15 +78,20 @@ async def _nothing_told_yet(superuser: asyncpg.Connection) -> None:
     await superuser.execute("DELETE FROM outbound_messages WHERE kind = 'news'")
 
 
-def rss(*items: str | tuple[str, str], hours: float = 2) -> bytes:
-    """A feed of these headlines, each with the line under it if one is given."""
+def article(title: str, number: int = 0, site: str = "site.example") -> str:
+    return f"https://{site}/{abs(hash(title))}-{number}"
+
+
+def rss(*items: str | tuple[str, str], hours: float = 2, site: str = "site.example") -> bytes:
+    """A feed of these headlines, each with the line under it if one is given. Its articles
+    are on no outlet's site unless a test says on which."""
     when = format_datetime(datetime.now(UTC) - timedelta(hours=hours))
     entries = ""
     for number, item in enumerate(items):
         title, under = (item, "") if isinstance(item, str) else item
         entries += (
             f"<item><title>{title}</title><description>{under}</description>"
-            f"<link>https://site.example/{abs(hash(title))}-{number}</link>"
+            f"<link>{article(title, number, site)}</link>"
             f"<pubDate>{when}</pubDate></item>"
         )
     return f"<rss><channel>{entries}</channel></rss>".encode()
@@ -145,8 +150,9 @@ async def test_the_story_most_outlets_report_is_told_first_in_the_first_outlets_
     mail_auth.feeds.documents |= {
         ALPHA: rss("A bridge opens", (RATES, "<p>For the <b>third</b> time.</p>")),
         BETA: rss(RATES_TOO),
-        GAMMA: rss("A comet passes"),
+        GAMMA: rss("A comet passes", site="www.gamma.example"),
     }
+    comet = article("A comet passes", site="www.gamma.example")
     # Taken in turn from each feed: the bridge, Beta's rates, the comet, Alpha's rates.
     harness.llm.script(GROUPER, says((2, 4)))
     made = await make(harness)
@@ -166,7 +172,12 @@ async def test_the_story_most_outlets_report_is_told_first_in_the_first_outlets_
                             outlets=("Alpha", "Beta"),
                         ),
                         # Alpha was heard, so Gamma's story goes before Alpha's other one.
-                        NewsLine(headline="A comet passes", outlets=("Gamma",)),
+                        NewsLine(
+                            headline="A comet passes",
+                            outlets=("Gamma",),
+                            link=comet,
+                            links=(NewsLink(outlet="Gamma", url=comet),),
+                        ),
                     ),
                 ),
             ),

@@ -17,7 +17,7 @@ from core.messaging.channel import (
     ChannelUnknownError,
     ChannelUnreachableError,
 )
-from core.messaging.models import Brief
+from core.messaging.models import Brief, News, NewsLine, NewsLink, NewsSection
 from integrations.messaging.telegram import TelegramChannel
 
 TOKEN = "1234567890:a-token-that-is-not-one"
@@ -59,6 +59,41 @@ async def test_the_request_holds_what_telegram_documents_and_nothing_else() -> N
     sent = json.loads(asked[0].content)
     assert set(sent) == {"chat_id", "text", "link_preview_options"}
     assert sent["link_preview_options"] == {"is_disabled": True}
+
+
+async def test_what_can_be_tapped_is_said_beside_the_text_and_counted_as_telegram_counts() -> None:
+    """In UTF-16 units: a face or a flag in a headline is two of them, and a link counted
+    in characters would sit on the wrong words of every line after it."""
+    news = News(
+        day=date(2026, 12, 23),
+        sections=(
+            NewsSection(
+                name="world",
+                lines=(
+                    NewsLine(
+                        headline="A \U0001f600 [day](https://no.example) <b>out</b>",
+                        outlets=("Alpha",),
+                        link="https://alpha.example/a",
+                        links=(NewsLink(outlet="Alpha", url="https://alpha.example/a"),),
+                    ),
+                ),
+            ),
+        ),
+    )
+    telegram, asked = channel((200, {"ok": True, "result": {"message_id": 1}}))
+    await telegram.send(news, to=CHAT)
+    sent = json.loads(asked[0].content)
+    assert set(sent) == {"chat_id", "text", "entities", "link_preview_options"}
+    assert sent["link_preview_options"] == {"is_disabled": True}
+    units = sent["text"].encode("utf-16-le")
+    tapped = [
+        units[2 * at["offset"] : 2 * (at["offset"] + at["length"])].decode("utf-16-le")
+        for at in sent["entities"]
+    ]
+    assert tapped == ["A \U0001f600 [day](https://no.example) <b>out</b>", "Alpha"]
+    assert {(at["type"], at["url"]) for at in sent["entities"]} == {
+        ("text_link", "https://alpha.example/a")
+    }
 
 
 async def test_the_token_goes_in_the_path_and_nowhere_else() -> None:

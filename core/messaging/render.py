@@ -11,6 +11,7 @@ provider with the whole message. So the holes are squeezed by code before they a
 over, and a value that cannot be squeezed to fit is cut.
 """
 
+from dataclasses import dataclass
 from datetime import date
 
 from core.messaging.models import (
@@ -32,6 +33,21 @@ from core.messaging.models import (
 TEMPLATE_HOLES = ("day", "sorted", "waiting", "urgent", "attention")
 # What stands in the last hole when nothing needs him. A template hole may not be empty.
 NOTHING_FOR_YOU = "nothing for you to do"
+
+
+@dataclass(frozen=True, slots=True)
+class Link:
+    """A part of a text that leads somewhere, counted in characters."""
+
+    start: int
+    length: int
+    url: str
+
+
+@dataclass(frozen=True, slots=True)
+class Written:
+    text: str
+    links: tuple[Link, ...] = ()
 
 
 def one_line(text: str, limit: int = MAX_LINE_CHARS) -> str:
@@ -68,15 +84,21 @@ def template_parameters(brief: Brief) -> tuple[str, ...]:
     )
 
 
-def written_message(message: Message) -> str:
-    """A message written freely, for a channel that takes line breaks."""
-    if isinstance(message, Fact):
-        return _written_fact(message)
+def written(message: Message) -> Written:
+    """A message written freely, for a channel that takes line breaks, and what of it a
+    channel that can do so lets the owner tap."""
     if isinstance(message, News):
         return _written_news(message)
+    if isinstance(message, Fact):
+        return Written(text=_written_fact(message))
     if isinstance(message, Markets):
-        return _written_markets(message)
-    return _written_brief(message)
+        return Written(text=_written_markets(message))
+    return Written(text=_written_brief(message))
+
+
+def written_message(message: Message) -> str:
+    """The words alone, which is what the record keeps."""
+    return written(message).text
 
 
 def _written_fact(fact: Fact) -> str:
@@ -92,34 +114,70 @@ def _written_fact(fact: Fact) -> str:
     return "\n".join([*lines, "", f"{said}: {sites}"])[:MAX_MESSAGE_CHARS]
 
 
-def _news_line(line: NewsLine, *, summaries: bool) -> list[str]:
-    named = ", ".join(one_line(outlet) for outlet in line.outlets[:MAX_OUTLETS_NAMED])
-    if len(line.outlets) > MAX_OUTLETS_NAMED:
-        named += f" and {len(line.outlets) - MAX_OUTLETS_NAMED} more"
-    lines = [f"- {one_line(line.headline, limit=len(line.headline))}"]
+class _Page:
+    """A text that is being written, and which parts of it lead somewhere."""
+
+    def __init__(self) -> None:
+        self._parts: list[str] = []
+        self._length = 0
+        self._links: list[Link] = []
+
+    def write(self, text: str, url: str | None = None) -> None:
+        if url is not None and text:
+            self._links.append(Link(start=self._length, length=len(text), url=url))
+        self._parts.append(text)
+        self._length += len(text)
+
+    @property
+    def length(self) -> int:
+        return self._length
+
+    @property
+    def leads_somewhere(self) -> bool:
+        return bool(self._links)
+
+    def written(self) -> Written:
+        """The text as far as a message goes, without the links it was cut in."""
+        fits = [link for link in self._links if link.start + link.length <= MAX_MESSAGE_CHARS]
+        return Written(text="".join(self._parts)[:MAX_MESSAGE_CHARS], links=tuple(fits))
+
+
+def _write_story(page: _Page, line: NewsLine, *, summaries: bool) -> None:
+    page.write("\n- ")
+    page.write(one_line(line.headline, limit=len(line.headline)), line.link)
     if summaries and line.summary:
-        lines.append(f"  {one_line(line.summary, limit=len(line.summary))}")
-    return [*lines, f"  ({named})"]
+        page.write(f"\n  {one_line(line.summary, limit=len(line.summary))}")
+    at = {link.outlet: link.url for link in line.links}
+    page.write("\n  (")
+    for number, outlet in enumerate(line.outlets[:MAX_OUTLETS_NAMED]):
+        page.write(", " if number else "")
+        page.write(one_line(outlet), at.get(outlet))
+    if len(line.outlets) > MAX_OUTLETS_NAMED:
+        page.write(f" and {len(line.outlets) - MAX_OUTLETS_NAMED} more")
+    page.write(")")
 
 
-def _news(news: News, *, summaries: bool) -> str:
-    lines = [f"News of {news.day.isoformat()}."]
+def _news(news: News, *, summaries: bool) -> _Page:
+    page = _Page()
+    page.write(f"News of {news.day.isoformat()}.")
     for section in news.sections:
-        lines += ["", one_line(section.name).upper()]
+        page.write(f"\n\n{one_line(section.name).upper()}")
         for line in section.lines:
-            lines += _news_line(line, summaries=summaries)
-    lines += ["", "Each headline is the outlet's own. In brackets: who reports the story."]
+            _write_story(page, line, summaries=summaries)
+    page.write("\n\nEach headline is the outlet's own. In brackets: who reports the story.")
+    if page.leads_somewhere:
+        page.write(" Tap a headline or an outlet to read it there.")
     if news.feeds_silent:
-        lines.append(f"{news.feeds_silent} of {news.feeds} feeds gave nothing: af news feeds")
-    return "\n".join(lines)
+        page.write(f"\n{news.feeds_silent} of {news.feeds} feeds gave nothing: af news feeds")
+    return page
 
 
-def _written_news(news: News) -> str:
+def _written_news(news: News) -> Written:
     """With the line under each headline if the whole fits, and without if it does not."""
     whole = _news(news, summaries=True)
-    if len(whole) <= MAX_MESSAGE_CHARS:
-        return whole
-    return _news(news, summaries=False)[:MAX_MESSAGE_CHARS]
+    if whole.length > MAX_MESSAGE_CHARS:
+        whole = _news(news, summaries=False)
+    return whole.written()
 
 
 def market_line(line: MarketLine, day: date) -> str:

@@ -107,12 +107,28 @@ class Brief(_Model):
     attention_left_out: int = Field(default=0, ge=0)
 
 
+# An address the owner can tap. Which addresses may be one is not decided here
+# (core/news/links.py): this only holds it to being a plain one.
+Address = Annotated[str, StringConstraints(pattern=r"^https://[!-~]+$", max_length=500)]
+
+
+class NewsLink(_Model):
+    """Where one outlet has a story."""
+
+    outlet: str = Field(min_length=1, max_length=40)
+    url: Address
+
+
 class NewsLine(_Model):
     """One story: an outlet's own headline, the line under it, and who reports it."""
 
     headline: str = Field(min_length=1, max_length=200)
     summary: str = Field(default="", max_length=240)
     outlets: tuple[str, ...] = Field(min_length=1, max_length=20)
+    # Where the headline can be read, and where each outlet has the story, on the outlet's
+    # own site. Left out where the feed gave no such address.
+    link: Address | None = None
+    links: tuple[NewsLink, ...] = Field(default=(), max_length=20)
 
 
 class NewsSection(_Model):
@@ -125,7 +141,7 @@ class News(_Model):
 
     The headlines are the outlets' words and nobody else's: no model wrote or rewrote a
     line of this. Each is one plain line that holds no address, and the names in it are
-    the names the owner gave his outlets.
+    the names the owner gave his outlets. The links are beside the words and never in them.
     """
 
     day: date
