@@ -123,6 +123,7 @@ async def run(settings: WorkerSettings) -> None:
         return load_messaging(settings.config_dir, space)
 
     said = build_messaging(settings, engine, digests)
+    jobs = build_job_tracker(settings, engine, mail)
     spend = SpendActivities(space=space, engine=engine)
     news = build_news(settings, engine)
     markets = build_markets(settings, engine)
@@ -135,7 +136,7 @@ async def run(settings: WorkerSettings) -> None:
         build_mail_sending(settings, engine, mail),
         build_mail_triage(settings, engine, mail),
         digests,
-        build_job_tracker(settings, engine, mail),
+        jobs,
         LostRunActivities(space=space, engine=engine, client=client),
         said,
         spend,
@@ -144,7 +145,14 @@ async def run(settings: WorkerSettings) -> None:
         markets,
     )
     listening = build_listening(
-        settings, engine, messaging=said, digests=digests, spend=spend, news=news, markets=markets
+        settings,
+        engine,
+        messaging=said,
+        digests=digests,
+        spend=spend,
+        news=news,
+        markets=markets,
+        jobs=jobs,
     )
     await set_up_lost_runs_schedule(client, space)
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))

@@ -234,9 +234,10 @@ A bot can be written to by anybody who finds its name, and since
 | A hundred messages in any 24 hours, and an answer is said once | [CONVERSATION.md](CONVERSATION.md#limits) |
 
 **What is left.** Whoever writes from the owner's account is taken for him: his unlocked
-telephone in somebody's hand, or his Telegram account taken over. Today that gets them
-what the history of the chat shows already, which is why nothing that changes anything
-can be asked for through the channel. Whoever holds the bot's token can read what he
+telephone in somebody's hand, or his Telegram account taken over. That gets them what the
+history of the chat shows already and, if the owner switched files on, the report of his
+job applications, which is why nothing that changes anything can be asked for through
+the channel. Whoever holds the bot's token can read what he
 writes to the bot, and can write to him as his assistant, which was so before. Another
 reader of the bot shows in the worker's log as a refusal that names the danger; nothing
 tells the owner on his telephone yet.

@@ -19,6 +19,7 @@ from core.messaging.models import (
     MAX_MESSAGE_CHARS,
     MAX_OUTLETS_NAMED,
     Brief,
+    Document,
     Fact,
     MailLine,
     MarketLine,
@@ -100,6 +101,8 @@ def written(message: Message) -> Written:
         return Written(text=_written_markets(message))
     if isinstance(message, Reply):
         return Written(text=_written_reply(message))
+    if isinstance(message, Document):
+        return Written(text=_written_document(message))
     return _written_brief(message)
 
 
@@ -111,6 +114,15 @@ def written_message(message: Message) -> str:
 def _written_reply(reply: Reply) -> str:
     lines = (one_line(line) for line in reply.lines)
     return "\n".join(line for line in lines if line)[:MAX_MESSAGE_CHARS]
+
+
+def _written_document(document: Document) -> str:
+    """What is said with a file, and what the record keeps of it: its name and its size.
+    Never a word of what is in it."""
+    lines = [line for line in (one_line(line) for line in document.lines) if line]
+    size = max(1, round(len(document.content) / 1024))
+    lines.append(f"[file] {document.filename}, {size} KB")
+    return "\n".join(lines)[:MAX_MESSAGE_CHARS]
 
 
 def _written_fact(fact: Fact) -> str:

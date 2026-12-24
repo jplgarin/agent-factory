@@ -19,7 +19,15 @@ from core.messaging.channel import (
     ChannelUnreachableError,
 )
 from core.messaging.inbound import MAX_TEXT_CHARS, Incoming
-from core.messaging.models import Brief, MailLine, News, NewsLine, NewsLink, NewsSection
+from core.messaging.models import (
+    Brief,
+    Document,
+    MailLine,
+    News,
+    NewsLine,
+    NewsLink,
+    NewsSection,
+)
 from integrations.messaging.telegram import MAX_UPDATES, SOMEBODY_ELSE_READS, TelegramChannel
 
 TOKEN = "1234567890:a-token-that-is-not-one"
@@ -245,6 +253,50 @@ async def test_a_long_reason_is_cut_to_what_the_record_keeps() -> None:
     with pytest.raises(ChannelRefusedError) as refusal:
         await telegram.send(BRIEF, to=CHAT)
     assert len(str(refusal.value)) == 200
+
+
+# A file the owner asked for (docs/CONVERSATION.md)
+
+SHEET = Document(
+    lines=("Your job applications as they stand now: 3.",),
+    filename="job_applications.xlsx",
+    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    content=b"PK\x03\x04 the bytes of a workbook",
+)
+
+
+async def test_a_file_is_sent_as_a_file_with_its_few_lines_as_plain_text() -> None:
+    telegram, asked = channel((200, {"ok": True, "result": {"message_id": 9}}))
+    assert await telegram.send(SHEET, to=CHAT) == "9"
+    (request,) = asked
+    assert request.url.path.endswith("/sendDocument")
+    assert request.headers["content-type"].startswith("multipart/form-data")
+    body = request.content
+    assert b'name="chat_id"\r\n\r\n' + CHAT.encode() in body
+    assert b'name="document"; filename="job_applications.xlsx"' in body
+    assert SHEET.content in body
+    assert b"Your job applications as they stand now: 3." in body
+    assert b"parse_mode" not in body
+    assert TOKEN.encode() not in body
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        ((400, {"ok": False, "description": "Bad Request: file is too big"}), ChannelRefusedError),
+        ((503, {"ok": False, "description": "Service Unavailable"}), ChannelUnreachableError),
+        ((502, {"ok": False, "description": "Bad Gateway"}), ChannelUnknownError),
+        (httpx.ConnectError("no route"), ChannelUnreachableError),
+        (httpx.ReadTimeout("no answer"), ChannelUnknownError),
+    ],
+)
+async def test_a_file_that_is_not_carried_ends_the_ways_a_message_does(
+    answer: object, error: type[Exception]
+) -> None:
+    telegram, _ = channel(answer)
+    with pytest.raises(error) as failure:
+        await telegram.send(SHEET, to=CHAT)
+    assert TOKEN not in str(failure.value)
 
 
 # What is written to the bot (docs/CONVERSATION.md)

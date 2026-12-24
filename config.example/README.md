@@ -126,7 +126,8 @@ A space reads what you write to its bot only if a file `conversation.yaml`, next
 words, each of which reads and changes nothing, and no model reads what you write.
 
 It has a shadow mode of its own: the answer is built and recorded and not sent, and
-`af brief sent` shows it.
+`af brief sent` shows it. With `files: true` the word `jobs` is answered with the Excel
+report of your applications as a file. It is off until you turn it on.
 
 ## Facts through the day
 

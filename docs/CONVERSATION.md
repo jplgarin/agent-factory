@@ -48,15 +48,34 @@ One word, in English or Spanish, with or without a slash in front:
 | `markets` | `mercados`, `bolsa` | The last closes that were told |
 | `spend` | `gasto`, `cost` | What the agents cost today and this month, and the dearest of them |
 | `status` | `estado` | What the schedules said today, and whether a mailbox needs him |
+| `jobs` | `candidaturas`, `excel`, `applications` | The Excel report of his job applications, as a file, made now from the record ([below](#a-file)) |
 | `help` | `ayuda`, `/start` | This list |
 
 An answer holds what the channel carries already and nothing more
-([MESSAGING.md](MESSAGING.md#what-goes-in-a-message-and-what-does-not)). `news` and
-`markets` answer from what was last told, whether or not those are being sent on their
-schedules: asking is the owner's own act.
+([MESSAGING.md](MESSAGING.md#what-goes-in-a-message-and-what-does-not)), with one
+exception that the owner switches on himself: [a file](#a-file). `news` and `markets`
+answer from what was last told, whether or not those are being sent on their schedules:
+asking is the owner's own act.
 
 Nothing he wrote is repeated in an answer. What is said about a message that is not
 acted on is fixed words.
+
+## A file
+
+`jobs` is the one word that is answered with the whole of something and not with a few
+lines about it. The report of his applications holds the names of companies, the roles,
+the dates and his own notes, and a file sent through a bot is on the provider's servers
+like everything else. So it is sent only if `conversation.yaml` says `files: true`, which
+it does not until he writes it. While it is off he is told how to switch it on.
+
+- It is made at that moment from the record, and written nowhere. So it is up to date even
+  while he has the file of his folder open on his computer, which that file is not.
+- His own cells, the notes and the name of the CV, are taken from the file of his folder as
+  he last saved it. If that file cannot be read, they are left empty.
+- Text out of mail is text in it, and no cell is a formula, as in the file of his folder
+  ([JOB_TRACKER.md](JOB_TRACKER.md)).
+- What the record keeps of it is its name and its size. Never what is in it.
+- It still changes nothing: no file of his is written, and no application is touched.
 
 ## The path of one message
 
@@ -99,6 +118,7 @@ anywhere on this path loses nothing and says nothing twice.
 ```yaml
 enabled: true
 shadow: true
+files: false     # whether a file may be sent when he asks for one
 ```
 
 Without the file nothing written to the bot is read. It is read every time, so changing
@@ -143,8 +163,8 @@ His words to the bot, up to 500 characters each, and what became of each
 ## What is left
 
 - **Whoever writes from his account is taken for him.** His unlocked telephone in
-  somebody's hand, or his Telegram account taken over. Today that gets them what the
-  chat's history shows already. It is the reason nothing that changes anything can be
+  somebody's hand, or his Telegram account taken over. That gets them what the chat's
+  history shows already and, with `files: true`, the report of his applications. It is the reason nothing that changes anything can be
   asked for here, and Telegram's two-step verification is worth switching on.
 - **Whoever holds the bot's token can read what he writes to the bot.** Commands, since
   that is all there is.

@@ -69,6 +69,8 @@ class Command(StrEnum):
     NEWS = "news"
     MARKETS = "markets"
     SPEND = "spend"
+    # The report of his job applications, as a file.
+    JOBS = "jobs"
 
 
 class Handled(StrEnum):
@@ -120,6 +122,11 @@ _WORDS: dict[str, Command] = {
     "gasto": Command.SPEND,
     "gastos": Command.SPEND,
     "coste": Command.SPEND,
+    "jobs": Command.JOBS,
+    "applications": Command.JOBS,
+    "excel": Command.JOBS,
+    "candidaturas": Command.JOBS,
+    "trabajos": Command.JOBS,
 }
 
 # What the owner is told he can ask for. The system's own words, the same every time.
@@ -129,6 +136,7 @@ HELP_LINES = (
     "- news (noticias): the last news I told you",
     "- markets (mercados): the last closes I told you",
     "- spend (gasto): what the agents cost",
+    "- jobs (candidaturas): the Excel of your job applications, as it stands now",
     "- status (estado): what was said today and what needs you",
     "- help (ayuda): this list",
 )
@@ -143,6 +151,11 @@ REFUSALS: dict[Handled, str] = {
     Handled.FAILED: "That did not work. The worker's log says why.",
 }
 NOT_UNDERSTOOD_LINE = "I did not understand that."
+# What is said in place of a file when the owner has not said that files may be sent.
+FILES_OFF_LINE = (
+    "Sending files is switched off. Put `files: true` in conversation.yaml to have them sent here."
+)
+JOBS_OFF_LINE = "The job tracker is switched off, so there is no report to send."
 
 
 def late_line(count: int) -> str:

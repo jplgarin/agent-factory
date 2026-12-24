@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from apps.shared.settings import WorkerSettings
 from apps.worker.assembly import build_listening
 from apps.worker.conversation import IDLE_S, Listening
+from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.markets import MarketsActivities
 from apps.worker.messaging import MessagingActivities
@@ -36,6 +37,7 @@ def built(config_dir: Path, token: str | None) -> Listening:
         spend=cast(SpendActivities, None),
         news=cast(NewsActivities, None),
         markets=cast(MarketsActivities, None),
+        jobs=cast(JobTrackerActivities, None),
     )
 
 

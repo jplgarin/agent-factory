@@ -38,6 +38,7 @@ from apps.shared.conversation import Conversation
 from apps.shared.messaging import OFF as NO_CHANNEL
 from apps.shared.messaging import ZONE, Messaging
 from apps.shared.space_config import ConfigFileError
+from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_digest_messages import DigestRequest
 from apps.worker.markets import MarketsActivities
@@ -51,7 +52,9 @@ from core.domain.space import Space
 from core.markets.telling import message_of as markets_message
 from core.messaging.channel import ChannelRefusedError, ChannelUnreachableError, Listener
 from core.messaging.inbound import (
+    FILES_OFF_LINE,
     HELP_LINES,
+    JOBS_OFF_LINE,
     MAX_A_DAY,
     NOT_UNDERSTOOD_LINE,
     REFUSALS,
@@ -63,13 +66,15 @@ from core.messaging.inbound import (
     judge,
     late_line,
 )
-from core.messaging.models import MAX_ATTENTION_LINES, Channel, Message, Reply
+from core.messaging.models import MAX_ATTENTION_LINES, Channel, Document, Message, Reply
 from core.messaging.render import one_line
 from core.news.stories import message_of as news_message
 from core.spend.money import places_needed, written_amount
 from core.spend.periods import first_of_month
 from db.inbound import Received, finish_inbound, receive_message
 from db.messaging import said_since
+from integrations.sheets.job_workbook import FILE_NAME as JOB_REPORT_NAME
+from integrations.sheets.job_workbook import MEDIA_TYPE as JOB_REPORT_TYPE
 
 log = structlog.get_logger(__name__)
 
@@ -121,7 +126,9 @@ class Answers:
         spend: SpendActivities,
         news: NewsActivities,
         markets: MarketsActivities,
+        jobs: JobTrackerActivities,
         channel: Callable[[], Messaging],
+        conversation: Callable[[], Conversation],
         now: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._space = space
@@ -130,7 +137,9 @@ class Answers:
         self._spend = spend
         self._news = news
         self._markets = markets
+        self._jobs = jobs
         self._channel = channel
+        self._conversation = conversation
         self._now = now
 
     async def to(self, command: Command) -> Message:
@@ -147,6 +156,30 @@ class Answers:
                 return await self._spending()
             case Command.STATUS:
                 return await self._status()
+            case Command.JOBS:
+                return await self._applications()
+
+    async def _applications(self) -> Message:
+        """The report of his job applications as a file, made now from the record.
+
+        It is the one answer that is the whole of something and not a few lines about it,
+        and it holds names out of his mail. So it is sent only if his own file says files
+        may be, and otherwise he is told how to say so."""
+        if not self._conversation().files:
+            return Reply(lines=(FILES_OFF_LINE,))
+        made = await self._jobs.workbook()
+        if made is None:
+            return Reply(lines=(JOBS_OFF_LINE,))
+        content, applications = made
+        return Document(
+            lines=(
+                f"Your job applications as they stand now: {applications}.",
+                "Your own notes are as you last saved them on your computer.",
+            ),
+            filename=JOB_REPORT_NAME,
+            media_type=JOB_REPORT_TYPE,
+            content=content,
+        )
 
     async def _mail(self) -> Message:
         """Today's mail so far, as the morning's brief would say it."""

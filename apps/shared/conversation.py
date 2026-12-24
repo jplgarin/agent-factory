@@ -28,6 +28,10 @@ class Conversation(BaseModel):
 
     enabled: StrictBool = False
     shadow: StrictBool = True
+    # Whether a file may be sent when the owner asks for one. Off until he says so: an
+    # answer is a few lines about his day, and a file is the whole of something, on the
+    # servers of whoever carries it.
+    files: StrictBool = False
 
 
 OFF = Conversation()

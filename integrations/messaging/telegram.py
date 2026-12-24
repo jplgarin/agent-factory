@@ -41,12 +41,16 @@ from core.messaging.channel import (
     ChannelUnreachableError,
 )
 from core.messaging.inbound import MAX_TEXT_CHARS, Incoming, clean
-from core.messaging.models import Message
+from core.messaging.models import Document, Message
 from core.messaging.render import Written, written
 
 API = "https://api.telegram.org"
 # How long one send may take before it counts as unanswered.
 TIMEOUT_S = 15.0
+# How long sending a file may take. It is a few hundred kilobytes, and it is uploaded.
+FILE_TIMEOUT_S = 60.0
+# What Telegram takes as the words that go with a file.
+MAX_CAPTION_CHARS = 1024
 # How much of the provider's reason is kept.
 MAX_REASON_CHARS = 200
 
@@ -184,20 +188,31 @@ class TelegramChannel:
         said = written(message)
         entities = _entities(said)
         try:
-            response = await self._http.post(
-                f"{API}/bot{self._token}/sendMessage",
-                json={
-                    "chat_id": to,
-                    "text": said.text,
-                    **({"entities": entities} if entities else {}),
-                    # No `parse_mode` at all. Left out, Telegram reads the text as plain
-                    # text, so a character of the message cannot change how it reads.
-                    # And no page is fetched to preview it, of a site a fact names or of a
-                    # link of the news: what a page calls itself is not shown.
-                    "link_preview_options": {"is_disabled": True},
-                },
-                timeout=TIMEOUT_S,
-            )
+            if isinstance(message, Document):
+                # A file and the few lines that go with it. The caption is plain text
+                # like everything else: no `parse_mode`.
+                response = await self._http.post(
+                    f"{API}/bot{self._token}/sendDocument",
+                    data={"chat_id": to, "caption": said.text[:MAX_CAPTION_CHARS]},
+                    files={"document": (message.filename, message.content, message.media_type)},
+                    timeout=FILE_TIMEOUT_S,
+                )
+            else:
+                response = await self._http.post(
+                    f"{API}/bot{self._token}/sendMessage",
+                    json={
+                        "chat_id": to,
+                        "text": said.text,
+                        **({"entities": entities} if entities else {}),
+                        # No `parse_mode` at all. Left out, Telegram reads the text as
+                        # plain text, so a character of the message cannot change how it
+                        # reads. And no page is fetched to preview it, of a site a fact
+                        # names or of a link of the news: what a page calls itself is not
+                        # shown.
+                        "link_preview_options": {"is_disabled": True},
+                    },
+                    timeout=TIMEOUT_S,
+                )
         except _NEVER_LEFT:
             # The message of an httpx error can hold the URL, and the URL holds the token.
             raise ChannelUnreachableError("telegram could not be reached") from None

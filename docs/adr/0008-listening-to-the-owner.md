@@ -78,6 +78,21 @@ Three facts about the provider shape the decision:
 - **WhatsApp.** It needs a webhook, which would be the first public surface of the whole
   system.
 
+## Amendment, 2026-12-24: a file
+
+The owner decided the question of files the same day: when he asks for the report of his
+job applications, he wants the whole file. It is sent under these terms.
+
+- Only if `conversation.yaml` says `files: true`. It is off by default, for the reason
+  given above, and the second space decides for itself.
+- Only when he asks, by the word `jobs`. No schedule sends a file.
+- It is made from the record at that moment and written nowhere, so asking for it still
+  changes nothing.
+- The record keeps its name and its size, and nothing of what is in it.
+
+What this adds to what whoever writes from his account can get is written in
+[CONVERSATION.md](../CONVERSATION.md#what-is-left).
+
 ## Alternatives considered
 
 - **A webhook.** Answers faster by a second and needs a public address, a certificate

@@ -6,19 +6,24 @@ by code, answered once. And that nothing on that path can end the listening.
 """
 
 import asyncio
+import io
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, cast
 
 import asyncpg
 import httpx
 import pytest
+from openpyxl import load_workbook
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.shared.conversation import Conversation
+from apps.shared.job_tracker import JobTracking
 from apps.shared.messaging import Messaging
 from apps.shared.space_config import ConfigFileError
 from apps.worker import conversation as listening_module
@@ -33,8 +38,10 @@ from apps.worker.conversation import (
     Answers,
     Listening,
 )
+from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_digest_messages import Attention, DigestMailbox, DigestRequest, MailDigest
+from apps.worker.mail_sync import MailReach
 from apps.worker.markets import MarketsActivities
 from apps.worker.markets_messages import ListMarkets, MarketsListed, MarketsRead
 from apps.worker.messaging import MessagingActivities
@@ -44,8 +51,17 @@ from apps.worker.spend import SpendActivities
 from apps.worker.spend_messages import SpendRead, SpendRequest
 from core.domain.space import Space
 from core.messaging.channel import ChannelRefusedError, ChannelUnreachableError
-from core.messaging.inbound import HELP_LINES, MAX_AGE, REFUSALS, Command, Handled, Incoming
-from core.messaging.models import Brief, Channel, Markets, Message, News, Reply
+from core.messaging.inbound import (
+    FILES_OFF_LINE,
+    HELP_LINES,
+    JOBS_OFF_LINE,
+    MAX_AGE,
+    REFUSALS,
+    Command,
+    Handled,
+    Incoming,
+)
+from core.messaging.models import Brief, Channel, Document, Markets, Message, News, Reply
 from core.messaging.render import written_message
 from core.news.models import Story
 from core.spend.models import AgentSpend, DaySpend, MonthSpend
@@ -223,7 +239,9 @@ async def test_a_word_written_to_the_bot_comes_back_answered_through_telegrams_o
             spend=cast(SpendActivities, None),
             news=cast(NewsActivities, None),
             markets=cast(MarketsActivities, None),
+            jobs=cast(JobTrackerActivities, None),
             channel=lambda: goes,
+            conversation=lambda: Conversation(enabled=True, shadow=False),
         ),
         conversation=lambda: Conversation(enabled=True, shadow=False),
         channel=lambda: goes,
@@ -577,7 +595,12 @@ class Record:
         self.news: tuple[NewsRead, ...] = ()
         self.markets: tuple[MarketsRead, ...] = ()
         self.spent = SpendRead(space=OWN, zone="Europe/London", today=NOW.date())
+        self.book: tuple[bytes, int] | None = (b"PK the bytes of a workbook", 3)
         self.asked: list[Any] = []
+
+    async def workbook(self) -> tuple[bytes, int] | None:
+        self.asked.append("workbook")
+        return self.book
 
     async def digest(self, request: DigestRequest) -> MailDigest:
         self.asked.append(request)
@@ -594,7 +617,9 @@ class Record:
         return self.spent
 
 
-def answers(engine: AsyncEngine, record: Record, *, senders: bool = False) -> Answers:
+def answers(
+    engine: AsyncEngine, record: Record, *, senders: bool = False, files: bool = False
+) -> Answers:
     return Answers(
         space=OWN,
         engine=engine,
@@ -602,9 +627,76 @@ def answers(engine: AsyncEngine, record: Record, *, senders: bool = False) -> An
         spend=cast(SpendActivities, record),
         news=cast(NewsActivities, record),
         markets=cast(MarketsActivities, record),
+        jobs=cast(JobTrackerActivities, record),
         channel=lambda: Messaging(enabled=True, to=OWNER, senders=senders),
+        conversation=lambda: Conversation(enabled=True, shadow=False, files=files),
         now=lambda: NOW,
     )
+
+
+async def test_the_report_is_sent_as_a_file_only_if_the_owner_said_files_may_be(
+    engine: AsyncEngine,
+) -> None:
+    record = Record()
+    refused = await answers(engine, record).to(Command.JOBS)
+    assert refused == Reply(lines=(FILES_OFF_LINE,))
+    # And nothing was made to be sent.
+    assert record.asked == []
+    sent = await answers(engine, record, files=True).to(Command.JOBS)
+    assert isinstance(sent, Document)
+    assert (sent.filename, sent.content) == ("job_applications.xlsx", b"PK the bytes of a workbook")
+    assert sent.lines[0] == "Your job applications as they stand now: 3."
+    record.book = None
+    assert await answers(engine, record, files=True).to(Command.JOBS) == Reply(
+        lines=(JOBS_OFF_LINE,)
+    )
+
+
+async def test_the_real_report_is_made_from_the_record_by_the_spaces_own_role(
+    engine: AsyncEngine, tmp_path: Path
+) -> None:
+    tracker = JobTrackerActivities(
+        space=OWN,
+        engine=engine,
+        reach=cast(MailReach, None),
+        tracking=lambda: JobTracking(enabled=True),
+        reports_dir=tmp_path,
+    )
+    made = await tracker.workbook()
+    assert made is not None
+    content, applications = made
+    book = load_workbook(io.BytesIO(content))
+    assert {"Applications", "Timeline", "Approaches", "Summary"} <= set(book.sheetnames)
+    assert applications == book["Applications"].max_row - 1
+    # Nothing was written into his folder.
+    assert os.listdir(tmp_path) == []
+    off = JobTrackerActivities(space=OWN, engine=engine, reach=cast(MailReach, None))
+    assert await off.workbook() is None
+
+
+async def test_a_file_he_asked_for_is_carried_and_only_its_name_is_recorded(
+    engine: AsyncEngine, worker: asyncpg.Connection
+) -> None:
+    asked = written("candidaturas")
+    phone = Phone([asked])
+    heard = listening(engine, phone)
+    record = Record()
+    heard._answers = answers(engine, record, files=True)  # pyright: ignore[reportPrivateUsage]
+    await heard.step()
+    (carried,) = phone.carried
+    assert isinstance(carried, Document)
+    assert carried.content == b"PK the bytes of a workbook"
+    recorded = await answer_row(worker, asked)
+    assert recorded is not None
+    assert recorded["outcome"] == "sent"
+    assert recorded["text"] == (
+        "Your job applications as they stand now: 3.\n"
+        "Your own notes are as you last saved them on your computer.\n"
+        "[file] job_applications.xlsx, 1 KB"
+    )
+    kept = await row(worker, asked)
+    assert kept is not None
+    assert (kept["command"], kept["outcome"]) == ("jobs", "answered")
 
 
 async def test_mail_is_the_day_so_far_as_the_brief_would_say_it(engine: AsyncEngine) -> None:
