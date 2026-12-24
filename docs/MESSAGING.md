@@ -183,6 +183,9 @@ or leaving shadow mode, works without restarting anything. The hour of the brief
 when the worker starts, because that is what a schedule is made of: changing it takes a
 `make up`.
 
+A brief that was missed while the machine slept is said when it wakes, if that is within
+four hours of its hour. After that it is left, and `af brief now` says it.
+
 ## The record
 
 `outbound_messages`, one row per thing the system set out to say (migration `0023`,

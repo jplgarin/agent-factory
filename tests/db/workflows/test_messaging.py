@@ -344,6 +344,8 @@ async def test_switching_the_channel_on_gives_the_space_its_morning_schedule(
     assert changes is not None
     assert changes.created == [BRIEF_SCHEDULE]
     found = await harness.client.get_schedule_handle(BRIEF_SCHEDULE).describe()
+    # A machine that wakes at nine still says the brief of eight.
+    assert found.schedule.policy.catchup_window == timedelta(hours=4)
     calendar = found.schedule.spec.calendars[0]
     assert (calendar.hour[0].start, calendar.minute[0].start) == (8, 0)
     # And switching it off again takes the schedule away.
