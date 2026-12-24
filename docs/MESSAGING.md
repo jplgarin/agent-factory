@@ -23,23 +23,53 @@ with its own ADR, because a public endpoint is a decision and not a feature.
 
 ## What goes in a message, and what does not
 
-The brief is counts and the system's own words:
+The brief is counts, the system's own words and, if the owner asks for it, who wrote the
+mail that needs him:
 
 ```
 Mail of 2026-12-21.
-Sorted 12. Waiting for your reply 3. Urgent 1.
+Sorted 12. Waiting for your reply 1. Urgent 2.
+
+By kind: newsletters 6, jobs 3, notifications 2, finance 1.
+
+Urgent:
+- northbank.example, finance, 14:20
+- Acme Talent (hiring.example), jobs, 09:05
+
+Waiting for your reply:
+- Alex (mail.example), personal, 18:40
 
 For you:
-- personal_gmail: needs authorising
-- 2 verdicts left for you
+- personal_icloud: needs authorising
+- not sure how to sort: 2
 
 The whole of it: af digest
 ```
 
-There is no address in it, no subject, no summary a model wrote, nothing anybody sent
-him. Whoever carries the message learns that the owner had mail and nothing about who
-wrote it or what it said. That is deliberate: a brief leaves his machine for somebody
-else's, and what it carries is the one thing nobody else gets to decide afterwards.
+There is no whole address in it, no subject, no summary a model wrote and no word of what
+anybody sent him. That is deliberate: a brief leaves his machine for somebody else's, and
+what it carries is the one thing nobody else gets to decide afterwards.
+
+### Who wrote
+
+The two lists of names are off unless `messaging.yaml` of the space says `senders: true`.
+While they are off, whoever carries the message learns that the owner had mail and how much
+of each kind. Once they are on, it also learns who wrote what is urgent or waits for a
+reply, at most six of each. Each space decides for itself.
+
+A sender writes his own name, and here it would arrive as the words of the owner's own
+assistant. So it is not repeated as it was written (`core/mail/who.py`):
+
+- The site is worked out by code from the address the message really came from. It is cut
+  to the part somebody had to register, since what stands before it can say anything.
+- The name keeps its letters and little else, and thirty characters of it. It holds no
+  number to ring and no address to open. A name that shows another address than the real one
+  is a disguise, and is left out.
+- The site cannot be tapped. Telegram makes a link by itself of anything that looks like
+  one, except in `code`, so the site is said as `code`. A tap copies it.
+
+A name can still lie in letters: anybody can call himself a bank. The site beside it is what
+to read.
 
 A message to a bot is not end to end encrypted, on Telegram or on WhatsApp. Telegram can
 read what passes through its bots, and Meta's own documentation says the Cloud API
@@ -51,8 +81,8 @@ configuration, because "a mailbox needs you" without the name is of no use to hi
 
 ## A brief is data, not text
 
-`core/messaging/models.py` holds a `Brief`: a day, three counts, and a few short lines
-about what needs him. It is not a string.
+`core/messaging/models.py` holds a `Brief`: a day, its counts, who wrote what
+needs him if he asked for that, and a few short lines about the rest. It is not a string.
 
 Two channels cannot take the same string. Telegram takes a message written freely, with
 line breaks. WhatsApp, outside the day its owner last wrote to it, takes a template whose

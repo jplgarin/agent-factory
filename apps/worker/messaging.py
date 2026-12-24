@@ -16,18 +16,19 @@ No agent is given a tool that reaches any of this. It is the worker's own code, 
 by a schedule the owner set up or by his own command through the gateway.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncEngine
 from temporalio import activity
 
-from apps.shared.messaging import OFF, Messaging
+from apps.shared.messaging import OFF, ZONE, Messaging
 from apps.shared.space_config import ConfigFileError
 from apps.worker.mail_digest import MailDigestActivities
-from apps.worker.mail_digest_messages import DigestRequest, MailDigest
+from apps.worker.mail_digest_messages import DigestLine, DigestRequest, MailDigest
 from apps.worker.messaging_messages import (
     MAX_A_DAY,
     RECENT_MESSAGES,
@@ -51,7 +52,16 @@ from core.messaging.channel import (
     ChannelUnknownError,
     ChannelUnreachableError,
 )
-from core.messaging.models import MAX_ATTENTION_LINES, Brief, Channel, Message, Outcome
+from core.messaging.models import (
+    MAX_ATTENTION_LINES,
+    MAX_MAIL_LINES,
+    Brief,
+    Channel,
+    KindCount,
+    MailLine,
+    Message,
+    Outcome,
+)
 from core.messaging.render import written_message
 from db.messaging import (
     BRIEF,
@@ -72,6 +82,16 @@ log = structlog.get_logger(__name__)
 DAY = timedelta(days=1)
 
 
+# A category in the word the owner reads. One that is not here is read as it is written.
+_KINDS = {
+    "recruiters": "jobs",
+    "bookings_travel": "travel",
+    "investors_grants": "grants",
+    "partners_clinical": "clinical",
+    "admin_legal": "legal",
+}
+
+
 def attention_lines(digest: MailDigest) -> tuple[tuple[str, ...], int]:
     """What the owner has to do something about, in the system's own words.
 
@@ -88,20 +108,42 @@ def attention_lines(digest: MailDigest) -> tuple[tuple[str, ...], int]:
         elif mailbox.day_limit_reached:
             lines.append(f"{mailbox.mailbox_id}: sorting stopped for today")
         elif mailbox.unsorted:
-            lines.append(f"{mailbox.mailbox_id}: {mailbox.unsorted} not sorted")
+            lines.append(f"{mailbox.mailbox_id}: {mailbox.unsorted} not sorted yet")
     if digest.for_the_owner:
-        lines.append(f"{len(digest.for_the_owner)} verdicts left for you")
+        lines.append(f"not sure how to sort: {len(digest.for_the_owner)}")
     return tuple(lines[:MAX_ATTENTION_LINES]), max(0, len(lines) - MAX_ATTENTION_LINES)
 
 
-def brief_of(digest: MailDigest, covers: date) -> Brief:
-    """The brief of one day, from what the record already holds."""
+def _kind(category: str) -> str:
+    return _KINDS.get(category, category.replace("_", " "))[:30]
+
+
+def _mail_lines(lines: Sequence[DigestLine]) -> tuple[MailLine, ...]:
+    zone = ZoneInfo(ZONE)
+    return tuple(
+        MailLine(
+            name=line.who,
+            site=line.who_site,
+            kind=_kind(line.category),
+            at="" if line.received_at is None else f"{line.received_at.astimezone(zone):%H:%M}",
+        )
+        for line in lines[:MAX_MAIL_LINES]
+    )
+
+
+def brief_of(digest: MailDigest, covers: date, *, senders: bool = False) -> Brief:
+    """The brief of one day, from what the record already holds. Who wrote is in it only
+    if the owner's file says so."""
     carried, left_out = attention_lines(digest)
+    by_count = sorted(digest.sorted_into.items(), key=lambda one: (-one[1], one[0]))
     return Brief(
         day=covers,
         sorted_today=sum(digest.sorted_into.values()),
         waiting_for_reply=len(digest.waiting_for_reply),
         urgent=len(digest.urgent),
+        kinds=tuple(KindCount(kind=_kind(name), count=n) for name, n in by_count if n),
+        urgent_from=_mail_lines(digest.urgent) if senders else (),
+        waiting_from=_mail_lines(digest.waiting_for_reply) if senders else (),
         attention=carried,
         attention_left_out=left_out,
     )
@@ -168,7 +210,7 @@ class MessagingActivities:
         settings = self._settings()
         digest = await self.digests.digest(DigestRequest(space=self.space))
         covers = request.covers or digest.since.date()
-        brief = brief_of(digest, covers)
+        brief = brief_of(digest, covers, senders=settings.senders)
         text = written_message(brief)
         if request.dry_run:
             # Nothing is written down either: looking at the brief is not saying it.

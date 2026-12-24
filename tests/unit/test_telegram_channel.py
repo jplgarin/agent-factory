@@ -17,7 +17,7 @@ from core.messaging.channel import (
     ChannelUnknownError,
     ChannelUnreachableError,
 )
-from core.messaging.models import Brief, News, NewsLine, NewsLink, NewsSection
+from core.messaging.models import Brief, MailLine, News, NewsLine, NewsLink, NewsSection
 from integrations.messaging.telegram import TelegramChannel
 
 TOKEN = "1234567890:a-token-that-is-not-one"
@@ -93,6 +93,19 @@ async def test_what_can_be_tapped_is_said_beside_the_text_and_counted_as_telegra
     assert tapped == ["A \U0001f600 [day](https://no.example) <b>out</b>", "Alpha"]
     assert {(at["type"], at["url"]) for at in sent["entities"]} == {
         ("text_link", "https://alpha.example/a")
+    }
+
+
+async def test_the_site_of_a_sender_is_said_as_code_which_telegram_makes_no_link_of() -> None:
+    line = MailLine(name="Acme", site="hiring.example", kind="jobs", at="09:05")
+    telegram, asked = channel((200, {"ok": True, "result": {"message_id": 1}}))
+    await telegram.send(BRIEF.model_copy(update={"urgent_from": (line,)}), to=CHAT)
+    sent = json.loads(asked[0].content)
+    (entity,) = sent["entities"]
+    assert entity == {
+        "type": "code",
+        "offset": sent["text"].index("hiring.example"),
+        "length": len("hiring.example"),
     }
 
 

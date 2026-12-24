@@ -39,6 +39,7 @@ from core.domain.space import Space
 from core.mail.digest import digest_window
 from core.mail.sender import shown_sender
 from core.mail.triage import TriageState
+from core.mail.who import Who, who_wrote
 from db.digest import shadow_entries
 from db.triage import (
     DRAFT_ASKED,
@@ -94,9 +95,12 @@ def _line(record: TriageRecord, in_mailbox: Collection[tuple[str, str]]) -> Dige
     verdict = record.verdict
     if verdict is None:
         return None
+    who = Who() if record.sender is None else who_wrote(record.sender)
     return DigestLine(
         mailbox_id=record.mailbox_id,
         sender=None if record.sender is None else shown_sender(record.sender, SHOWN_SENDER_CHARS),
+        who=who.name,
+        who_site=who.site,
         subject=None if record.subject is None else record.subject[:SHOWN_SUBJECT_CHARS],
         received_at=record.received_at,
         category=verdict.category.value,

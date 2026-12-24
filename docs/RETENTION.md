@@ -37,6 +37,7 @@ Two kinds of row carry their own end, and the same sweep deletes them once it ha
 | `facts` | A few public claims a day, with short quotes of public pages. Nothing of the owner's | What was told is what must not be proposed again |
 | `news_briefs` | The headlines that were told, from public feeds, and how each feed answered. Nothing of the owner's | What was told in the last days is what is not told again, and the rest is his record of it |
 | `market_briefs` | The closes that were told, with their sources. Nothing of the owner's, and nothing of FRED's, whose terms do not let it be kept | It is his record of what he was told and how it was checked |
+| `outbound_messages` | Every message to the owner as it was built. A brief holds counts and, if his file asks for it, the name and the site of who wrote what needed him. No subject and no text | It is his record of what was said to him, and what keeps a day from being said twice |
 | `mail_actions`, `mail_drafts`, `mail_sends` | What was done or would have been done to a message. No text of one | The record the owner decides by |
 | `steps` | Hashes, counts and names. No text | |
 | `audit_events` | Hashes and fixed fields | The audit log is never changed |

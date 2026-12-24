@@ -26,6 +26,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 MAX_ATTENTION_LINES = 5
 # One of those lines. Long enough for a mailbox and what is wrong with it.
 MAX_LINE_CHARS = 120
+# How many messages a brief names under each heading. How many more there are is said.
+MAX_MAIL_LINES = 6
 # What a whole rendered message may run to. Telegram refuses more than 4096 characters.
 MAX_MESSAGE_CHARS = 3500
 
@@ -87,19 +89,46 @@ class Fact(_Model):
     sites_left_out: int = Field(default=0, ge=0)
 
 
+class KindCount(_Model):
+    """How many messages of one kind there were, the kind in the system's own word."""
+
+    kind: str = Field(min_length=1, max_length=30)
+    count: int = Field(ge=1)
+
+
+class MailLine(_Model):
+    """One message that needs the owner: who wrote, what kind of mail it is, and when.
+
+    Neither its subject nor anything it says. The name is what is left of the one the
+    sender chose once only its letters are kept (core/mail/who.py)."""
+
+    name: str = Field(default="", max_length=30)
+    # The site of the real address. Empty if the message has no address that can be read.
+    site: str = Field(default="", max_length=60)
+    kind: str = Field(min_length=1, max_length=30)
+    # On the owner's clock.
+    at: str = Field(default="", pattern=r"^([0-2][0-9]:[0-5][0-9])?$")
+
+
 class Brief(_Model):
     """One morning's worth of what the owner's mail did, as data.
 
-    The counts come from the record and not from a model. Nothing a sender wrote is in
-    here: no address, no subject, no summary. A provider that carries this learns that the
-    owner had mail, and nothing about who wrote it or what it said. That is a decision and
-    not an oversight ([docs/MESSAGING.md](../../docs/MESSAGING.md)).
+    The counts come from the record and not from a model. Who wrote is in here only for
+    what is urgent or waits for a reply, and only if the owner's file says so. Then a
+    provider that carries this learns that much. It never learns a subject, an address or
+    a word of what anything said. That is a decision and not an oversight
+    ([docs/MESSAGING.md](../../docs/MESSAGING.md)).
     """
 
     day: date
     sorted_today: int = Field(ge=0)
     waiting_for_reply: int = Field(ge=0)
     urgent: int = Field(ge=0)
+    # What was sorted, by kind, the most first.
+    kinds: tuple[KindCount, ...] = Field(default=(), max_length=20)
+    # The first of those that are urgent and of those that wait for a reply.
+    urgent_from: tuple[MailLine, ...] = Field(default=(), max_length=MAX_MAIL_LINES)
+    waiting_from: tuple[MailLine, ...] = Field(default=(), max_length=MAX_MAIL_LINES)
     # What the owner has to do something about, in the system's own words: a mailbox that
     # needs authorising again, sorting that stopped for the day. Never a line of mail.
     attention: tuple[str, ...] = Field(default=(), max_length=MAX_ATTENTION_LINES)

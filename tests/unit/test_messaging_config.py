@@ -34,6 +34,13 @@ def test_a_channel_starts_in_shadow_mode_like_a_mailbox(tmp_path: Path) -> None:
     assert read.brief_at == DEFAULT_BRIEF_AT == time(8, 0)
 
 
+def test_who_wrote_is_said_only_once_the_owner_writes_it(tmp_path: Path) -> None:
+    write(tmp_path, f"enabled: true\nto: '{CHAT}'\n")
+    assert load_messaging(tmp_path, Space.PERSONAL).senders is False
+    write(tmp_path, f"enabled: true\nto: '{CHAT}'\nsenders: true\n")
+    assert load_messaging(tmp_path, Space.PERSONAL).senders is True
+
+
 def test_the_hour_of_the_brief_is_the_owners_to_set(tmp_path: Path) -> None:
     write(tmp_path, f"enabled: true\nto: '{CHAT}'\nshadow: false\nbrief_at: '06:30'\n")
     read = load_messaging(tmp_path, Space.PERSONAL)

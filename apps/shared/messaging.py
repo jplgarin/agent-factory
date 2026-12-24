@@ -50,6 +50,9 @@ class Messaging(BaseModel):
     # here, as every mailbox does, and the owner turns it off once he has read a few days
     # of what would have been sent.
     shadow: StrictBool = True
+    # Whether the brief says who wrote what is urgent or waits for a reply. Off until the
+    # owner says so: it tells whoever carries the message who writes to him.
+    senders: StrictBool = False
     # When the morning brief goes, in London.
     brief_at: ClockTime = DEFAULT_BRIEF_AT
 

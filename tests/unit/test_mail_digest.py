@@ -179,6 +179,28 @@ def test_what_needs_the_owner_comes_first_and_the_rest_is_counted() -> None:
     )
 
 
+def test_a_line_says_who_wrote_in_words_that_may_leave_the_machine() -> None:
+    disguised = '"Northbank <service@northbank.example>" <a@evil.example>'
+    digest = build_digest(
+        Space.PERSONAL,
+        SINCE,
+        UNTIL,
+        [
+            record("one", needs_reply=True),
+            record("two", needs_reply=True, sender=disguised),
+            record("three", needs_reply=True, sender=None),
+        ],
+        [state()],
+        now=NOW,
+    )
+    said = {line.subject: (line.who, line.who_site) for line in digest.waiting_for_reply}
+    assert said == {
+        "one": ("Sam Sender", "example.com"),
+        "two": ("", "evil.example"),
+        "three": ("", ""),
+    }
+
+
 def test_a_reply_a_mailbox_holds_is_told_from_one_that_was_only_recorded() -> None:
     drafted = record("lunch", needs_reply=True, draft_state="drafted", draft_key=KEY)
     held = build_digest(

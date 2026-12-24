@@ -20,6 +20,7 @@ from core.messaging.models import (
     MAX_OUTLETS_NAMED,
     Brief,
     Fact,
+    MailLine,
     MarketLine,
     Markets,
     Message,
@@ -36,18 +37,21 @@ NOTHING_FOR_YOU = "nothing for you to do"
 
 
 @dataclass(frozen=True, slots=True)
-class Link:
-    """A part of a text that leads somewhere, counted in characters."""
+class Mark:
+    """A part of a text that is not read as it stands, counted in characters."""
 
     start: int
     length: int
-    url: str
+    # Where it leads when it is tapped. None for words that lead nowhere and must not be
+    # made to: a channel turns whatever looks like an address into a link by itself, and
+    # the site a stranger writes from is not one for the owner to open.
+    url: str | None
 
 
 @dataclass(frozen=True, slots=True)
 class Written:
     text: str
-    links: tuple[Link, ...] = ()
+    marks: tuple[Mark, ...] = ()
 
 
 def one_line(text: str, limit: int = MAX_LINE_CHARS) -> str:
@@ -93,7 +97,7 @@ def written(message: Message) -> Written:
         return Written(text=_written_fact(message))
     if isinstance(message, Markets):
         return Written(text=_written_markets(message))
-    return Written(text=_written_brief(message))
+    return _written_brief(message)
 
 
 def written_message(message: Message) -> str:
@@ -115,18 +119,24 @@ def _written_fact(fact: Fact) -> str:
 
 
 class _Page:
-    """A text that is being written, and which parts of it lead somewhere."""
+    """A text that is being written, and which parts of it are marked."""
 
     def __init__(self) -> None:
         self._parts: list[str] = []
         self._length = 0
-        self._links: list[Link] = []
+        self._marks: list[Mark] = []
 
     def write(self, text: str, url: str | None = None) -> None:
         if url is not None and text:
-            self._links.append(Link(start=self._length, length=len(text), url=url))
+            self._marks.append(Mark(start=self._length, length=len(text), url=url))
         self._parts.append(text)
         self._length += len(text)
+
+    def write_inert(self, text: str) -> None:
+        """Words that no channel may turn into a link."""
+        if text:
+            self._marks.append(Mark(start=self._length, length=len(text), url=None))
+        self.write(text)
 
     @property
     def length(self) -> int:
@@ -134,12 +144,12 @@ class _Page:
 
     @property
     def leads_somewhere(self) -> bool:
-        return bool(self._links)
+        return any(mark.url is not None for mark in self._marks)
 
     def written(self) -> Written:
-        """The text as far as a message goes, without the links it was cut in."""
-        fits = [link for link in self._links if link.start + link.length <= MAX_MESSAGE_CHARS]
-        return Written(text="".join(self._parts)[:MAX_MESSAGE_CHARS], links=tuple(fits))
+        """The text as far as a message goes, without the marks it was cut in."""
+        fits = [mark for mark in self._marks if mark.start + mark.length <= MAX_MESSAGE_CHARS]
+        return Written(text="".join(self._parts)[:MAX_MESSAGE_CHARS], marks=tuple(fits))
 
 
 def _write_story(page: _Page, line: NewsLine, *, summaries: bool) -> None:
@@ -203,18 +213,38 @@ def _written_markets(markets: Markets) -> str:
     return "\n".join(lines)[:MAX_MESSAGE_CHARS]
 
 
-def _written_brief(brief: Brief) -> str:
-    lines = [
-        f"Mail of {brief.day.isoformat()}.",
+def _write_mail(page: _Page, heading: str, lines: tuple[MailLine, ...], count: int) -> None:
+    if not lines:
+        return
+    page.write(f"\n\n{heading}:")
+    for line in lines:
+        page.write("\n- ")
+        if line.name:
+            page.write(f"{one_line(line.name)} (")
+        page.write_inert(one_line(line.site) or "no readable address")
+        if line.name:
+            page.write(")")
+        page.write(f", {one_line(line.kind)}" + (f", {line.at}" if line.at else ""))
+    if count > len(lines):
+        page.write(f"\n- and {count - len(lines)} more")
+
+
+def _written_brief(brief: Brief) -> Written:
+    page = _Page()
+    page.write(
+        f"Mail of {brief.day.isoformat()}.\n"
         f"Sorted {brief.sorted_today}."
         f" Waiting for your reply {brief.waiting_for_reply}."
-        f" Urgent {brief.urgent}.",
-    ]
+        f" Urgent {brief.urgent}."
+    )
+    if brief.kinds:
+        kinds = ", ".join(f"{one_line(one.kind)} {one.count}" for one in brief.kinds)
+        page.write(f"\n\nBy kind: {kinds}.")
+    _write_mail(page, "Urgent", brief.urgent_from, brief.urgent)
+    _write_mail(page, "Waiting for your reply", brief.waiting_from, brief.waiting_for_reply)
     attention = _attention(brief)
     if attention:
-        lines.append("")
-        lines.append("For you:")
-        lines.extend(f"- {line}" for line in attention)
-    lines.append("")
-    lines.append("The whole of it: af digest")
-    return "\n".join(lines)[:MAX_MESSAGE_CHARS]
+        page.write("\n\nFor you:")
+        page.write("".join(f"\n- {line}" for line in attention))
+    page.write("\n\nThe whole of it: af digest")
+    return page.written()

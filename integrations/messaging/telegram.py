@@ -59,18 +59,19 @@ def _units(text: str) -> int:
 
 
 def _entities(said: Written) -> list[dict[str, object]]:
-    """Which parts of the text can be tapped, and where they lead.
+    """Which parts of the text can be tapped and where they lead, and which must not be.
 
     Said beside the text and not in it, so that no character of a headline can make a link
-    or change one. Telegram shows the whole address and asks before it opens one."""
+    or change one. Telegram shows the whole address and asks before it opens one. It also
+    makes a link of whatever looks like an address, except inside `code`, so that is what
+    words that must lead nowhere are said as: tapped, they are copied."""
     return [
         {
-            "type": "text_link",
-            "offset": _units(said.text[: link.start]),
-            "length": _units(said.text[link.start : link.start + link.length]),
-            "url": link.url,
+            "offset": _units(said.text[: mark.start]),
+            "length": _units(said.text[mark.start : mark.start + mark.length]),
+            **({"type": "code"} if mark.url is None else {"type": "text_link", "url": mark.url}),
         }
-        for link in said.links
+        for mark in said.marks
     ]
 
 
@@ -100,14 +101,14 @@ class TelegramChannel:
     async def send(self, message: Message, *, to: str) -> str:
         """Write the message to the owner's chat and give back Telegram's id for it."""
         said = written(message)
-        links = _entities(said)
+        entities = _entities(said)
         try:
             response = await self._http.post(
                 f"{API}/bot{self._token}/sendMessage",
                 json={
                     "chat_id": to,
                     "text": said.text,
-                    **({"entities": links} if links else {}),
+                    **({"entities": entities} if entities else {}),
                     # No `parse_mode` at all. Left out, Telegram reads the text as plain
                     # text, so a character of the message cannot change how it reads.
                     # And no page is fetched to preview it, of a site a fact names or of a
