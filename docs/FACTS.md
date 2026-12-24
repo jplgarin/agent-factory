@@ -58,8 +58,8 @@ facts are still being read here.
    sentence with two lists of numbers: the sources that state all of it, and those that
    contradict it.
 6. **Code decides,** sentence by sentence. Three or more independent sources that state
-   it, each with the sentence's own figures in its own words, and none against: it may be
-   told. A detail that falls short is left out. A claim that does takes its details with
+   it, each with the sentence's own figures in its own words, one of them a site that
+   answers for what it writes, and none against: it may be told. A detail that falls short is left out. A claim that does takes its details with
    it, and the other fact is tried.
 
 The message is the subject, the claim, the details that could be checked, and the names of
@@ -73,6 +73,14 @@ together, in three places. A story is not, because few pages tell all of the sam
 one wrong detail would take the rest with it. It costs nothing more: one look at the web and
 one answer of the checker settle all the sentences. One day a fact is seven of them and
 another it is one.
+
+**One thing means few words.** The writer was first asked for sentences of 160 characters
+and held to 320. It wrote thirty words with three things in them: who was kidnapped, by
+which movement, the day before which race, in which year. Every part was true and few
+pages say all four in one passage, so of the first eight claims seven were dropped. A
+sentence is now held to 24 words and two numbers by the form the writer answers with
+(`core/facts/models.py`). One that breaks it is sent back once with the rule it broke, as
+any answer is that does not fit its form, before any search is paid for.
 
 Two things follow. Different sites may state different sentences, so the message says that
 each is stated by three or more of the sites it names, and not that all of them state all
@@ -89,8 +97,9 @@ be seen to state it.
 - **Code chooses the pages:** one of each site, those that answer for what they write first
   (universities, governments, museums, encyclopedias, a few newspapers), ten at most. The
   order decides what is read and not what counts.
-- **The provider reads them,** and may read only the sites that were chosen. This machine
-  opens no page and follows no link.
+- **The provider reads them,** five in one request and the rest in another, and each
+  request may read only the sites it was given. This machine opens no page and follows
+  no link.
 - **Code picks the passages,** the few lines that hold the most of a sentence's words and
   figures (`core/facts/excerpts.py`). No model chooses what the checker is shown. The title
   of the page goes with them, because a line often says "he" of the person the title names.
@@ -113,7 +122,18 @@ rules in code (`core/facts/sources.py`).
 
 One source that says otherwise drops a sentence. There are more facts than days.
 
-**What this does not see.** Two newspapers that each wrote up the same mistaken press
+**One of the three answers for what it writes.** The first fact that passed was stated by
+blogs, a shop that sells bulbs and a site about conspiracies. It was true. Three such
+sites can also repeat one mistake, each in its own words, and nothing above would see it.
+So among the sources counted for a sentence, one has to be a university, a public body
+or a museum, by the kind of its address, or an encyclopedia, a learned society or a
+newspaper of record, by name (`_FIRST` in `core/facts/sources.py`). Wikipedia is on the
+list: anybody can write there, and what stays is watched and has to name where it comes
+from. The same list decides which pages are read first. A sentence three sites state and
+none of these does is left out as `no_solid_source`.
+
+**What this does not see.** The list is a judgement written into code, and a site on it
+can be wrong. Two newspapers that each wrote up the same mistaken press
 release in their own words are two sources here. So are three encyclopedias that repeat an
 old error. "Stated by three independent sites" is what is checked, and the message says
 "Stated by" and not "True". The search also decides which pages are seen at all.
@@ -151,6 +171,18 @@ makes and records like any other. `af pause fact_search` stops it.
 
 On the first days it ran, a fact cost about thirteen cents: the writer, and for each fact
 told nearly two looked up and checked.
+
+Two things about the price were wrong until 2026-12-24, and both are held down by tests
+now. The search and the reading are two requests, and the record added their tokens up
+and priced them as one. A request over 100,000 tokens costs five times the rate, all of
+it, so two requests of 60,000 were recorded as one of 120,000 at the dear rate, which is
+not what the provider charges. Each request is now priced by itself. And ten pages in one
+request could pass that mark for real, since the pages a request has read are part of its
+prompt every time the model looks at them again. They are now read five at a time.
+
+The writer and the checker may each spend twelve cents on a run. At five, an answer that
+did not fit its form could be asked for again and had almost nothing left to be written
+with, so a checker that was asked twice gave no answer and the claim was dropped for it.
 
 Three things keep it bounded whatever goes wrong: two tries for each hour, five facts
 a day asked for by hand, and twenty looked up in any twenty-four hours. A search that

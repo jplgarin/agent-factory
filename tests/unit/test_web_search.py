@@ -16,7 +16,11 @@ from core.facts.models import MAX_QUOTE_CHARS
 from core.facts.sources import NOT_SOURCES
 from core.llm.provider import LLMError
 from integrations.llm.anthropic.pricing import WEB_SEARCH_SOURCE, WEB_SEARCH_USD
-from integrations.llm.anthropic.web_search import MAX_SEARCHES, AnthropicFactSearch
+from integrations.llm.anthropic.web_search import (
+    MAX_SEARCHES,
+    PAGES_A_REQUEST,
+    AnthropicFactSearch,
+)
 from tests.unit.test_anthropic_provider import Api
 
 CLAIM = "The first speeding fine in Britain was given in 1896."
@@ -145,6 +149,56 @@ async def test_both_calls_and_every_search_are_part_of_the_price() -> None:
     assert (found.searches, WEB_SEARCH_USD) == (2, Decimal("0.01"))
     assert found.usage.input_tokens == 20_000
     assert WEB_SEARCH_SOURCE.startswith("https://platform.claude.com/")
+
+
+async def test_each_request_is_priced_by_itself_as_the_provider_bills_it() -> None:
+    """A prompt over 100,000 tokens costs five times the rate, all of it. Two requests of
+    60,000 are two short prompts. Added up and priced as one they were a long one, and the
+    record said a look at the web cost several times what the provider charged for it."""
+    web, _ = search(
+        answer(results(A), searches=1, input_tokens=60_000),
+        answer(page(A), input_tokens=60_000),
+    )
+    found = await web.look_up([CLAIM])
+    # Twice 60,000 in at 0.10 a million and 200 out at 0.50, and one search.
+    assert found.cost_usd == Decimal("0.0222")
+    assert found.usage.input_tokens == 120_000
+    # One request that really is long is priced as one: 0.50 a million in and 2.50 out.
+    web, _ = search(answer(results(A), searches=1), answer(page(A), input_tokens=120_000))
+    assert (await web.look_up([CLAIM])).cost_usd == Decimal("0.0716")
+
+
+def site(name: str) -> str:
+    return f"https://{name}.example/page"
+
+
+async def test_pages_are_read_a_few_at_a_time_so_that_no_request_is_a_long_one() -> None:
+    seven = [site(name) for name in "cdefghi"]
+    web, api = search(
+        answer(results(*seven), searches=1),
+        answer(*(page(url) for url in seven[:PAGES_A_REQUEST])),
+        answer(*(page(url) for url in seven[PAGES_A_REQUEST:])),
+    )
+    found = await web.look_up([CLAIM])
+    _, first, second = api.bodies
+    assert first["messages"][0]["content"] == "Fetch these pages:\n" + "\n".join(seven[:5])
+    assert second["messages"][0]["content"] == "Fetch these pages:\n" + "\n".join(seven[5:])
+    # A request may read only the pages it was given, not those of the other one.
+    assert second["tools"][0]["allowed_domains"] == ["h.example", "i.example"]
+    assert (found.pages, {one.url for one in found.passages}) == (7, set(seven))
+
+
+async def test_pages_that_were_read_are_kept_when_the_ones_after_them_cannot_be() -> None:
+    seven = [site(name) for name in "cdefghi"]
+    body = {"type": "error", "error": {"type": "overloaded_error", "message": "SECRET"}}
+    web, _ = search(
+        answer(results(*seven), searches=1),
+        answer(*(page(url) for url in seven[:PAGES_A_REQUEST])),
+        (529, body),
+    )
+    found = await web.look_up([CLAIM])
+    assert (found.pages, found.problem) == (5, None)
+    assert {one.url for one in found.passages} == set(seven[:5])
 
 
 async def test_a_model_that_answers_without_searching_is_asked_once_more() -> None:

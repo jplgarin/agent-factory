@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from core.domain.task import RunStatus
 from core.facts.models import (
-    ASKED_CLAIM_CHARS,
+    ASKED_WORDS,
     MAX_CANDIDATES,
     MAX_DETAILS,
     MAX_PAST,
@@ -22,7 +22,7 @@ from core.facts.models import (
     Source,
     Verdict,
 )
-from core.facts.sources import independent, states_the_numbers
+from core.facts.sources import answers_for_it, independent, states_the_numbers
 from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
 from core.untrusted import NOTICE, wrap_untrusted
@@ -49,6 +49,8 @@ class Why(StrEnum):
     CONTRADICTED = "contradicted"
     # The checker gave no answer that can be read.
     NOT_CHECKED = "not_checked"
+    # Three state it, and none of them answers for what it writes.
+    NO_SOLID_SOURCE = "no_solid_source"
 
 
 def _about(claim: str) -> frozenset[str]:
@@ -110,15 +112,20 @@ def writing_brief(topic: str, past: Sequence[str]) -> TaskBrief:
         if told
         else "",
         constraints=(
-            "claim: the fact itself, in one sentence that is understood by itself.",
+            "claim: the fact itself, in one short sentence that is understood by itself:"
+            " who or what, and the one surprising thing that is true of it. Its year, its"
+            " place and the people in it go in the details.",
             f"details: {MAX_DETAILS} sentences that give it depth, in the order they are"
             " told: how it came about, who was behind it, why it happens or how it works,"
             " what it changed, and what makes it stranger than it looks.",
-            f"Each sentence states one thing in at most {ASKED_CLAIM_CHARS} characters, with"
-            " at most one number or date, and only one you are sure of.",
+            f"Each sentence states one thing in at most {ASKED_WORDS} words, with at most one"
+            " number or date, and only one you are sure of. Two things joined by 'and', by"
+            " 'which' or by a comma are two sentences: write them as two.",
             "Each sentence will be looked up by itself, and is told only if three sources"
             " that do not depend on each other state all of it, each in a passage of a few"
-            " lines. Choose a well documented subject, and what its sources would say of it.",
+            " lines, and one of them is an encyclopedia, a university, a museum, a public"
+            " body or a major newspaper. Choose a well documented subject, and what such"
+            " sources would say of it.",
             "Any detail may be left out, so each is understood by whoever has read the claim"
             " and none of the others, and names what it speaks of. Together they still read"
             " as one text.",
@@ -207,9 +214,9 @@ def settle(
 ) -> tuple[Judged, ...]:
     """What came of each sentence, in their order.
 
-    A sentence may be told if three independent sources state it and none says otherwise.
-    One that says otherwise is enough: there are more facts than there are days, and none
-    is worth an argument.
+    A sentence may be told if three independent sources state it, one of them answers for
+    what it writes, and none says otherwise. One that says otherwise is enough: there are
+    more facts than there are days, and none is worth an argument.
     """
     return tuple(
         _settle_one(number, text, sources, verdict)
@@ -238,4 +245,8 @@ def _settle_one(
         why = Why.CONTRADICTED.value
     elif len(counted) < NEEDED_SOURCES:
         why = Why.TOO_FEW_SOURCES.value
+    elif not any(answers_for_it(site) for site in counted):
+        # Three blogs that agree are three sources and can all have copied one mistake in
+        # their own words. One of the three has to be a place with a name to lose.
+        why = Why.NO_SOLID_SOURCE.value
     return Judged(text=text, why=why, stated_by=counted, against=tuple(against))

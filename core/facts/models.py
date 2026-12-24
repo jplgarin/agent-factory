@@ -13,10 +13,12 @@ the web, and the names of the sites that say the same. Nothing written on a page
 a message: a page can make a sentence pass or fail, and it cannot put a word of its own in.
 """
 
+import re
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic_core import PydanticCustomError
 
 from core.domain.budget import Budget
 
@@ -30,10 +32,15 @@ MAX_CANDIDATES = 2
 MAX_DETAILS = 6
 MAX_STATEMENTS = 1 + MAX_DETAILS
 MIN_CLAIM_CHARS = 30
-# What the proposer is asked to keep each sentence to. A source has to state the whole of
-# it in one passage, and the more a sentence holds the fewer pages say all of it together.
-ASKED_CLAIM_CHARS = 160
-# What is taken from it all the same.
+# What the proposer is asked to keep each sentence to, and what is taken from it all the
+# same. A source has to state the whole of a sentence in one passage, and the more a
+# sentence holds the fewer pages say all of it together. On the first days the proposer
+# was asked for 160 characters and held to 320, wrote thirty words with three things in
+# them, and seven claims of eight were dropped that were true.
+ASKED_WORDS = 18
+MAX_WORDS = 24
+# How many numbers a sentence may hold. Each has to stand in a source's own words.
+MAX_NUMBERS = 2
 MAX_CLAIM_CHARS = 320
 MAX_TOPIC_CHARS = 60
 MAX_SITE_CHARS = 100
@@ -44,8 +51,12 @@ MAX_PASSAGES = 100
 # How many of the claims already told or turned down the proposer is shown.
 MAX_PAST = 40
 
-WRITE_BUDGET = Budget(max_steps=3, max_tokens=30_000, max_cost_usd=Decimal("0.05"), timeout_s=180)
-CHECK_BUDGET = Budget(max_steps=3, max_tokens=30_000, max_cost_usd=Decimal("0.05"), timeout_s=180)
+# Enough for an answer and for the one more that is asked for when the first does not fit
+# its form. At five cents the second had almost nothing left to be written with, so a
+# checker that was asked again gave no answer and the claim was dropped for it.
+WRITE_BUDGET = Budget(max_steps=3, max_tokens=30_000, max_cost_usd=Decimal("0.12"), timeout_s=180)
+CHECK_BUDGET = Budget(max_steps=3, max_tokens=30_000, max_cost_usd=Decimal("0.12"), timeout_s=180)
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 
 
 Statement = Annotated[str, StringConstraints(min_length=1, max_length=MAX_CLAIM_CHARS)]
@@ -55,13 +66,40 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+def _one_thing(sentence: str) -> str:
+    """Hold a proposed sentence to one thing. What it breaks is named in a word the
+    proposer is shown, so that it can write the sentence again (core/runtime)."""
+    if len(sentence.split()) > MAX_WORDS:
+        raise PydanticCustomError(
+            "more_than_24_words_say_one_thing_and_move_the_rest_to_another_sentence",
+            "a sentence states one thing in few words",
+        )
+    if len(_NUMBER.findall(sentence)) > MAX_NUMBERS:
+        raise PydanticCustomError(
+            "more_than_2_numbers_in_one_sentence", "a sentence holds at most two numbers"
+        )
+    return sentence
+
+
+# A sentence as the proposer may write it. One that was stored before is not held to this.
+Proposed = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=MAX_CLAIM_CHARS),
+    AfterValidator(_one_thing),
+]
+
+
 class Candidate(_Model):
     """One fact, in the words the owner would read."""
 
     # The fact itself. If it cannot be checked, nothing of the rest is told.
-    claim: str = Field(min_length=MIN_CLAIM_CHARS, max_length=MAX_CLAIM_CHARS)
+    claim: Annotated[
+        str,
+        Field(min_length=MIN_CLAIM_CHARS, max_length=MAX_CLAIM_CHARS),
+        AfterValidator(_one_thing),
+    ]
     # What makes it worth telling, in the order it is told. Any of them may be left out.
-    details: tuple[Statement, ...] = Field(default=(), max_length=MAX_DETAILS)
+    details: tuple[Proposed, ...] = Field(default=(), max_length=MAX_DETAILS)
 
 
 class Proposal(_Model):
