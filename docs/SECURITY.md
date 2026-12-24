@@ -219,6 +219,28 @@ capabilities dropped. Dependabot proposes updates and the owner merges them.
 **What is left.** A pinned dependency that is itself malicious or vulnerable. Nothing
 here scans images or dependencies for known vulnerabilities.
 
+### 10. Somebody writes to the bot
+
+A bot can be written to by anybody who finds its name, and since
+[ADR 0008](adr/0008-listening-to-the-owner.md) what is written to it can be read.
+
+| What stands in the way | Where |
+|---|---|
+| Only the owner's own account, in its private chat with the bot, is listened to. The rest is dropped with no answer and no trace of what it said | [CONVERSATION.md](CONVERSATION.md#who-is-listened-to) |
+| Code compares the whole message with a short list of words. No model reads it, so no sentence can ask for anything | [CONVERSATION.md](CONVERSATION.md#what-can-be-asked-for) |
+| Every word of the list reads and changes nothing, and answers only with what the channel carries already | Same |
+| A forwarded message is not his words, and a message older than 15 minutes is not acted on | [CONVERSATION.md](CONVERSATION.md#the-path-of-one-message) |
+| The worker asks the provider. Nothing listens on the internet | [ADR 0008](adr/0008-listening-to-the-owner.md) |
+| A hundred messages in any 24 hours, and an answer is said once | [CONVERSATION.md](CONVERSATION.md#limits) |
+
+**What is left.** Whoever writes from the owner's account is taken for him: his unlocked
+telephone in somebody's hand, or his Telegram account taken over. Today that gets them
+what the history of the chat shows already, which is why nothing that changes anything
+can be asked for through the channel. Whoever holds the bot's token can read what he
+writes to the bot, and can write to him as his assistant, which was so before. Another
+reader of the bot shows in the worker's log as a refusal that names the danger; nothing
+tells the owner on his telephone yet.
+
 ## Before this runs anywhere but the owner's machine
 
 In order: a private network and TLS in front of the gateway (ADR 0007); a limit on the

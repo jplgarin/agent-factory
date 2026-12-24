@@ -13,21 +13,23 @@ here rather than in the adapter, so that a second channel inherits all four:
 - a space sends at most `MAX_A_DAY` messages in a day, counted from what actually left.
 
 No agent is given a tool that reaches any of this. It is the worker's own code, started
-by a schedule the owner set up or by his own command through the gateway.
+by a schedule the owner set up, by his own command through the gateway, or by a word he
+wrote to the bot himself (docs/CONVERSATION.md).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncEngine
 from temporalio import activity
 
-from apps.shared.messaging import OFF, Messaging
+from apps.shared.messaging import OFF, ZONE, Messaging
 from apps.shared.space_config import ConfigFileError
 from apps.worker.mail_digest import MailDigestActivities
-from apps.worker.mail_digest_messages import DigestRequest, MailDigest
+from apps.worker.mail_digest_messages import DigestLine, DigestRequest, MailDigest
 from apps.worker.messaging_messages import (
     MAX_A_DAY,
     RECENT_MESSAGES,
@@ -51,13 +53,23 @@ from core.messaging.channel import (
     ChannelUnknownError,
     ChannelUnreachableError,
 )
-from core.messaging.models import MAX_ATTENTION_LINES, Brief, Channel, Message, Outcome
+from core.messaging.models import (
+    MAX_ATTENTION_LINES,
+    MAX_MAIL_LINES,
+    Brief,
+    Channel,
+    KindCount,
+    MailLine,
+    Message,
+    Outcome,
+)
 from core.messaging.render import written_message
 from db.messaging import (
     BRIEF,
     FACT,
     MARKETS,
     NEWS,
+    REPLY,
     finish_message,
     intend_message,
     recent_messages,
@@ -70,6 +82,16 @@ log = structlog.get_logger(__name__)
 # A day of sending, counted back from now and not from midnight, so that a flood cannot
 # be waited out by an hour.
 DAY = timedelta(days=1)
+
+
+# A category in the word the owner reads. One that is not here is read as it is written.
+_KINDS = {
+    "recruiters": "jobs",
+    "bookings_travel": "travel",
+    "investors_grants": "grants",
+    "partners_clinical": "clinical",
+    "admin_legal": "legal",
+}
 
 
 def attention_lines(digest: MailDigest) -> tuple[tuple[str, ...], int]:
@@ -88,20 +110,42 @@ def attention_lines(digest: MailDigest) -> tuple[tuple[str, ...], int]:
         elif mailbox.day_limit_reached:
             lines.append(f"{mailbox.mailbox_id}: sorting stopped for today")
         elif mailbox.unsorted:
-            lines.append(f"{mailbox.mailbox_id}: {mailbox.unsorted} not sorted")
+            lines.append(f"{mailbox.mailbox_id}: {mailbox.unsorted} not sorted yet")
     if digest.for_the_owner:
-        lines.append(f"{len(digest.for_the_owner)} verdicts left for you")
+        lines.append(f"not sure how to sort: {len(digest.for_the_owner)}")
     return tuple(lines[:MAX_ATTENTION_LINES]), max(0, len(lines) - MAX_ATTENTION_LINES)
 
 
-def brief_of(digest: MailDigest, covers: date) -> Brief:
-    """The brief of one day, from what the record already holds."""
+def _kind(category: str) -> str:
+    return _KINDS.get(category, category.replace("_", " "))[:30]
+
+
+def _mail_lines(lines: Sequence[DigestLine]) -> tuple[MailLine, ...]:
+    zone = ZoneInfo(ZONE)
+    return tuple(
+        MailLine(
+            name=line.who,
+            site=line.who_site,
+            kind=_kind(line.category),
+            at="" if line.received_at is None else f"{line.received_at.astimezone(zone):%H:%M}",
+        )
+        for line in lines[:MAX_MAIL_LINES]
+    )
+
+
+def brief_of(digest: MailDigest, covers: date, *, senders: bool = False) -> Brief:
+    """The brief of one day, from what the record already holds. Who wrote is in it only
+    if the owner's file says so."""
     carried, left_out = attention_lines(digest)
+    by_count = sorted(digest.sorted_into.items(), key=lambda one: (-one[1], one[0]))
     return Brief(
         day=covers,
         sorted_today=sum(digest.sorted_into.values()),
         waiting_for_reply=len(digest.waiting_for_reply),
         urgent=len(digest.urgent),
+        kinds=tuple(KindCount(kind=_kind(name), count=n) for name, n in by_count if n),
+        urgent_from=_mail_lines(digest.urgent) if senders else (),
+        waiting_from=_mail_lines(digest.waiting_for_reply) if senders else (),
         attention=carried,
         attention_left_out=left_out,
     )
@@ -168,7 +212,7 @@ class MessagingActivities:
         settings = self._settings()
         digest = await self.digests.digest(DigestRequest(space=self.space))
         covers = request.covers or digest.since.date()
-        brief = brief_of(digest, covers)
+        brief = brief_of(digest, covers, senders=settings.senders)
         text = written_message(brief)
         if request.dry_run:
             # Nothing is written down either: looking at the brief is not saying it.
@@ -224,6 +268,25 @@ class MessagingActivities:
             settings, request.markets, kind=MARKETS, covers=request.covers, slot=request.slot
         )
 
+    async def reply(self, message: Message, *, covers: date, slot: int, shadow: bool) -> BriefSent:
+        """Carry the answer to something the owner wrote (docs/CONVERSATION.md).
+
+        Under everything a brief is under: the channel switched on, its shadow mode, and
+        a place in the record that is said once, so a message of his that is handled
+        twice is answered once. `shadow` is the conversation's own shadow mode.
+
+        This is not an activity and no workflow reaches it. It is called by the worker's
+        own code for a message that code decided was the owner's.
+        """
+        settings = self._settings()
+        if not settings.enabled:
+            return BriefSent(
+                outcome=Outcome.NOT_CONFIGURED, covers=covers, text=written_message(message)
+            )
+        if shadow:
+            settings = settings.model_copy(update={"shadow": True})
+        return await self._say(settings, message, kind=REPLY, covers=covers, slot=slot)
+
     async def _say(
         self, settings: Messaging, message: Message, *, kind: str, covers: date, slot: int = 0
     ) -> BriefSent:
@@ -277,7 +340,9 @@ class MessagingActivities:
                     covers=covers,
                     text=attempt.text,
                 )
-            if await sent_since(conn, self.space, now - DAY) >= MAX_A_DAY:
+            # An answer is not held to the day's limit and does not count against it:
+            # what bounds answers is how many of the owner's messages a day takes.
+            if kind != REPLY and await sent_since(conn, self.space, now - DAY) >= MAX_A_DAY:
                 await finish_message(
                     conn,
                     self.space,

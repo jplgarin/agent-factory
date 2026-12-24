@@ -19,6 +19,7 @@ from core.domain.task import RunStatus
 from core.facts.models import Source
 from core.facts.sources import independent
 from core.messaging.models import News, NewsLine, NewsSection
+from core.news.links import links_of
 from core.news.models import (
     MAX_GROUP,
     MAX_PICKS,
@@ -215,8 +216,15 @@ def message_of(day: date, stories: Sequence[Story], feeds: Sequence[FeedState]) 
     """What is said to the owner: the stories by section, in the order they were chosen."""
     sections: dict[str, list[NewsLine]] = {}
     for story in stories:
+        link, links = links_of(story, feeds)
         sections.setdefault(story.section, []).append(
-            NewsLine(headline=story.headline, summary=story.summary, outlets=story.outlets)
+            NewsLine(
+                headline=story.headline,
+                summary=story.summary,
+                outlets=story.outlets,
+                link=link,
+                links=links,
+            )
         )
     return News(
         day=day,

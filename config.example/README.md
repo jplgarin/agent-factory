@@ -111,8 +111,22 @@ unless a file `messaging.yaml`, next to `mailboxes.yaml`, says `enabled: true`
 morning brief. The token that opens the channel is a secret and is not here: it is
 `AF_TELEGRAM_TOKEN_<SPACE>` in `.env`.
 
+The brief says how much mail of each kind there was. With `senders: true` in that file it
+also says who wrote what is urgent or waits for a reply: a name and a site, never a subject.
+Whoever carries the message can read that, so it is off until the owner turns it on.
+
 Like a mailbox, a channel starts in shadow mode: the message is built and recorded and
 carried nowhere, and `af brief sent` shows what would have been sent.
+
+## Writing to the bot
+
+A space reads what you write to its bot only if a file `conversation.yaml`, next to
+`messaging.yaml`, says `enabled: true` (docs/CONVERSATION.md). Only the account that
+`messaging.yaml` names in `to` is listened to. What you can ask for is a short list of
+words, each of which reads and changes nothing, and no model reads what you write.
+
+It has a shadow mode of its own: the answer is built and recorded and not sent, and
+`af brief sent` shows it.
 
 ## Facts through the day
 

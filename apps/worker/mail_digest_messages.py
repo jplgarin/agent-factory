@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from core.domain.mail import MAILBOX_ID_PATTERN
 from core.domain.space import Space
 from core.mail.reply import MAX_DRAFT_CHARS
+from core.mail.who import MAX_NAME_CHARS, MAX_SITE_CHARS
 
 DIGEST_WORKFLOW = "MailDigest"
 SHADOW_WORKFLOW = "MailShadowRecord"
@@ -77,6 +78,9 @@ class DigestLine(_Message):
 
     mailbox_id: str = Field(pattern=MAILBOX_ID_PATTERN)
     sender: str | None = Field(default=None, max_length=SHOWN_SENDER_CHARS)
+    # The same sender in the few words that may leave the machine (core/mail/who.py).
+    who: str = Field(default="", max_length=MAX_NAME_CHARS)
+    who_site: str = Field(default="", max_length=MAX_SITE_CHARS)
     subject: str | None = Field(default=None, max_length=SHOWN_SUBJECT_CHARS)
     received_at: AwareDatetime | None = None
     category: str = Field(max_length=40)

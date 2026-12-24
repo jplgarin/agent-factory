@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -10,8 +11,11 @@ from core.messaging.models import (
     Brief,
     Channel,
     Fact,
+    KindCount,
+    MailLine,
     News,
     NewsLine,
+    NewsLink,
     NewsSection,
     Outcome,
 )
@@ -20,6 +24,7 @@ from core.messaging.render import (
     TEMPLATE_HOLES,
     one_line,
     template_parameters,
+    written,
     written_message,
 )
 
@@ -36,16 +41,21 @@ def brief(**changes: object) -> Brief:
     return Brief.model_validate(fields | changes)
 
 
-def test_a_brief_carries_counts_and_nothing_anybody_wrote() -> None:
-    # Whoever carries the message learns that the owner had mail, and no more than that.
-    assert set(brief().model_dump()) == {
+def test_a_brief_carries_counts_and_who_wrote_and_nothing_else() -> None:
+    # Whoever carries the message learns that the owner had mail and, if he asked for it,
+    # who wrote what needs him. A field for a subject or a text would have to be put here.
+    assert set(Brief.model_fields) == {
         "day",
         "sorted_today",
         "waiting_for_reply",
         "urgent",
+        "kinds",
+        "urgent_from",
+        "waiting_from",
         "attention",
         "attention_left_out",
     }
+    assert set(MailLine.model_fields) == {"name", "site", "kind", "at"}
 
 
 def test_a_count_cannot_be_negative() -> None:
@@ -112,6 +122,49 @@ def test_a_written_message_carries_the_counts_and_each_line_of_its_own() -> None
     assert "- first thing" in written
     assert "- second thing" in written
     assert "af digest" in written
+
+
+def test_a_brief_names_who_wrote_what_needs_him_and_makes_no_link_of_it() -> None:
+    said = written(
+        brief(
+            kinds=(KindCount(kind="newsletters", count=10), KindCount(kind="jobs", count=2)),
+            urgent=8,
+            urgent_from=(
+                MailLine(name="Acme Talent", site="hiring.example", kind="jobs", at="09:05"),
+                MailLine(site="bank.example", kind="finance", at="14:20"),
+                MailLine(kind="other"),
+            ),
+            waiting_from=(MailLine(name="Alex", site="mail.example", kind="personal"),),
+            waiting_for_reply=1,
+            attention=("first thing",),
+        )
+    )
+    assert said.text == (
+        "Mail of 2026-12-21.\nSorted 12. Waiting for your reply 1. Urgent 8.\n\n"
+        "By kind: newsletters 10, jobs 2.\n\n"
+        "Urgent:\n"
+        "- Acme Talent (hiring.example), jobs, 09:05\n"
+        "- bank.example, finance, 14:20\n"
+        "- no readable address, other\n"
+        "- and 5 more\n\n"
+        "Waiting for your reply:\n- Alex (mail.example), personal\n\n"
+        "For you:\n- first thing\n\n"
+        "The whole of it: af digest"
+    )
+    # A stranger's site is not one for him to open with his thumb.
+    marked = [(said.text[at.start : at.start + at.length], at.url) for at in said.marks]
+    assert marked == [
+        ("hiring.example", None),
+        ("bank.example", None),
+        ("no readable address", None),
+        ("mail.example", None),
+    ]
+
+
+def test_no_template_is_told_who_wrote() -> None:
+    line = MailLine(name="Alex", site="mail.example", kind="personal")
+    named = brief(urgent_from=(line,), waiting_from=(line,))
+    assert template_parameters(named) == template_parameters(brief())
 
 
 def test_a_written_message_of_a_quiet_day_says_nothing_about_what_needs_him() -> None:
@@ -182,6 +235,54 @@ def test_the_news_reads_by_section_with_who_reports_each_story() -> None:
         "3 of 22 feeds gave nothing: af news feeds"
     )
     assert "feeds gave nothing" not in written_message(news(feeds=22))
+
+
+def linked(headline: str = "A bridge opens", **more: Any) -> NewsLine:
+    return NewsLine(
+        headline=headline,
+        outlets=("Alpha", "Beta", "Gamma"),
+        link="https://alpha.example/bridge",
+        links=(
+            NewsLink(outlet="Alpha", url="https://alpha.example/bridge"),
+            NewsLink(outlet="Gamma", url="https://gamma.example/puente"),
+        ),
+        **more,
+    )
+
+
+def of_lines(*lines: NewsLine) -> News:
+    return News(day=date(2026, 12, 23), sections=(NewsSection(name="world", lines=lines),))
+
+
+def test_the_headline_and_each_outlet_lead_to_where_the_story_is() -> None:
+    said = written(of_lines(linked(summary="After nine years.")))
+    assert [(said.text[at.start : at.start + at.length], at.url) for at in said.marks] == [
+        ("A bridge opens", "https://alpha.example/bridge"),
+        ("Alpha", "https://alpha.example/bridge"),
+        # Beta gave no address that could be used, and is named all the same.
+        ("Gamma", "https://gamma.example/puente"),
+    ]
+    # The addresses are beside the words and not in them.
+    assert "https" not in said.text
+    assert "(Alpha, Beta, Gamma)" in said.text
+    assert said.text.endswith("Tap a headline or an outlet to read it there.")
+    assert said.text == written_message(of_lines(linked(summary="After nine years.")))
+
+
+def test_a_message_that_is_cut_keeps_no_link_past_its_end() -> None:
+    sections = of_lines(*[linked("h" * 200)] * 4).sections * 10
+    said = written(News(day=date(2026, 12, 23), sections=sections))
+    assert len(said.text) == MAX_MESSAGE_CHARS
+    assert said.marks
+    assert all(at.start + at.length <= MAX_MESSAGE_CHARS for at in said.marks)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://alpha.example/", "https://alpha.example/a b", "tg://resolve?domain=x", ""]
+)
+def test_an_address_that_is_not_a_plain_one_is_no_link(url: str) -> None:
+    with pytest.raises(ValidationError):
+        NewsLink(outlet="Alpha", url=url)
 
 
 def test_news_too_long_for_a_message_loses_the_lines_under_the_headlines_first() -> None:

@@ -1,11 +1,22 @@
 from datetime import UTC, date, datetime
+from typing import cast
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from apps.worker.mail_digest_messages import Attention, DigestLine, DigestMailbox, MailDigest
-from apps.worker.messaging import attention_lines, brief_of
+from apps.shared.messaging import Messaging
+from apps.worker.mail_digest import MailDigestActivities
+from apps.worker.mail_digest_messages import (
+    Attention,
+    DigestLine,
+    DigestMailbox,
+    DigestRequest,
+    MailDigest,
+)
+from apps.worker.messaging import MessagingActivities, attention_lines, brief_of
+from apps.worker.messaging_messages import SendBrief
 from core.domain.space import Space
-from core.messaging.models import MAX_ATTENTION_LINES
+from core.messaging.models import MAX_ATTENTION_LINES, MAX_MAIL_LINES, MailLine
 
 DAY = date(2026, 12, 21)
 SINCE = datetime(2026, 12, 21, 7, tzinfo=UTC)
@@ -45,16 +56,75 @@ def test_a_brief_counts_what_the_day_did() -> None:
     assert (brief.waiting_for_reply, brief.urgent) == (2, 1)
 
 
-def test_nothing_anybody_wrote_reaches_the_brief() -> None:
-    # The sender, the subject and the model's summary are in the digest and must not be
-    # in a message that leaves the owner's machine for a provider's.
+def test_a_brief_says_how_many_of_each_kind_the_most_first() -> None:
+    sorted_into = {"finance": 2, "newsletters": 35, "recruiters": 9, "bookings_travel": 2}
+    brief = brief_of(digest(sorted_into=sorted_into), DAY)
+    assert [(one.kind, one.count) for one in brief.kinds] == [
+        ("newsletters", 35),
+        ("jobs", 9),
+        ("travel", 2),
+        ("finance", 2),
+    ]
+
+
+def test_who_wrote_is_said_only_if_the_owner_asked_for_it() -> None:
+    needs_him = digest(
+        urgent=(
+            line(who="Acme Talent", who_site="hiring.example", category="recruiters"),
+            line(who_site="bank.example", category="finance", received_at=SINCE),
+        ),
+        waiting_for_reply=(line(who="Alex", who_site="mail.example", category="personal"),),
+    )
+    counts = brief_of(needs_him, DAY)
+    assert (counts.urgent, counts.urgent_from, counts.waiting_from) == (2, (), ())
+    named = brief_of(needs_him, DAY, senders=True)
+    assert named.urgent_from == (
+        MailLine(name="Acme Talent", site="hiring.example", kind="jobs"),
+        MailLine(site="bank.example", kind="finance", at="07:00"),
+    )
+    assert named.waiting_from == (MailLine(name="Alex", site="mail.example", kind="personal"),)
+
+
+@pytest.mark.parametrize("senders", [False, True])
+async def test_the_owners_file_is_what_decides_whether_a_sender_is_named(senders: bool) -> None:
+    class Digests:
+        async def digest(self, request: DigestRequest) -> MailDigest:
+            return digest(urgent=(line(who="Acme Talent", who_site="hiring.example"),))
+
+    says = MessagingActivities(
+        space=Space.PERSONAL,
+        engine=cast(AsyncEngine, None),
+        digests=cast(MailDigestActivities, Digests()),
+        channels={},
+        messaging=lambda: Messaging(senders=senders),
+    )
+    # Looking at it writes nothing down, so there is no database here.
+    shown = await says.send_brief(SendBrief(space=Space.PERSONAL, dry_run=True))
+    assert ("Acme Talent (hiring.example)" in shown.text) is senders
+    assert "Urgent 1." in shown.text
+
+
+def test_the_hour_is_the_owners_and_only_the_first_few_are_named() -> None:
+    summer = datetime(2026, 7, 1, 22, 30, tzinfo=UTC)
+    many = tuple(line(who_site="a.example", received_at=summer) for _ in range(20))
+    brief = brief_of(digest(urgent=many), DAY, senders=True)
+    assert (brief.urgent, len(brief.urgent_from)) == (20, MAX_MAIL_LINES)
+    assert brief.urgent_from[0].at == "23:30"
+
+
+@pytest.mark.parametrize("senders", [False, True])
+def test_nothing_anybody_wrote_reaches_the_brief(senders: bool) -> None:
+    # The sender's line, the subject and the model's summary are in the digest and must not
+    # be in a message that leaves the owner's machine for a provider's.
     written = brief_of(
         digest(
             waiting_for_reply=(line(sender="someone@example.com", subject="a subject"),),
+            urgent=(line(sender="someone@example.com", subject="a subject"),),
             for_the_owner=(line(summary="a model's words"),),
             mailboxes=(mailbox(),),
         ),
         DAY,
+        senders=senders,
     ).model_dump_json()
     for leaked in ("someone@example.com", "a subject", "a model's words", "a sender's words"):
         assert leaked not in written
@@ -72,7 +142,7 @@ def test_sorting_that_stopped_and_mail_nobody_sorted_are_said() -> None:
     stopped = attention_lines(digest(mailboxes=(mailbox(day_limit_reached=True),)))[0]
     assert stopped == ("personal_gmail: sorting stopped for today",)
     waiting = attention_lines(digest(mailboxes=(mailbox(unsorted=7),)))[0]
-    assert waiting == ("personal_gmail: 7 not sorted",)
+    assert waiting == ("personal_gmail: 7 not sorted yet",)
 
 
 def test_a_mailbox_that_needs_him_says_that_and_not_the_rest() -> None:
@@ -88,7 +158,7 @@ def test_a_mailbox_that_needs_him_says_that_and_not_the_rest() -> None:
 
 def test_verdicts_left_for_the_owner_are_counted_and_not_quoted() -> None:
     carried = attention_lines(digest(for_the_owner=(line(), line(), line())))[0]
-    assert carried == ("3 verdicts left for you",)
+    assert carried == ("not sure how to sort: 3",)
 
 
 def test_a_mailboxes_file_that_cannot_be_read_is_the_first_thing_said() -> None:

@@ -20,6 +20,11 @@ to: ""
 # While this is on nothing is carried anywhere.
 shadow: true
 
+# Say who wrote the mail that is urgent or waits for your reply: the name and the site, the
+# kind of mail and the hour. Never a subject or a word of it. While this is off the brief
+# holds counts only. Telegram's servers can read what a bot sends.
+senders: false
+
 # When the morning brief goes, on London's clock, which is the clock a day of mail is
 # counted on. This one is read when the worker starts, so changing it takes a `make up`.
 brief_at: "08:00"

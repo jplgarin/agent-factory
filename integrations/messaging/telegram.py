@@ -23,8 +23,14 @@ How a send ended is one of four things, and the adapter is where they are told a
 - not known: the request left and no answer came back, or the answer cannot be read. It
   may have arrived. This is not the same as unreachable, and saying it were would be
   guessing in the one direction that can make a message be said twice.
+
+What the owner writes is read the same way round (docs/CONVERSATION.md): this machine asks
+Telegram what arrived and waits on that request for up to half a minute. Nothing calls
+this machine. Each thing that arrived is taken apart here into the few facts the rest is
+allowed to go by, and whatever cannot be read counts as a stranger's.
 """
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -34,8 +40,9 @@ from core.messaging.channel import (
     ChannelUnknownError,
     ChannelUnreachableError,
 )
+from core.messaging.inbound import MAX_TEXT_CHARS, Incoming, clean
 from core.messaging.models import Message
-from core.messaging.render import written_message
+from core.messaging.render import Written, written
 
 API = "https://api.telegram.org"
 # How long one send may take before it counts as unanswered.
@@ -51,6 +58,102 @@ _NEVER_LEFT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, http
 # 502 or a 504 is not one of them: something behind the door may have acted on the
 # request before the answer was lost.
 _TURNED_AWAY = (httpx.codes.TOO_MANY_REQUESTS, httpx.codes.SERVICE_UNAVAILABLE)
+
+
+# How many things that arrived are taken in one request.
+MAX_UPDATES = 50
+# What a message holds when its words are somebody else's: it was forwarded, written
+# through another bot, or posted in the name of a chat. The older names are still sent.
+_OTHERS_WORDS = (
+    "forward_origin",
+    "forward_from",
+    "forward_from_chat",
+    "forward_sender_name",
+    "forward_date",
+    "is_automatic_forward",
+    "via_bot",
+    "sender_chat",
+    "sender_business_bot",
+)
+# The token is not Telegram's, or another reader holds the bot. Neither passes by itself.
+_WILL_NOT_PASS = (
+    httpx.codes.UNAUTHORIZED,
+    httpx.codes.FORBIDDEN,
+    httpx.codes.NOT_FOUND,
+    httpx.codes.CONFLICT,
+)
+SOMEBODY_ELSE_READS = (
+    "another program is reading this bot's messages, or the bot was given a webhook."
+    " If neither is yours, the token is in somebody else's hands: make a new one"
+)
+
+
+def _whole(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _when(value: object) -> datetime | None:
+    seconds = _whole(value)
+    if seconds is None:
+        return None
+    try:
+        return datetime.fromtimestamp(seconds, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _incoming(update: object) -> Incoming | None:
+    """One thing that arrived, as the few facts the rest goes by. None if it has no
+    number to be known by. What is missing or of the wrong kind is left as it starts,
+    which is a stranger's."""
+    if not isinstance(update, dict):
+        return None
+    update_id = _whole(update.get("update_id"))
+    if update_id is None or update_id < 0:
+        return None
+    message = update.get("message")
+    if not isinstance(message, dict):
+        return Incoming(update_id=update_id)
+    chat, sender = message.get("chat"), message.get("from")
+    chat = chat if isinstance(chat, dict) else {}
+    sender = sender if isinstance(sender, dict) else {}
+    chat_id, sender_id = _whole(chat.get("id")), _whole(sender.get("id"))
+    written = message.get("text")
+    words = clean(written) if isinstance(written, str) else None
+    return Incoming(
+        update_id=update_id,
+        chat_id="" if chat_id is None else str(chat_id),
+        sender_id="" if sender_id is None else str(sender_id),
+        private=chat.get("type") == "private",
+        # Only a plain no is a no.
+        from_a_bot=sender.get("is_bot") is not False,
+        sent_at=_when(message.get("date")),
+        text=None if words is None else words[:MAX_TEXT_CHARS],
+        too_long=words is not None and len(words) > MAX_TEXT_CHARS,
+        not_his_words=any(key in message for key in _OTHERS_WORDS),
+    )
+
+
+def _units(text: str) -> int:
+    """The length of a text as Telegram counts it, in UTF-16 units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _entities(said: Written) -> list[dict[str, object]]:
+    """Which parts of the text can be tapped and where they lead, and which must not be.
+
+    Said beside the text and not in it, so that no character of a headline can make a link
+    or change one. Telegram shows the whole address and asks before it opens one. It also
+    makes a link of whatever looks like an address, except inside `code`, so that is what
+    words that must lead nowhere are said as: tapped, they are copied."""
+    return [
+        {
+            "offset": _units(said.text[: mark.start]),
+            "length": _units(said.text[mark.start : mark.start + mark.length]),
+            **({"type": "code"} if mark.url is None else {"type": "text_link", "url": mark.url}),
+        }
+        for mark in said.marks
+    ]
 
 
 def _reason(body: dict[str, Any] | None, status: int) -> str:
@@ -78,16 +181,19 @@ class TelegramChannel:
 
     async def send(self, message: Message, *, to: str) -> str:
         """Write the message to the owner's chat and give back Telegram's id for it."""
+        said = written(message)
+        entities = _entities(said)
         try:
             response = await self._http.post(
                 f"{API}/bot{self._token}/sendMessage",
                 json={
                     "chat_id": to,
-                    "text": written_message(message),
+                    "text": said.text,
+                    **({"entities": entities} if entities else {}),
                     # No `parse_mode` at all. Left out, Telegram reads the text as plain
                     # text, so a character of the message cannot change how it reads.
-                    # A fact names the sites that state it, and no page is fetched to preview
-                    # one: what a page calls itself is not shown.
+                    # And no page is fetched to preview it, of a site a fact names or of a
+                    # link of the news: what a page calls itself is not shown.
                     "link_preview_options": {"is_disabled": True},
                 },
                 timeout=TIMEOUT_S,
@@ -118,3 +224,40 @@ class TelegramChannel:
         if response.is_server_error:
             raise ChannelUnknownError(_reason(body, response.status_code))
         raise ChannelRefusedError(_reason(body, response.status_code))
+
+    async def receive(self, *, after: int | None, wait_s: int) -> tuple[Incoming, ...]:
+        """What was written to the bot after the message numbered `after`.
+
+        Reading is not sending: asking twice says nothing twice. So there are two ways for
+        it to fail and not three. Either it will fail again until somebody puts something
+        right, or it may work in a minute.
+        """
+        asked: dict[str, object] = {
+            "timeout": wait_s,
+            "limit": MAX_UPDATES,
+            # Messages and nothing else: no edits, no buttons, no joining of groups.
+            "allowed_updates": ["message"],
+        }
+        if after is not None:
+            asked["offset"] = after + 1
+        try:
+            response = await self._http.post(
+                f"{API}/bot{self._token}/getUpdates", json=asked, timeout=wait_s + TIMEOUT_S
+            )
+        except httpx.InvalidURL:
+            raise ChannelRefusedError(
+                "the telegram token cannot be put in an address: look at it in .env"
+            ) from None
+        except httpx.HTTPError:
+            # The message of an httpx error can hold the URL, and the URL holds the token.
+            raise ChannelUnreachableError("telegram could not be reached") from None
+        body = _body(response)
+        found = body.get("result") if body is not None and body.get("ok") is True else None
+        if response.is_success and isinstance(found, list):
+            read = (_incoming(update) for update in found)
+            return tuple(one for one in read if one is not None)
+        if response.status_code == httpx.codes.CONFLICT:
+            raise ChannelRefusedError(SOMEBODY_ELSE_READS)
+        if response.status_code in _WILL_NOT_PASS:
+            raise ChannelRefusedError(_reason(body, response.status_code))
+        raise ChannelUnreachableError(_reason(body, response.status_code))

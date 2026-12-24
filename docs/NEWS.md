@@ -92,8 +92,12 @@ telephone as it was written. What is done about that:
 - A headline is shown as one plain line. Markup is taken out, and a headline or a line
   under it that holds an address is not shown at all. The channel sends plain text, so no
   character of it changes how the message reads.
-- No link is in the message. The address of each article is kept in the record, shown by
-  `af news --items`, and never opened by anything.
+- A headline and the names in the brackets can be tapped, and lead to the article on the
+  outlet's own site. Which site that is comes from the feeds the owner's file names, and an
+  address anywhere else is left out: whoever got a line into a feed would otherwise have a
+  link of his own on the owner's telephone under a name he trusts. The links are said to
+  Telegram beside the text, so no headline can make or change one, and Telegram shows the
+  whole address before it opens it. The system itself opens none of them.
 - The grouper reads the headlines inside a fence, in a run that is tainted from its
   start, with no tool and nobody to hand work to. Its answer is numbers: the worst a
   headline can do is talk it into a wrong group, which puts a wrong name in the brackets
@@ -170,5 +174,3 @@ within four hours. After that it is left: the next one has newer news.
 - **Measuring the grouper.** A labelled set of headlines that are and are not one story,
   and a live run, as the triage and the job reader have. It also says whether a cheaper
   model does as well.
-- **Links.** Whether the message should carry the address of each article is the owner's
-  to decide. It is in the record either way.

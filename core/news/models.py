@@ -6,7 +6,8 @@ different outlets report the same event. It answers with numbers, and code decid
 is told: the stories most of his outlets report, each with who reports it.
 
 A headline is somebody else's words all the same. It is shown as one plain line, never
-with an address in it, and no link from a feed is ever followed.
+with an address in it, and this system follows no link of a feed. The owner may tap one
+that leads to the outlet's own site (core/news/links.py).
 """
 
 import hashlib
@@ -60,7 +61,7 @@ class Item(_Model):
     section: str = Field(min_length=1, max_length=MAX_SECTION_CHARS)
     title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
     summary: str = Field(default="", max_length=MAX_SUMMARY_CHARS)
-    # Where the outlet says the article is. Kept for the record and never opened.
+    # Where the outlet says the article is. Never opened by this system.
     url: str = Field(default="", max_length=MAX_URL_CHARS)
     published: AwareDatetime
     # Where it stands among the news of its feed, the first being 0. An outlet puts first

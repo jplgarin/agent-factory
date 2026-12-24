@@ -8,9 +8,12 @@ most outlets report; and the model's answer can group items and nothing else.
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+import pytest
+
 from core.domain.task import RunStatus
-from core.messaging.models import News, NewsLine, NewsSection
+from core.messaging.models import News, NewsLine, NewsLink, NewsSection
 from core.news.items import gathered, items_of, plain
+from core.news.links import links_of
 from core.news.models import (
     MAX_AGE,
     MAX_GROUP,
@@ -364,14 +367,82 @@ def test_what_is_said_is_the_stories_by_section_and_how_many_feeds_were_silent()
             NewsSection(
                 name="world",
                 lines=(
-                    NewsLine(headline="One", outlets=("Alpha",)),
-                    NewsLine(headline="Three", outlets=("Alpha",)),
+                    line("One", "Alpha", "https://alpha.example/One"),
+                    line("Three", "Alpha", "https://alpha.example/Three"),
                 ),
             ),
+            # Beta's feed is on another site than what it says is its article.
             NewsSection(name="science", lines=(NewsLine(headline="Two", outlets=("Beta",)),)),
         ),
         feeds=2,
         feeds_silent=1,
+    )
+
+
+def line(headline: str, outlet: str, url: str) -> NewsLine:
+    return NewsLine(
+        headline=headline, outlets=(outlet,), link=url, links=(NewsLink(outlet=outlet, url=url),)
+    )
+
+
+def feed(outlet: str, url: str) -> FeedState:
+    return FeedState(outlet=outlet, section="world", url=url)
+
+
+def link(outlet: str, feed_url: str, article: str) -> str | None:
+    (story,) = stories_of([item(outlet, "One", url=article)], None, (outlet,))
+    return links_of(story, [feed(outlet, feed_url), feed("Other", "https://evil.example/rss")])[0]
+
+
+@pytest.mark.parametrize(
+    ("feed_url", "article"),
+    [
+        ("https://feeds.bbci.co.uk/news/world/rss.xml", "https://www.bbc.com/news/articles/c1"),
+        ("https://feeds.bbci.co.uk/news/world/rss.xml", "https://www.bbc.co.uk/news/articles/c1"),
+        ("https://e00-elmundo.uecdn.es/elmundo/rss/a.xml", "https://www.elmundo.es/espana/1.html"),
+        ("https://feeds.elpais.com/mrss-s/portada", "https://elpais.com/espana/2030-01-01/a.html"),
+        ("https://www.ft.com/world?format=rss", "https://www.ft.com/content/ab-12?a=b&c=%C3%A9"),
+    ],
+)
+def test_a_story_leads_to_its_outlets_own_site(feed_url: str, article: str) -> None:
+    assert link("Outlet", feed_url, article) == article
+
+
+@pytest.mark.parametrize(
+    "article",
+    [
+        "",
+        "http://www.ft.com/content/1",
+        "https://evil.example/content/1",
+        "https://www.ft.com.evil.example/content/1",
+        "https://www.ft.com@evil.example/content/1",
+        "https://www.ft.com:8443/content/1",
+        "https://ft-com.example/content/1",
+        "https://www.f\u0442.com/content/1",
+        "https://www.ft.com/content/1 2",
+        "https://www.ft.com/\u202etnetnoc/1",
+        "javascript:alert(1)",
+    ],
+)
+def test_an_address_that_is_not_the_outlets_own_is_no_link(article: str) -> None:
+    assert link("Outlet", "https://www.ft.com/world?format=rss", article) is None
+
+
+def test_each_outlet_leads_to_its_own_article_and_the_headline_to_the_one_shown() -> None:
+    items = [
+        item("Beta", "Rates again", url="https://beta.example/other"),
+        item("Alpha", "Rates rise", url="https://alpha.example/rates"),
+        item("Beta", "Bank acts", url="https://beta.example/bank"),
+        item("Gamma", "Rates up", url="https://elsewhere.example/rates"),
+    ]
+    feeds = [feed(name, f"https://{name.lower()}.example/rss") for name in ORDER]
+    (story,) = stories_of(items, groups((1, 2, 3, 4), matters=(3,)), ORDER)
+    assert (story.headline, story.outlets) == ("Bank acts", ("Alpha", "Beta", "Gamma"))
+    shown, by_outlet = links_of(story, feeds)
+    assert shown == "https://beta.example/bank"
+    assert by_outlet == (
+        NewsLink(outlet="Alpha", url="https://alpha.example/rates"),
+        NewsLink(outlet="Beta", url="https://beta.example/bank"),
     )
 
 

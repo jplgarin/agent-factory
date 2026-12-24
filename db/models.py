@@ -917,7 +917,7 @@ class OutboundMessageRow(Base):
     __table_args__ = (
         UniqueConstraint("space", "kind", "covers", "slot"),
         CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel"),
-        CheckConstraint("kind IN ('brief', 'fact', 'news', 'markets')", name="kind"),
+        CheckConstraint("kind IN ('brief', 'fact', 'news', 'markets', 'reply')", name="kind"),
         CheckConstraint("slot BETWEEN 0 AND 99 AND (kind <> 'brief' OR slot = 0)", name="slot"),
         CheckConstraint("state IN ('intended', 'done')", name="state_known"),
         CheckConstraint(
@@ -951,6 +951,61 @@ class OutboundMessageRow(Base):
     outcome: Mapped[str | None] = mapped_column(Text)
     detail: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class InboundMessageRow(Base):
+    """One message the owner wrote to the system (docs/CONVERSATION.md).
+
+    Written before anything is done about it. `update_id` is the provider's number for it
+    and, with the moment it was written, is unique in a space and a channel, so what
+    arrives twice is one message. `day`
+    and `seq` are its place in the owner's day, which is the slot of its answer in
+    `outbound_messages`. Nothing anybody else wrote to the bot is ever here.
+    """
+
+    __tablename__ = "inbound_messages"
+    __table_args__ = (
+        UniqueConstraint("space", "channel", "update_id", "sent_at"),
+        UniqueConstraint("space", "day", "seq"),
+        CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel"),
+        CheckConstraint("update_id >= 0", name="update_id"),
+        CheckConstraint("seq IS NULL OR seq BETWEEN 0 AND 99", name="seq"),
+        CheckConstraint("state IN ('received', 'done')", name="state_known"),
+        CheckConstraint(
+            "outcome IS NULL OR outcome IN ('answered', 'not_understood', 'too_old',"
+            " 'not_words', 'not_his_words', 'too_long', 'limit', 'failed')",
+            name="outcome_known",
+        ),
+        CheckConstraint(
+            "(state = 'done') = (outcome IS NOT NULL)"
+            " AND (state = 'done') = (finished_at IS NOT NULL)",
+            name="done_iff_outcome",
+        ),
+        CheckConstraint(
+            "seq IS NOT NULL OR outcome IS NULL OR outcome = 'limit'",
+            name="no_place_is_the_limit",
+        ),
+        CheckConstraint(
+            "coalesce(char_length(text), 0) <= 500 AND coalesce(char_length(command), 0) <= 30",
+            name="lengths",
+        ),
+        Index(None, "space", "received_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    space: Mapped[Space] = mapped_column(SPACE)
+    channel: Mapped[str] = mapped_column(Text)
+    update_id: Mapped[int] = mapped_column(BigInteger)
+    day: Mapped[date] = mapped_column(Date)
+    # Which of the day's messages it is. None for one more than a day takes.
+    seq: Mapped[int | None] = mapped_column(SmallInteger)
+    sent_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    received_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    text_: Mapped[str | None] = mapped_column("text", Text)
+    command: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text, server_default=text("'received'"))
+    outcome: Mapped[str | None] = mapped_column(Text)
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
 
 

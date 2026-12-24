@@ -1,0 +1,15 @@
+# Whether this space reads what you write to its bot (docs/CONVERSATION.md). Without this
+# file, or with `enabled: false`, nothing written to the bot is read.
+#
+# Only your own account is listened to: the one `to` names in messaging.yaml, in its
+# private chat with the bot. Anybody else is not answered and nothing of theirs is kept.
+#
+# What you can ask for is a short list of words, and each of them reads and changes
+# nothing. Write `help` to the bot to see the list. No model reads what you write.
+
+enabled: false
+
+# A shadow mode of the conversation alone. While it is on, what you write is read and the
+# answer is built and recorded, and not sent, whatever messaging.yaml says.
+# `af brief sent` shows what would have been answered.
+shadow: true

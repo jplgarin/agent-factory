@@ -1,0 +1,424 @@
+"""Listening to the owner, inside the worker (docs/CONVERSATION.md, ADR 0008).
+
+The worker asks the provider what was written to the bot and waits on that request. Nothing
+calls this machine, so there is still nothing of it on the internet to be found.
+
+What arrives goes through the same few steps every time, and the order is the point:
+
+- whose it is. Only the owner's own account in its private chat with the bot is listened
+  to. The rest is dropped: no answer, no row, nothing of it in a log;
+- written down, under the provider's number for it, before anything is done about it. So
+  a message that is delivered twice, or that a worker died in the middle of, is answered
+  once;
+- what it asks for, found by code from a short list. No model reads it;
+- the answer, built from the record and carried by the channel under everything a brief
+  is under.
+
+This is a loop of the worker and not a workflow. The provider keeps what was written until
+it is told it arrived, so nothing is lost while the worker is down, and a workflow that
+never ends would have to be kept the same through every change of this code. Work that is
+long, or that must survive a crash half done, is what a workflow is for, and when
+something the owner asks for is that kind of work, this is where it will be started from.
+"""
+
+import asyncio
+from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
+from typing import Protocol
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import structlog
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from apps.shared.conversation import OFF as NOT_LISTENING
+from apps.shared.conversation import Conversation
+from apps.shared.messaging import OFF as NO_CHANNEL
+from apps.shared.messaging import ZONE, Messaging
+from apps.shared.space_config import ConfigFileError
+from apps.worker.mail_digest import MailDigestActivities
+from apps.worker.mail_digest_messages import DigestRequest
+from apps.worker.markets import MarketsActivities
+from apps.worker.markets_messages import ListMarkets
+from apps.worker.messaging import MessagingActivities, attention_lines, brief_of
+from apps.worker.news import NewsActivities
+from apps.worker.news_messages import ListNews
+from apps.worker.spend import SpendActivities
+from apps.worker.spend_messages import SpendRequest
+from core.domain.space import Space
+from core.markets.telling import message_of as markets_message
+from core.messaging.channel import ChannelRefusedError, ChannelUnreachableError, Listener
+from core.messaging.inbound import (
+    HELP_LINES,
+    MAX_A_DAY,
+    NOT_UNDERSTOOD_LINE,
+    REFUSALS,
+    Command,
+    Handled,
+    Incoming,
+    Verdict,
+    is_the_owners,
+    judge,
+    late_line,
+)
+from core.messaging.models import MAX_ATTENTION_LINES, Channel, Message, Reply
+from core.messaging.render import one_line
+from core.news.stories import message_of as news_message
+from core.spend.money import places_needed, written_amount
+from core.spend.periods import first_of_month
+from db.inbound import Received, finish_inbound, receive_message
+from db.messaging import said_since
+
+log = structlog.get_logger(__name__)
+
+# How long one request waits at the provider for something to be written.
+WAIT_S = 25
+# How long until the owner's files are looked at again while nothing is listened to.
+IDLE_S = 30.0
+# How long after a failure that may pass, the first time and at most.
+FIRST_PAUSE_S, LONGEST_PAUSE_S = 5.0, 60.0
+# How long after one that will not pass until somebody puts something right.
+REFUSED_PAUSE_S = 300.0
+# The least a round of asking takes. A provider that answers at once with nothing, and
+# not after the wait it was asked for, must not be asked as fast as the network allows.
+SHORTEST_ROUND_S = 1.0
+# How long building one answer may take.
+ANSWER_TIMEOUT_S = 45.0
+# How many agents an answer about spending names.
+MAX_AGENTS_SHOWN = 5
+# How far back the news and the markets are looked for something that was told.
+LOOKED_BACK = 3
+DAY = timedelta(days=1)
+NO_MOMENT = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class Answering(Protocol):
+    async def to(self, command: Command) -> Message:
+        """The answer to one thing the owner can ask for."""
+        ...
+
+
+class Answers:
+    """The answer to each thing the owner can ask for, built from the record.
+
+    Every one of them reads and changes nothing, asks no model, and holds only what the
+    channel carries already: his mail as the brief has it, the news and the closes as
+    they were told, what was spent, and the system's own words about itself.
+    """
+
+    def __init__(
+        self,
+        *,
+        space: Space,
+        engine: AsyncEngine,
+        digests: MailDigestActivities,
+        spend: SpendActivities,
+        news: NewsActivities,
+        markets: MarketsActivities,
+        channel: Callable[[], Messaging],
+        now: Callable[[], datetime] = _utc_now,
+    ) -> None:
+        self._space = space
+        self._engine = engine
+        self._digests = digests
+        self._spend = spend
+        self._news = news
+        self._markets = markets
+        self._channel = channel
+        self._now = now
+
+    async def to(self, command: Command) -> Message:
+        match command:
+            case Command.HELP:
+                return Reply(lines=HELP_LINES)
+            case Command.MAIL:
+                return await self._mail()
+            case Command.NEWS:
+                return await self._last_news()
+            case Command.MARKETS:
+                return await self._last_markets()
+            case Command.SPEND:
+                return await self._spending()
+            case Command.STATUS:
+                return await self._status()
+
+    async def _mail(self) -> Message:
+        """Today's mail so far, as the morning's brief would say it."""
+        digest = await self._digests.digest(DigestRequest(space=self._space, until_now=True))
+        return brief_of(digest, digest.since.date(), senders=self._channel().senders)
+
+    async def _last_news(self) -> Message:
+        """The last news that was told, as it was told. Asking is the owner's own act, so
+        it is answered whether or not the news is being sent on its schedule."""
+        listed = await self._news.listed(ListNews(space=self._space, limit=LOOKED_BACK))
+        for told in listed.lines:
+            if told.stories:
+                return news_message(told.day, told.stories, told.feeds)
+        return Reply(lines=("No news has been told lately.",))
+
+    async def _last_markets(self) -> Message:
+        listed = await self._markets.listed(ListMarkets(space=self._space, limit=LOOKED_BACK))
+        for told in listed.lines:
+            if told.reading is not None and told.reading.figures:
+                return markets_message(told.reading)
+        return Reply(lines=("No close of the markets has been told lately.",))
+
+    async def _spending(self) -> Message:
+        read = await self._spend.read(SpendRequest(space=self._space))
+        today = next((one.cost_usd for one in read.days if one.day == read.today), Decimal(0))
+        this_month = first_of_month(read.today)
+        month = next((m.cost_usd for m in read.months if m.month == this_month), Decimal(0))
+        agents = sorted(read.agents_this_month, key=lambda one: (-one.cost_usd, one.agent))
+        agents = agents[:MAX_AGENTS_SHOWN]
+        places = places_needed([today, month, *(one.cost_usd for one in agents)])
+        lines = [
+            "What the agents cost, in US dollars.",
+            f"Today: {written_amount(today, places)}",
+            f"This month: {written_amount(month, places)}",
+        ]
+        lines += [
+            f"- {one_line(one.agent, 60)}: {written_amount(one.cost_usd, places)}"
+            for one in agents
+            if one_line(one.agent, 60)
+        ]
+        return Reply(lines=tuple(lines))
+
+    async def _status(self) -> Message:
+        """What was said today and what needs the owner, in the system's own words."""
+        zone = ZoneInfo(ZONE)
+        here = self._now().astimezone(zone)
+        midnight = datetime.combine(here.date(), time.min, tzinfo=zone)
+        async with self._engine.connect() as conn:
+            said = await said_since(conn, self._space, midnight)
+        digest = await self._digests.digest(DigestRequest(space=self._space, until_now=True))
+        carried, left_out = attention_lines(digest)
+        counted = Counter({(kind, outcome or "not finished"): n for kind, outcome, n in said})
+        told = ", ".join(
+            f"{kind} {outcome.replace('_', ' ')}" + (f" x{n}" if n > 1 else "")
+            for (kind, outcome), n in sorted(counted.items())
+        )
+        lines = [
+            f"Status at {here:%H:%M}.",
+            f"Said today: {told}." if told else "Nothing was said today yet.",
+        ]
+        if carried:
+            lines.append("Needs you:")
+            lines += [f"- {one_line(line)}" for line in carried[:MAX_ATTENTION_LINES]]
+            if left_out:
+                lines.append(f"- and {left_out} more")
+        else:
+            lines.append("Nothing needs you.")
+        return Reply(lines=tuple(lines))
+
+
+class Listening:
+    """Reads what the owner writes and answers it, for as long as the worker lives."""
+
+    def __init__(
+        self,
+        *,
+        space: Space,
+        engine: AsyncEngine,
+        listeners: Mapping[Channel, Listener],
+        messaging: MessagingActivities,
+        answers: Answering,
+        conversation: Callable[[], Conversation],
+        channel: Callable[[], Messaging],
+        now: Callable[[], datetime] = _utc_now,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.space = space
+        self._engine = engine
+        self._listeners = listeners
+        self._messaging = messaging
+        self._answers = answers
+        self._conversation = conversation
+        self._channel = channel
+        self._now = now
+        self._sleep = sleep
+        # The number of the last thing that was taken. It is kept here and nowhere else:
+        # after a restart the provider gives again what it was not told had arrived, and
+        # the record is what keeps that from being acted on twice.
+        self._after: int | None = None
+        self._pause = FIRST_PAUSE_S
+
+    async def run(self) -> None:
+        """Listen until the worker stops. Nothing that goes wrong here ends it: it is
+        said in the log and listened for again after a while."""
+        while True:
+            try:
+                wait = await self.step()
+            except Exception as error:
+                # Only the kind of error. Its text may be a provider's or a database's.
+                log.error("listening_broke", space=self.space.value, error=type(error).__name__)
+                wait = self._longer()
+            if wait:
+                await self._sleep(wait)
+
+    def _longer(self) -> float:
+        pause = self._pause
+        self._pause = min(self._pause * 2, LONGEST_PAUSE_S)
+        return pause
+
+    def _settings(self) -> tuple[Conversation, Messaging]:
+        """What the owner decided, read every time, so that switching it on or off, or
+        leaving shadow mode, takes no restart."""
+        try:
+            return self._conversation(), self._channel()
+        except ConfigFileError as error:
+            # The message names the file and the field, never a value from it.
+            log.error("conversation_unreadable", space=self.space.value, problem=str(error))
+            return NOT_LISTENING, NO_CHANNEL
+
+    async def step(self) -> float:
+        """Ask once for what was written, deal with it, and say how long to wait before
+        asking again."""
+        conversation, channel = self._settings()
+        listener = self._listeners.get(channel.channel)
+        if not (conversation.enabled and channel.enabled and listener is not None):
+            return IDLE_S
+        clock = asyncio.get_running_loop()
+        asked_at = clock.time()
+        try:
+            arrived = await listener.receive(after=self._after, wait_s=WAIT_S)
+        except ChannelRefusedError as refusal:
+            # The adapter's own words, which hold no token and nothing that was written.
+            log.error("listening_refused", space=self.space.value, reason=str(refusal))
+            return REFUSED_PAUSE_S
+        except ChannelUnreachableError:
+            return self._longer()
+        self._pause = FIRST_PAUSE_S
+        if not arrived:
+            return max(0.0, SHORTEST_ROUND_S - (clock.time() - asked_at))
+        await self._take(arrived, channel, shadow=conversation.shadow)
+        # Only now, when each of them is written down or was nobody's to keep.
+        self._after = max(one.update_id for one in arrived)
+        return 0.0
+
+    async def _take(self, arrived: Sequence[Incoming], channel: Messaging, *, shadow: bool) -> None:
+        mine = sorted(
+            (one for one in arrived if is_the_owners(one, channel.to)),
+            key=lambda one: one.update_id,
+        )
+        if len(mine) < len(arrived):
+            # How many, and nothing else about them.
+            log.info(
+                "messages_not_the_owners", space=self.space.value, count=len(arrived) - len(mine)
+            )
+        late: list[Received] = []
+        for incoming in mine:
+            now = self._now()
+            verdict = judge(incoming, now=now)
+            received = await self._write_down(incoming, channel.channel, now)
+            if not received.unfinished or received.seq is None:
+                # Dealt with before, or one more than a day takes.
+                continue
+            if verdict.outcome is Handled.TOO_OLD:
+                late.append(received)
+                continue
+            await self._answer(received, verdict, shadow=shadow)
+        if late:
+            await self._say_late(late, shadow=shadow)
+
+    async def _write_down(self, incoming: Incoming, channel: Channel, now: datetime) -> Received:
+        async with self._engine.begin() as conn:
+            return await receive_message(
+                conn,
+                self.space,
+                message_id=uuid4(),
+                channel=channel,
+                update_id=incoming.update_id,
+                day=now.astimezone(ZoneInfo(ZONE)).date(),
+                # A message is known by its number and this moment together, so one
+                # without a moment that can be read is given the same one every time.
+                sent_at=incoming.sent_at or NO_MOMENT,
+                text=incoming.text,
+                since=now - DAY,
+                limit=MAX_A_DAY,
+                now=now,
+            )
+
+    async def _message(self, verdict: Verdict) -> Message:
+        if verdict.command is not None:
+            return await self._answers.to(verdict.command)
+        if verdict.outcome is Handled.NOT_UNDERSTOOD:
+            return Reply(lines=(NOT_UNDERSTOOD_LINE, *HELP_LINES))
+        return Reply(lines=(REFUSALS[verdict.outcome],))
+
+    async def _answer(self, received: Received, verdict: Verdict, *, shadow: bool) -> None:
+        if received.seq is None:
+            return
+        outcome = verdict.outcome
+        try:
+            async with asyncio.timeout(ANSWER_TIMEOUT_S):
+                message = await self._message(verdict)
+        except Exception as error:
+            # The owner is told that it did not work and the log says what kind of thing
+            # went wrong. An answer that cannot be built must not stop the listening.
+            log.error(
+                "answer_failed",
+                space=self.space.value,
+                command=verdict.command.value if verdict.command else None,
+                error=type(error).__name__,
+            )
+            message, outcome = Reply(lines=(REFUSALS[Handled.FAILED],)), Handled.FAILED
+        carried = await self._carry(message, received, shadow=shadow)
+        if carried is None:
+            outcome = Handled.FAILED
+        async with self._engine.begin() as conn:
+            await finish_inbound(
+                conn,
+                self.space,
+                received.id,
+                outcome=outcome,
+                command=verdict.command,
+                now=self._now(),
+            )
+        # Fixed words. Nothing of what he wrote and nothing of the answer.
+        log.info(
+            "owner_message_handled",
+            space=self.space.value,
+            outcome=outcome.value,
+            command=verdict.command.value if verdict.command else None,
+            said=carried,
+        )
+
+    async def _carry(self, message: Message, received: Received, *, shadow: bool) -> str | None:
+        """Say an answer in the place its message has, and give back how that ended.
+
+        None if it could not even be tried. The message is then closed as failed and the
+        ones behind it are dealt with: one answer that cannot be said must not hold up
+        the rest. The owner sees no answer and asks again.
+        """
+        if received.seq is None:
+            return None
+        try:
+            said = await self._messaging.reply(
+                message, covers=received.day, slot=received.seq, shadow=shadow
+            )
+        except Exception as error:
+            log.error("answer_not_said", space=self.space.value, error=type(error).__name__)
+            return None
+        return said.outcome.value
+
+    async def _say_late(self, late: Sequence[Received], *, shadow: bool) -> None:
+        """One line for all the messages that waited too long, and not one for each."""
+        carried = await self._carry(Reply(lines=(late_line(len(late)),)), late[0], shadow=shadow)
+        now = self._now()
+        async with self._engine.begin() as conn:
+            for one in late:
+                await finish_inbound(
+                    conn, self.space, one.id, outcome=Handled.TOO_OLD, command=None, now=now
+                )
+        log.info(
+            "owner_messages_too_old",
+            space=self.space.value,
+            count=len(late),
+            said=carried,
+        )

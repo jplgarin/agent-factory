@@ -304,10 +304,14 @@ the system still has no public surface.
 
 What M8 leaves for later, each its own decision and not a to-do:
 
-- **Reading what the owner writes.** Telegram works by long polling, so it takes no
-  public endpoint; WhatsApp needs a webhook, which would be the first public surface of
-  the whole system and gets its own ADR. Either way what arrives is untrusted data,
-  parsed by code into a short fixed list of commands, never handed to a model with tools.
+- ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
+  ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):
+  the worker asks by long polling, so it takes no public endpoint. Only the owner's own
+  account is listened to, what he writes is compared by code with a short fixed list of
+  words that read and change nothing, and no model reads it. Free sentences, anything
+  that changes something, and files are each left as a decision of their own. WhatsApp
+  needs a webhook, which would be the first public surface of the whole system and gets
+  its own ADR.
 - **Approving a send from the telephone.** Today a channel announces and every decision
   goes through the gateway. Letting a channel approve means whoever holds that channel
   can make a mail of the owner's go out, so it stays a terminal command until he decides

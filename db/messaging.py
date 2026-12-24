@@ -27,6 +27,8 @@ from db.models import OutboundMessageRow
 
 INTENDED, DONE = "intended", "done"
 BRIEF, FACT, NEWS, MARKETS = "brief", "fact", "news", "markets"
+# An answer to something the owner wrote (docs/CONVERSATION.md).
+REPLY = "reply"
 # How much of a provider's reason is kept. A word or a short sentence, never a body.
 MAX_DETAIL_CHARS = 200
 
@@ -183,7 +185,9 @@ async def sent_since(conn: AsyncConnection, space: Space, since: datetime) -> in
     """How many messages of this space actually left since `since`.
 
     What the day's limit counts. A message recorded in shadow mode left nothing and is
-    not counted: shadow mode must not run the limit down.
+    not counted: shadow mode must not run the limit down. Nor is an answer to something
+    the owner wrote. Those have a limit of their own, which is how many of his messages a
+    day takes, and writing to the bot must not use up the morning's brief.
     """
     rows = await conn.execute(
         select(func.count())
@@ -192,11 +196,31 @@ async def sent_since(conn: AsyncConnection, space: Space, since: datetime) -> in
             and_(
                 OutboundMessageRow.space == space,
                 OutboundMessageRow.outcome == Outcome.SENT.value,
+                OutboundMessageRow.kind != REPLY,
                 OutboundMessageRow.finished_at >= since,
             )
         )
     )
     return int(rows.scalar_one())
+
+
+async def said_since(
+    conn: AsyncConnection, space: Space, since: datetime
+) -> list[tuple[str, str | None, int]]:
+    """What the space set out to say since `since`, counted by kind and by how it ended.
+    Answers to the owner are left out: this is what the schedules did."""
+    rows = await conn.execute(
+        select(OutboundMessageRow.kind, OutboundMessageRow.outcome, func.count())
+        .where(
+            and_(
+                OutboundMessageRow.space == space,
+                OutboundMessageRow.kind != REPLY,
+                OutboundMessageRow.created_at >= since,
+            )
+        )
+        .group_by(OutboundMessageRow.kind, OutboundMessageRow.outcome)
+    )
+    return [(str(kind), outcome, int(count)) for kind, outcome, count in rows]
 
 
 async def recent_messages(conn: AsyncConnection, space: Space, limit: int) -> list[Attempt]:

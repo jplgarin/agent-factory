@@ -28,6 +28,7 @@ from apps.worker.assembly import (
     build_engine,
     build_facts,
     build_job_tracker,
+    build_listening,
     build_mail_parts,
     build_mail_sending,
     build_mail_sync,
@@ -121,6 +122,10 @@ async def run(settings: WorkerSettings) -> None:
     def messaging() -> Messaging:
         return load_messaging(settings.config_dir, space)
 
+    said = build_messaging(settings, engine, digests)
+    spend = SpendActivities(space=space, engine=engine)
+    news = build_news(settings, engine)
+    markets = build_markets(settings, engine)
     worker = build_worker(
         client,
         space,
@@ -132,11 +137,14 @@ async def run(settings: WorkerSettings) -> None:
         digests,
         build_job_tracker(settings, engine, mail),
         LostRunActivities(space=space, engine=engine, client=client),
-        build_messaging(settings, engine, digests),
-        SpendActivities(space=space, engine=engine),
+        said,
+        spend,
         build_facts(settings, engine),
-        build_news(settings, engine),
-        build_markets(settings, engine),
+        news,
+        markets,
+    )
+    listening = build_listening(
+        settings, engine, messaging=said, digests=digests, spend=spend, news=news, markets=markets
     )
     await set_up_lost_runs_schedule(client, space)
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))
@@ -174,6 +182,9 @@ async def run(settings: WorkerSettings) -> None:
     worker_task = asyncio.create_task(worker.run())
     stop_task = asyncio.create_task(stop.wait())
     lost_task = asyncio.create_task(until_lost(settings.config_dir, space))
+    # What the owner writes to the bot (docs/CONVERSATION.md). It ends when it is told to
+    # and at no other time, so it is not one of the things waited for below.
+    listen_task = asyncio.create_task(listening.run())
     try:
         await asyncio.wait({worker_task, stop_task, lost_task}, return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -183,6 +194,8 @@ async def run(settings: WorkerSettings) -> None:
         log.info("worker_stopping")
         stop_task.cancel()
         lost_task.cancel()
+        listen_task.cancel()
+        await asyncio.gather(listen_task, return_exceptions=True)
         if not worker_task.done():
             await worker.shutdown()
         await health.stop()

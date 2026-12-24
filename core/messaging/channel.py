@@ -10,11 +10,13 @@ the channel's own, since a message written freely and the holes of an approved t
 not the same shape ([render.py](render.py)).
 
 No agent is given a tool that reaches this. It is called by the worker's own code, from a
-schedule the owner set, and by nothing else.
+schedule the owner set or to answer what he wrote himself, and by nothing else.
 """
 
+from collections.abc import Sequence
 from typing import Protocol
 
+from core.messaging.inbound import Incoming
 from core.messaging.models import Message
 
 
@@ -40,6 +42,25 @@ class ChannelUnknownError(ChannelError):
     This is told apart from `ChannelUnreachableError` because of what each allows. A
     message that never left can be tried again. One that may have arrived cannot, without
     the risk of saying it twice."""
+
+
+class Listener(Protocol):
+    """What a channel that can be written to gives back
+    ([docs/CONVERSATION.md](../../docs/CONVERSATION.md)).
+
+    It asks and is never called: the request goes out from this machine and waits there
+    for something to arrive, so nothing has to be open to the internet to be written to.
+    """
+
+    async def receive(self, *, after: int | None, wait_s: int) -> Sequence[Incoming]:
+        """What arrived after the message numbered `after`, waiting up to `wait_s` seconds
+        for something if nothing has. Asking with `after` tells the provider that
+        everything up to it was taken, so it is not given again.
+
+        Raises `ChannelRefusedError` when asking again will change nothing until somebody
+        puts something right, and `ChannelUnreachableError` when it may work in a minute.
+        """
+        ...
 
 
 class Channel(Protocol):

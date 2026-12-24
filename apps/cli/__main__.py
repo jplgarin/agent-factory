@@ -666,8 +666,8 @@ _OUTCOMES = {
 
 
 def _brief_lines(answer: dict[str, Any]) -> list[str]:
-    """What was said, or would have been. The text is the system's own words about
-    counts, so it is printed as it is."""
+    """What was said, or would have been. The text is counts, the system's own words and,
+    if the owner's file asks for it, who wrote what needs him."""
     lines = [_one_line(part) for part in answer.get("text", "").split("\n")]
     outcome = _OUTCOMES.get(answer["outcome"], answer["outcome"])
     lines += [RULE, outcome if not answer.get("already") else f"{outcome} (said earlier)"]
