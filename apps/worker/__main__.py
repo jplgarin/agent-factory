@@ -153,6 +153,7 @@ async def run(settings: WorkerSettings) -> None:
         news=news,
         markets=markets,
         jobs=jobs,
+        client=client,
     )
     await set_up_lost_runs_schedule(client, space)
     await set_up_sync_schedules(client, space, lambda: load_mailboxes(settings.config_dir, space))

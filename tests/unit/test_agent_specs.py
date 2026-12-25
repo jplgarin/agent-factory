@@ -61,6 +61,7 @@ def test_each_space_has_its_orchestrator() -> None:
         "fact_checker",
         "fact_writer",
         "job_reader",
+        "message_reader",
         "news_grouper",
         "orchestrator_personal",
         "orchestrator_synaption",
@@ -129,6 +130,8 @@ def test_the_agents_whose_words_leave_are_shown_only_the_owners_name() -> None:
     assert shown.pop("fact_checker") is OwnerData.NAME
     # The news grouper reads headlines anybody may have written.
     assert shown.pop("news_grouper") is OwnerData.NAME
+    # The message reader reads a sentence that arrived over a channel.
+    assert shown.pop("message_reader") is OwnerData.NAME
     assert set(shown.values()) == {OwnerData.FULL}
 
 
@@ -173,6 +176,17 @@ def test_the_agents_of_a_fact_can_only_answer_and_the_checker_only_with_numbers(
         "supports": tuple[int, ...],
         "contradicts": tuple[int, ...],
     }
+
+
+def test_the_message_reader_can_only_answer_with_one_word_of_a_list() -> None:
+    """It reads a sentence that arrived over a channel. It has no tool and nobody to hand
+    work to, and its answer has one field that takes a word of a fixed list
+    (docs/CONVERSATION.md)."""
+    specs = {spec.id: spec for spec in load_agent_specs()}
+    reader = specs["message_reader"]
+    assert (reader.tools, reader.can_delegate_to, reader.max_delegation_depth) == ((), (), 0)
+    assert reader.output_schema == "agents.outputs:MessageRead"
+    assert reader.spaces == (Space.PERSONAL,)
 
 
 def test_the_news_grouper_can_only_answer_with_numbers() -> None:

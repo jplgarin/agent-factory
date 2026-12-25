@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncEngine
+from temporalio.client import Client
 
 from apps.shared.conversation import OFF as NOT_LISTENING
 from apps.shared.conversation import Conversation
@@ -43,12 +44,15 @@ from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_digest_messages import DigestRequest
 from apps.worker.markets import MarketsActivities
 from apps.worker.markets_messages import ListMarkets
+from apps.worker.messages import WORKFLOW, RunRequest
 from apps.worker.messaging import MessagingActivities, attention_lines, brief_of
 from apps.worker.news import NewsActivities
 from apps.worker.news_messages import ListNews
 from apps.worker.spend import SpendActivities
 from apps.worker.spend_messages import SpendRequest
+from core.domain.agent import instance_id
 from core.domain.space import Space
+from core.domain.task import TaskOrigin
 from core.markets.telling import message_of as markets_message
 from core.messaging.channel import ChannelRefusedError, ChannelUnreachableError, Listener
 from core.messaging.inbound import (
@@ -67,8 +71,16 @@ from core.messaging.inbound import (
     late_line,
 )
 from core.messaging.models import MAX_ATTENTION_LINES, Channel, Document, Message, Reply
+from core.messaging.reading import (
+    READ_BUDGET,
+    READER_ACTOR,
+    READER_AGENT,
+    read_asked,
+    reading_brief,
+)
 from core.messaging.render import one_line
 from core.news.stories import message_of as news_message
+from core.runtime.state import RunResult
 from core.spend.money import places_needed, written_amount
 from core.spend.periods import first_of_month
 from db.inbound import Received, finish_inbound, receive_message
@@ -95,6 +107,8 @@ ANSWER_TIMEOUT_S = 45.0
 MAX_AGENTS_SHOWN = 5
 # How far back the news and the markets are looked for something that was told.
 LOOKED_BACK = 3
+# How long a model may take to read one sentence.
+READ_TIMEOUT_S = 30.0
 DAY = timedelta(days=1)
 NO_MOMENT = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -250,6 +264,46 @@ class Answers:
         return Reply(lines=tuple(lines))
 
 
+class Reading(Protocol):
+    async def read(self, text: str) -> Command | None:
+        """The thing of the list a sentence asks for, or None."""
+        ...
+
+
+class ModelReading:
+    """Has a model say which thing of the list a sentence asks for (core/messaging/
+    reading.py). An ordinary run of an agent with no tools: its budget, its audit events,
+    its place on the bill and the owner's pause switch are those of any other."""
+
+    def __init__(self, *, space: Space, client: Client) -> None:
+        self._space = space
+        self._client = client
+
+    async def read(self, text: str) -> Command | None:
+        task_id = uuid4()
+        run = RunRequest(
+            space=self._space,
+            task_id=task_id,
+            agent_id=instance_id(READER_AGENT, self._space),
+            brief=reading_brief(text),
+            budget=READ_BUDGET,
+            origin=TaskOrigin.API,
+            requested_by=READER_ACTOR,
+            # It arrived over a channel. The run is tainted from its start, as one that
+            # reads mail is.
+            tainted_brief=True,
+        )
+        result = await self._client.execute_workflow(
+            WORKFLOW,
+            run,
+            id=str(task_id),
+            task_queue=self._space.task_queue,
+            result_type=RunResult,
+            execution_timeout=timedelta(seconds=READ_TIMEOUT_S),
+        )
+        return read_asked(result)
+
+
 class Listening:
     """Reads what the owner writes and answers it, for as long as the worker lives."""
 
@@ -263,10 +317,12 @@ class Listening:
         answers: Answering,
         conversation: Callable[[], Conversation],
         channel: Callable[[], Messaging],
+        reader: Reading | None = None,
         now: Callable[[], datetime] = _utc_now,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.space = space
+        self._reader = reader
         self._engine = engine
         self._listeners = listeners
         self._messaging = messaging
@@ -329,12 +385,15 @@ class Listening:
         self._pause = FIRST_PAUSE_S
         if not arrived:
             return max(0.0, SHORTEST_ROUND_S - (clock.time() - asked_at))
-        await self._take(arrived, channel, shadow=conversation.shadow)
+        await self._take(arrived, channel, conversation)
         # Only now, when each of them is written down or was nobody's to keep.
         self._after = max(one.update_id for one in arrived)
         return 0.0
 
-    async def _take(self, arrived: Sequence[Incoming], channel: Messaging, *, shadow: bool) -> None:
+    async def _take(
+        self, arrived: Sequence[Incoming], channel: Messaging, conversation: Conversation
+    ) -> None:
+        shadow = conversation.shadow
         mine = sorted(
             (one for one in arrived if is_the_owners(one, channel.to)),
             key=lambda one: one.update_id,
@@ -355,9 +414,32 @@ class Listening:
             if verdict.outcome is Handled.TOO_OLD:
                 late.append(received)
                 continue
+            if verdict.outcome is Handled.NOT_UNDERSTOOD and conversation.sentences:
+                # Not a word of the list. It is written down by now, so a sentence that
+                # arrives twice is read by a model, and paid for, once.
+                verdict = await self._read(incoming.text or "") or verdict
             await self._answer(received, verdict, shadow=shadow)
         if late:
             await self._say_late(late, shadow=shadow)
+
+    async def _read(self, text: str) -> Verdict | None:
+        """What a model makes of a sentence, or None if it names nothing of the list or
+        cannot be asked. Then the sentence is not understood, which is what it was."""
+        if self._reader is None or not text:
+            return None
+        try:
+            async with asyncio.timeout(READ_TIMEOUT_S + 5):
+                command = await self._reader.read(text)
+        except Exception as error:
+            log.error("sentence_not_read", space=self.space.value, error=type(error).__name__)
+            return None
+        # One word of the list, or that there was none. Nothing of the sentence.
+        log.info(
+            "sentence_read",
+            space=self.space.value,
+            command=command.value if command else None,
+        )
+        return None if command is None else Verdict(Handled.ANSWERED, command)
 
     async def _write_down(self, incoming: Incoming, channel: Channel, now: datetime) -> Received:
         async with self._engine.begin() as conn:

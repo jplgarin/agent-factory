@@ -227,7 +227,7 @@ A bot can be written to by anybody who finds its name, and since
 | What stands in the way | Where |
 |---|---|
 | Only the owner's own account, in its private chat with the bot, is listened to. The rest is dropped with no answer and no trace of what it said | [CONVERSATION.md](CONVERSATION.md#who-is-listened-to) |
-| Code compares the whole message with a short list of words. No model reads it, so no sentence can ask for anything | [CONVERSATION.md](CONVERSATION.md#what-can-be-asked-for) |
+| Code compares the whole message with a short list of words. A sentence is read by a model only if the owner switched that on, and that model has no tools and can only name a word of the same list | [CONVERSATION.md](CONVERSATION.md#a-sentence) |
 | Every word of the list reads and changes nothing, and answers only with what the channel carries already | Same |
 | A forwarded message is not his words, and a message older than 15 minutes is not acted on | [CONVERSATION.md](CONVERSATION.md#the-path-of-one-message) |
 | The worker asks the provider. Nothing listens on the internet | [ADR 0008](adr/0008-listening-to-the-owner.md) |

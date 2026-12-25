@@ -18,7 +18,7 @@ def write(root: Path, body: str, space: Space = Space.PERSONAL) -> Path:
 
 def test_a_space_without_the_file_listens_to_nothing(tmp_path: Path) -> None:
     assert load_conversation(tmp_path, Space.PERSONAL) == OFF
-    assert (OFF.enabled, OFF.shadow, OFF.files) == (False, True, False)
+    assert (OFF.enabled, OFF.shadow, OFF.files, OFF.sentences) == (False, True, False, False)
 
 
 def test_listening_starts_in_shadow_mode_like_everything_new(tmp_path: Path) -> None:

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
+from temporalio.client import Client
 
 from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, load_output_models
 from apps.shared.conversation import Conversation, load_conversation
@@ -27,7 +28,7 @@ from apps.shared.news import load_news
 from apps.shared.settings import WorkerSettings
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
-from apps.worker.conversation import Answers, Listening
+from apps.worker.conversation import Answers, Listening, ModelReading
 from apps.worker.facts import FactActivities
 from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_digest import MailDigestActivities
@@ -418,6 +419,7 @@ def build_listening(
     news: NewsActivities,
     markets: MarketsActivities,
     jobs: JobTrackerActivities,
+    client: Client,
 ) -> Listening:
     """What reads the messages the owner writes to his space's bot (docs/CONVERSATION.md).
 
@@ -456,6 +458,7 @@ def build_listening(
         ),
         conversation=conversation,
         channel=channel,
+        reader=ModelReading(space=settings.space, client=client),
     )
 
 

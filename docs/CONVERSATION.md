@@ -13,9 +13,10 @@ It is not a way to make the system do things. Every word of the list reads and c
 nothing. Nothing is sent, filed, approved or deleted because of a message, and no agent
 is started by one.
 
-It is not a model that reads what he writes. Code compares the whole message with a list.
-A sentence is not understood, however it is put, and that is the point: there is nothing
-for a sentence to talk into anything.
+It is not a model that acts on what he writes. Code compares the whole message with a
+list. A sentence can be read by a model if he switches that on ([below](#a-sentence)),
+and that model can only name a word of the same list: there is nothing for a sentence to
+talk into anything.
 
 And it is still not a public surface. The worker asks Telegram what was written and waits
 on that request. Nothing calls this machine.
@@ -59,6 +60,32 @@ asking is the owner's own act.
 
 Nothing he wrote is repeated in an answer. What is said about a message that is not
 acted on is fixed words.
+
+## A sentence
+
+A word of the list is found by code. A whole sentence is not: "how did the markets do"
+needs something that reads. If `conversation.yaml` says `sentences: true`, a message that
+is not one of the words is given to a model, the `message_reader`
+(`core/messaging/reading.py`).
+
+- It may answer one word of the same list, or none. Its answer has one field and no room
+  for anything else, and it holds no tool. So whatever a sentence says, the most it can
+  come to is one of the things he could have asked for in a word.
+- The sentence goes to it inside a fence, as mail does, in a run that is tainted from its
+  start. It is sorted and not obeyed.
+- It is asked only about his own fresh words: not a stranger's, not a forwarded message,
+  not one that waited too long, not one that is too long.
+- A word of the list never reaches it, so the words stay free and instant.
+- If it names none, cannot be asked or takes too long, the message is not understood, as
+  it would have been, and he is shown the list.
+- It is an ordinary run of an agent: on the bill under its name (`af spend`), in the audit
+  log, and stopped by `af pause message_reader`. It runs on the smallest model.
+
+It is off until he writes it, because each sentence costs a little and is sent to the
+model's provider. The agent needs its prompt, `prompts/message_reader.md`, copied from
+`config.example/spaces/personal/prompts/`.
+
+How often it names the right thing has not been measured on a labelled set yet.
 
 ## A file
 
@@ -119,6 +146,7 @@ anywhere on this path loses nothing and says nothing twice.
 enabled: true
 shadow: true
 files: false     # whether a file may be sent when he asks for one
+sentences: false # whether a model reads what is not one of the words
 ```
 
 Without the file nothing written to the bot is read. It is read every time, so changing

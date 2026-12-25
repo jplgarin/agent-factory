@@ -50,8 +50,9 @@ own words and carries no address, no subject and nothing a model wrote. No agent
 tool that reaches the channel, and the system still has no public surface.
 The owner can **write to the bot** and be answered ([docs/CONVERSATION.md](docs/CONVERSATION.md)):
 one word out of a short list, compared by code, each of which reads and changes nothing.
-Only his own account is listened to, no model reads what he writes, and the worker asks
-Telegram for it, so nothing calls this machine.
+Only his own account is listened to, and the worker asks Telegram for it, so nothing calls
+this machine. If he switches it on, a sentence is read by a model with no tools that can
+only name one of the same words.
 
 Through the day it can also tell him **something worth knowing**
 ([docs/FACTS.md](docs/FACTS.md)). A model proposes a fact and the story behind it, code
