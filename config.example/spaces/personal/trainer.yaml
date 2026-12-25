@@ -1,0 +1,15 @@
+# The personal trainer of this space (docs/TRAINER.md). Copy this file to your private
+# configuration to have one. Without the file there is no trainer.
+#
+# You talk to it through the bot, in Spanish: write `entrenador` to see what it takes.
+# It needs the conversation switched on (conversation.yaml) and this space's key
+# (AF_KEK_PERSONAL), because what it keeps of you is sealed with it.
+
+# Whether there is a trainer at all.
+enabled: false
+
+# A shadow mode of the trainer alone. While it is on, what you tell it is read and
+# answered, and nothing is kept: you see what it makes of your sentences before any of
+# it is written down. In shadow mode a short answer to one of its questions may not be
+# taken as an answer, since it does not remember having asked.
+shadow: true

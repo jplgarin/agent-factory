@@ -238,6 +238,9 @@ class Reply(_Model):
     of it as the assistant's own words ([inbound.py](inbound.py))."""
 
     lines: tuple[ReplyLine, ...] = Field(min_length=1, max_length=MAX_REPLY_LINES)
+    # It is carried and its words are not written down: the record keeps that an answer
+    # was given, and when. For an answer that says something of his health.
+    private: bool = False
 
 
 class Document(_Model):

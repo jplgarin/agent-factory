@@ -1112,3 +1112,115 @@ class NewsBriefRow(Base):
     grouped: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class TrainerUserRow(Base):
+    """Somebody the trainer works for (docs/TRAINER.md).
+
+    Who a message is from is decided by the account it arrived from, which is what a row
+    here stands for, and never by anything a model wrote. `asked` is what the trainer
+    last asked him for, so that a short answer is read as an answer.
+    """
+
+    __tablename__ = "trainer_users"
+    __table_args__ = (
+        UniqueConstraint("space", "channel", "account"),
+        CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel"),
+        CheckConstraint("char_length(account) BETWEEN 1 AND 40", name="account_length"),
+        CheckConstraint(
+            "jsonb_typeof(asked) = 'array' AND jsonb_array_length(asked) <= 6", name="asked_shape"
+        ),
+        CheckConstraint(
+            "(asked_at IS NULL) = (jsonb_array_length(asked) = 0)", name="asked_iff_when"
+        ),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    channel: Mapped[str] = mapped_column(Text)
+    account: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    asked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    asked: Mapped[list[Any]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+
+
+class TrainerProfileRow(_EnvelopeColumns, Base):
+    """What the trainer knows of a user, one row for each time it changed.
+
+    Sealed with the space's key. A row is never changed and never removed: what was known
+    before is the row before. `cause` is the message of his that made the change, so one
+    message changes the profile once.
+    """
+
+    __tablename__ = "trainer_profiles"
+    __table_args__ = (
+        ForeignKeyConstraint(["space", "user_id"], ["trainer_users.space", "trainer_users.id"]),
+        UniqueConstraint("space", "cause"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        *_envelope_checks(),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cause: Mapped[UUID] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+
+
+class TrainerMeasurementRow(_EnvelopeColumns, Base):
+    """One measure of his body that a user gave.
+
+    What was measured and its number are sealed. The day is not: it is what a week is
+    read by. A measure he takes back is marked and stays.
+    """
+
+    __tablename__ = "trainer_measurements"
+    __table_args__ = (
+        ForeignKeyConstraint(["space", "user_id"], ["trainer_users.space", "trainer_users.id"]),
+        UniqueConstraint("space", "cause", "position"),
+        CheckConstraint("position BETWEEN 0 AND 8", name="position"),
+        *_envelope_checks(),
+        Index(None, "space", "user_id", "day"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column()
+    # His own day it was measured on.
+    day: Mapped[date] = mapped_column(Date)
+    # The message it came in, and which of that message's measures it is.
+    cause: Mapped[UUID] = mapped_column()
+    position: Mapped[int] = mapped_column(SmallInteger)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    withdrawn_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class TrainerPendingRow(_EnvelopeColumns, Base):
+    """A change to a profile that waits for the user's yes.
+
+    Sealed. It is closed with how it ended and never removed. A user has one that is
+    open at most: asking again closes the one before.
+    """
+
+    __tablename__ = "trainer_pending"
+    __table_args__ = (
+        ForeignKeyConstraint(["space", "user_id"], ["trainer_users.space", "trainer_users.id"]),
+        UniqueConstraint("space", "cause"),
+        CheckConstraint(
+            "closed_as IS NULL OR closed_as IN ('yes', 'no', 'expired', 'replaced')",
+            name="closed_as_known",
+        ),
+        CheckConstraint("(closed_at IS NULL) = (closed_as IS NULL)", name="closed_iff_how"),
+        CheckConstraint("expires_at > asked_at", name="expires_later"),
+        *_envelope_checks(),
+        Index(None, "space", "user_id", "asked_at"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column()
+    cause: Mapped[UUID] = mapped_column()
+    asked_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    expires_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    closed_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    closed_as: Mapped[str | None] = mapped_column(Text)

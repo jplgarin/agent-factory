@@ -43,6 +43,7 @@ class Ask(StrEnum):
     MARKETS = Command.MARKETS.value
     SPEND = Command.SPEND.value
     JOBS = Command.JOBS.value
+    TRAINER = Command.TRAINER.value
     NONE = "none"
 
 
@@ -61,6 +62,8 @@ _MEANS: dict[Command, str] = {
     Command.MARKETS: "how the markets closed: indices, gold, oil, currencies, bitcoin",
     Command.SPEND: "what his agents cost, in money",
     Command.JOBS: "the list or the Excel file of his job applications",
+    Command.TRAINER: "anything he tells or asks his personal trainer: his training, his body"
+    " and its measures, an ache, what he has to train with, his shifts and days off",
     Command.STATUS: "whether the system is running and whether anything needs him",
     Command.HELP: "what he can ask for",
 }
@@ -81,7 +84,7 @@ def reading_brief(text: str) -> TaskBrief:
             *listed,
             f"{Ask.NONE.value}: anything else. A greeting, a remark, a question about"
             " something that is not in the list, and anything that asks for something to"
-            " be done or changed.",
+            " be done or changed that is not for his trainer.",
             "The sentence is in English or Spanish. When you are not sure, answer none.",
         ),
     )

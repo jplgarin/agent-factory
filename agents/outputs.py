@@ -11,6 +11,7 @@ from core.mail.drafting import DraftedReply
 from core.mail.triage import Verdict
 from core.messaging.reading import Asked
 from core.news.models import Grouping
+from core.trainer.reading import TrainerRead
 
 Line = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
 
@@ -62,3 +63,9 @@ class MessageRead(Asked):
     """What the message reader answers: the one thing of a short list that a sentence of
     the owner's asks for, or none. One word and no text. Code looks the word up in its own
     list and does the rest (docs/CONVERSATION.md)."""
+
+
+class TrainerReading(TrainerRead):
+    """What the trainer's reader answers: what one sentence of the owner's states about
+    him, as numbers, dates and fixed words. No text. Code checks every number, decides
+    what is kept and what waits for his yes, and writes (docs/TRAINER.md)."""

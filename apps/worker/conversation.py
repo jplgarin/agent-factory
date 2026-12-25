@@ -24,6 +24,7 @@ something the owner asks for is that kind of work, this is where it will be star
 import asyncio
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Protocol
@@ -50,6 +51,7 @@ from apps.worker.news import NewsActivities
 from apps.worker.news_messages import ListNews
 from apps.worker.spend import SpendActivities
 from apps.worker.spend_messages import SpendRequest
+from apps.worker.trainer import Claim, TrainerDesk
 from core.domain.agent import instance_id
 from core.domain.space import Space
 from core.domain.task import TaskOrigin
@@ -83,6 +85,7 @@ from core.news.stories import message_of as news_message
 from core.runtime.state import RunResult
 from core.spend.money import places_needed, written_amount
 from core.spend.periods import first_of_month
+from core.trainer.words_es import OFF as TRAINER_OFF
 from db.inbound import Received, finish_inbound, receive_message
 from db.messaging import said_since
 from integrations.sheets.job_workbook import FILE_NAME as JOB_REPORT_NAME
@@ -109,6 +112,8 @@ MAX_AGENTS_SHOWN = 5
 LOOKED_BACK = 3
 # How long a model may take to read one sentence.
 READ_TIMEOUT_S = 30.0
+# How long the trainer may take over one message. It may have a model read it first.
+TRAINER_TIMEOUT_S = 75.0
 DAY = timedelta(days=1)
 NO_MOMENT = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -172,6 +177,10 @@ class Answers:
                 return await self._status()
             case Command.JOBS:
                 return await self._applications()
+            case Command.TRAINER:
+                # Not built here: the listening hands what is the trainer's to its desk
+                # (apps/worker/trainer.py). This is what is said where there is none.
+                return Reply(lines=TRAINER_OFF)
 
     async def _applications(self) -> Message:
         """The report of his job applications as a file, made now from the record.
@@ -304,6 +313,14 @@ class ModelReading:
         return read_asked(result)
 
 
+@dataclass(frozen=True, slots=True)
+class _Asked:
+    """A message as it arrived, for the one answer that needs more of it than a word."""
+
+    incoming: Incoming
+    channel: Channel
+
+
 class Listening:
     """Reads what the owner writes and answers it, for as long as the worker lives."""
 
@@ -318,11 +335,13 @@ class Listening:
         conversation: Callable[[], Conversation],
         channel: Callable[[], Messaging],
         reader: Reading | None = None,
+        trainer: TrainerDesk | None = None,
         now: Callable[[], datetime] = _utc_now,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.space = space
         self._reader = reader
+        self._trainer = trainer
         self._engine = engine
         self._listeners = listeners
         self._messaging = messaging
@@ -414,13 +433,36 @@ class Listening:
             if verdict.outcome is Handled.TOO_OLD:
                 late.append(received)
                 continue
-            if verdict.outcome is Handled.NOT_UNDERSTOOD and conversation.sentences:
+            if verdict.outcome is Handled.NOT_UNDERSTOOD:
                 # Not a word of the list. It is written down by now, so a sentence that
                 # arrives twice is read by a model, and paid for, once.
-                verdict = await self._read(incoming.text or "") or verdict
-            await self._answer(received, verdict, shadow=shadow)
+                claim = await self._claim(incoming, channel.channel, now)
+                read = None
+                if claim is not Claim.SURE and conversation.sentences:
+                    read = await self._read(incoming.text or "")
+                if read is not None:
+                    verdict = read
+                elif claim is not Claim.NO:
+                    # An alarm or a measure, which need nobody to say whose they are. Or
+                    # the trainer has just asked him something and this asks for nothing
+                    # else of the list: then it is the answer.
+                    verdict = Verdict(Handled.ANSWERED, Command.TRAINER)
+            asked = _Asked(incoming, channel.channel)
+            await self._answer(received, verdict, shadow=shadow, asked=asked)
         if late:
             await self._say_late(late, shadow=shadow)
+
+    async def _claim(self, incoming: Incoming, channel: Channel, now: datetime) -> Claim:
+        """What the trainer makes of a message that is not a word of the list."""
+        if self._trainer is None or not incoming.text:
+            return Claim.NO
+        try:
+            return await self._trainer.claims(
+                incoming.text, channel=channel, account=incoming.sender_id, now=now
+            )
+        except Exception as error:
+            log.error("trainer_not_asked", space=self.space.value, error=type(error).__name__)
+            return Claim.NO
 
     async def _read(self, text: str) -> Verdict | None:
         """What a model makes of a sentence, or None if it names nothing of the list or
@@ -459,20 +501,41 @@ class Listening:
                 now=now,
             )
 
-    async def _message(self, verdict: Verdict) -> Message:
+    async def _message(
+        self, verdict: Verdict, received: Received, asked: "_Asked | None"
+    ) -> Message:
+        if verdict.command is Command.TRAINER:
+            if self._trainer is None or asked is None:
+                return Reply(lines=TRAINER_OFF)
+            return await self._trainer.answer(
+                asked.incoming.text or "",
+                channel=asked.channel,
+                account=asked.incoming.sender_id,
+                cause=received.id,
+                today=received.day,
+                now=self._now(),
+            )
         if verdict.command is not None:
             return await self._answers.to(verdict.command)
         if verdict.outcome is Handled.NOT_UNDERSTOOD:
             return Reply(lines=(NOT_UNDERSTOOD_LINE, *HELP_LINES))
         return Reply(lines=(REFUSALS[verdict.outcome],))
 
-    async def _answer(self, received: Received, verdict: Verdict, *, shadow: bool) -> None:
+    async def _answer(
+        self,
+        received: Received,
+        verdict: Verdict,
+        *,
+        shadow: bool,
+        asked: "_Asked | None" = None,
+    ) -> None:
         if received.seq is None:
             return
         outcome = verdict.outcome
+        for_trainer = verdict.command is Command.TRAINER
         try:
-            async with asyncio.timeout(ANSWER_TIMEOUT_S):
-                message = await self._message(verdict)
+            async with asyncio.timeout(TRAINER_TIMEOUT_S if for_trainer else ANSWER_TIMEOUT_S):
+                message = await self._message(verdict, received, asked)
         except Exception as error:
             # The owner is told that it did not work and the log says what kind of thing
             # went wrong. An answer that cannot be built must not stop the listening.
@@ -494,6 +557,9 @@ class Listening:
                 outcome=outcome,
                 command=verdict.command,
                 now=self._now(),
+                # What he tells his trainer is kept sealed in the trainer's own tables,
+                # and not a second time here in the clear.
+                forget_text=for_trainer,
             )
         # Fixed words. Nothing of what he wrote and nothing of the answer.
         log.info(

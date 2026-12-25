@@ -86,6 +86,8 @@ def test_a_workers_catalog_holds_its_own_spaces_agents(space: Space) -> None:
         f"email_writer.{space.value}",
         *(f"{agent}.{space.value}" for agent in own),
         f"orchestrator_{space.value}.{space.value}",
+        # The reader of what the owner tells his trainer.
+        *([f"trainer_reader.{space.value}"] if space is Space.PERSONAL else []),
     ]
     assert catalog.tools.names() == ()
     assert sorted(catalog.outputs) == [
@@ -102,6 +104,7 @@ def test_a_workers_catalog_holds_its_own_spaces_agents(space: Space) -> None:
         ),
         "agents.outputs:Reply",
         "agents.outputs:Report",
+        *(["agents.outputs:TrainerReading"] if own else []),
         "agents.outputs:Triage",
     ]
     other = next(s for s in Space if s is not space)

@@ -65,11 +65,12 @@ def test_each_space_has_its_orchestrator() -> None:
         "news_grouper",
         "orchestrator_personal",
         "orchestrator_synaption",
+        "trainer_reader",
     ]
     for space in Space:
         registry = AgentRegistry(space, specs)
-        *_, orchestrator = registry.instances()
-        assert orchestrator.id == f"orchestrator_{space.value}.{space.value}"
+        own = f"orchestrator_{space.value}.{space.value}"
+        (orchestrator,) = (one for one in registry.instances() if one.id == own)
         assert orchestrator.tools == ()
         assert orchestrator.max_delegation_depth == 2
 
@@ -132,6 +133,8 @@ def test_the_agents_whose_words_leave_are_shown_only_the_owners_name() -> None:
     assert shown.pop("news_grouper") is OwnerData.NAME
     # The message reader reads a sentence that arrived over a channel.
     assert shown.pop("message_reader") is OwnerData.NAME
+    # And so does the trainer's reader.
+    assert shown.pop("trainer_reader") is OwnerData.NAME
     assert set(shown.values()) == {OwnerData.FULL}
 
 
@@ -187,6 +190,37 @@ def test_the_message_reader_can_only_answer_with_one_word_of_a_list() -> None:
     assert (reader.tools, reader.can_delegate_to, reader.max_delegation_depth) == ((), (), 0)
     assert reader.output_schema == "agents.outputs:MessageRead"
     assert reader.spaces == (Space.PERSONAL,)
+
+
+def test_the_trainers_reader_can_only_fill_in_a_form_that_has_no_room_for_words() -> None:
+    """It reads a sentence that arrived over a channel, and what it reads is kept. So it
+    has no tool and nobody to hand work to, and no field of its answer takes free text:
+    each is a number, a date, a yes or no, or a word of a fixed list (docs/TRAINER.md)."""
+    specs = {spec.id: spec for spec in load_agent_specs()}
+    reader = specs["trainer_reader"]
+    assert (reader.tools, reader.can_delegate_to, reader.max_delegation_depth) == ((), (), 0)
+    assert reader.output_schema == "agents.outputs:TrainerReading"
+    assert reader.spaces == (Space.PERSONAL,)
+
+    def free_text(node: object) -> list[object]:
+        if isinstance(node, dict):
+            here = (
+                [node]
+                if node.get("type") == "string" and not {"enum", "format"} & set(node)
+                else []
+            )
+            return here + [found for value in node.values() for found in free_text(value)]
+        if isinstance(node, list):
+            return [found for value in node for found in free_text(value)]
+        return []
+
+    schema = load_output_models((reader,))[reader.output_schema].model_json_schema()
+    assert free_text(schema) == []
+    # The provider that holds a model to a form allows few fields that may be left out
+    # and few that may be empty. None may be left out here.
+    forms = [schema, *schema["$defs"].values()]
+    assert all(set(form.get("required", ())) == set(form.get("properties", ())) for form in forms)
+    assert str(schema).count("'null'") <= 8
 
 
 def test_the_news_grouper_can_only_answer_with_numbers() -> None:

@@ -101,6 +101,12 @@ tools, `message_reader`, whose whole answer is one word of that list or none. Th
 themselves never reach it. The sentence is fenced and the run is tainted. It is off by
 default, and a labelled set to measure it on is still to be made.
 
+## Amendment, 2026-12-25: the trainer writes
+
+Point 5 has one exception, decided in [ADR 0009](0009-the-trainer-writes.md): what the
+owner tells his trainer may be written, in the trainer's own tables and nowhere else,
+under a rule that code applies. Every other command still reads and changes nothing.
+
 ## Alternatives considered
 
 - **A webhook.** Answers faster by a second and needs a public address, a certificate

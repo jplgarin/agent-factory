@@ -62,6 +62,7 @@ from core.messaging.models import (
     MailLine,
     Message,
     Outcome,
+    Reply,
 )
 from core.messaging.render import written_message
 from db.messaging import (
@@ -82,6 +83,8 @@ log = structlog.get_logger(__name__)
 # A day of sending, counted back from now and not from midnight, so that a flood cannot
 # be waited out by an hour.
 DAY = timedelta(days=1)
+# What the record holds in place of the words of a private answer.
+NOT_KEPT = "(an answer whose words are not kept)"
 
 
 # A category in the word the owner reads. One that is not here is read as it is written.
@@ -153,6 +156,14 @@ def brief_of(digest: MailDigest, covers: date, *, senders: bool = False) -> Brie
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def kept_text(message: Message) -> str:
+    """What the record keeps of a message: its words, or for an answer that is private
+    only that there was one."""
+    if isinstance(message, Reply) and message.private:
+        return NOT_KEPT
+    return written_message(message)
 
 
 class MessagingActivities:
@@ -291,7 +302,7 @@ class MessagingActivities:
         self, settings: Messaging, message: Message, *, kind: str, covers: date, slot: int = 0
     ) -> BriefSent:
         """Write a message down and, unless something says otherwise, carry it."""
-        now, text = self._now(), written_message(message)
+        now, text = self._now(), kept_text(message)
         async with self.engine.begin() as conn:
             attempt = await intend_message(
                 conn,

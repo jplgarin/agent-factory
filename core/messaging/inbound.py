@@ -22,6 +22,7 @@ from enum import StrEnum
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from core.trainer.intent import WORDS as TRAINER_WORDS
 from core.untrusted import strip_unseen
 
 # How much of what the owner wrote is read and kept. Asking for something takes a word.
@@ -71,6 +72,9 @@ class Command(StrEnum):
     SPEND = "spend"
     # The report of his job applications, as a file.
     JOBS = "jobs"
+    # Not a thing that is shown: what he tells his trainer is the trainer's to deal with,
+    # and it is the one thing here that can write (docs/TRAINER.md).
+    TRAINER = "trainer"
 
 
 class Handled(StrEnum):
@@ -96,7 +100,7 @@ class Verdict:
     command: Command | None = None
 
 
-# The words each thing is asked for by, after `_plain`. A whole message must be one of
+# The words each thing is asked for by, after `plain`. A whole message must be one of
 # these: nothing is looked for inside a sentence.
 _WORDS: dict[str, Command] = {
     "help": Command.HELP,
@@ -127,6 +131,7 @@ _WORDS: dict[str, Command] = {
     "excel": Command.JOBS,
     "candidaturas": Command.JOBS,
     "trabajos": Command.JOBS,
+    **dict.fromkeys(TRAINER_WORDS, Command.TRAINER),
 }
 
 # What the owner is told he can ask for. The system's own words, the same every time.
@@ -137,6 +142,7 @@ HELP_LINES = (
     "- markets (mercados): the last closes I told you",
     "- spend (gasto): what the agents cost",
     "- jobs (candidaturas): the Excel of your job applications, as it stands now",
+    "- trainer (entrenador): your personal trainer, in Spanish. It says what it takes",
     "- status (estado): what was said today and what needs you",
     "- help (ayuda): this list",
 )
@@ -171,7 +177,7 @@ def clean(text: str) -> str:
     return " ".join("".join(c if c.isprintable() else " " for c in seen).split())
 
 
-def _plain(text: str) -> str:
+def plain(text: str) -> str:
     """A message as it is compared: no case, no accents, no slash, no mark at its end."""
     lowered = unicodedata.normalize("NFKD", clean(text).casefold())
     bare = "".join(c for c in lowered if not unicodedata.combining(c))
@@ -182,7 +188,7 @@ def _plain(text: str) -> str:
 
 def understand(text: str) -> Command | None:
     """What a message asks for, or None if it is not one of the things that can be asked."""
-    return _WORDS.get(_plain(text))
+    return _WORDS.get(plain(text))
 
 
 def is_the_owners(incoming: Incoming, owner: str) -> bool:

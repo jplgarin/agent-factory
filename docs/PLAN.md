@@ -304,6 +304,11 @@ the system still has no public surface.
 
 What M8 leaves for later, each its own decision and not a to-do:
 
+- **A personal trainer**, first delivery **BUILT** ([TRAINER.md](TRAINER.md),
+  [ADR 0009](adr/0009-the-trainer-writes.md)): the profile, the cycle of work and days
+  off, and the measurements, kept sealed. It is the one part of the conversation that
+  writes, in its own tables and under a rule that code applies. The plan and the session,
+  then the record of what was done and the progression, are the next two deliveries.
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):
   the worker asks by long polling, so it takes no public endpoint. Only the owner's own

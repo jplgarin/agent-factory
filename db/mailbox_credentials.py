@@ -7,7 +7,6 @@ encrypted: this module never sees a key or a plaintext.
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -17,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from core.domain.space import Space
 from db.models import MailboxAuthFlowRow, MailboxCredentialRow
+from db.sealed import envelope_columns, envelope_of
 from integrations.crypto.envelope import Envelope, KeyRing
 
 CREDENTIALS_TABLE = "mailbox_credentials"
@@ -51,24 +51,6 @@ def state_hash(state: str) -> bytes:
     return hashlib.sha256(state.encode()).digest()
 
 
-def _envelope(row: Any) -> Envelope:
-    return Envelope(
-        key_version=row.key_version,
-        wrapped_key=bytes(row.wrapped_key),
-        nonce=bytes(row.nonce),
-        ciphertext=bytes(row.ciphertext),
-    )
-
-
-def _columns(envelope: Envelope) -> dict[str, Any]:
-    return {
-        "key_version": envelope.key_version,
-        "wrapped_key": envelope.wrapped_key,
-        "nonce": envelope.nonce,
-        "ciphertext": envelope.ciphertext,
-    }
-
-
 async def store_credential(
     conn: AsyncConnection,
     *,
@@ -80,7 +62,7 @@ async def store_credential(
 ) -> None:
     """Keep the credential of a mailbox, replacing the one it had. A mailbox that had been
     refused is usable again."""
-    secret = _columns(envelope) | {"kind": kind, "scopes": " ".join(sorted(scopes))}
+    secret = envelope_columns(envelope) | {"kind": kind, "scopes": " ".join(sorted(scopes))}
     await conn.execute(
         insert(MailboxCredentialRow)
         .values(space=space, mailbox_id=mailbox_id, **secret)
@@ -107,7 +89,7 @@ async def get_credential(
         mailbox_id=row.mailbox_id,
         kind=row.kind,
         scopes=frozenset(row.scopes.split()),
-        envelope=_envelope(row),
+        envelope=envelope_of(row),
         updated_at=row.updated_at,
         refused_at=row.refused_at,
     )
@@ -155,7 +137,7 @@ async def rewrap_credentials(conn: AsyncConnection, keys: KeyRing) -> int:
     )
     changed = 0
     for row in rows:
-        fresh = keys.rewrap(_envelope(row), table=CREDENTIALS_TABLE, record_id=row.mailbox_id)
+        fresh = keys.rewrap(envelope_of(row), table=CREDENTIALS_TABLE, record_id=row.mailbox_id)
         await conn.execute(
             update(MailboxCredentialRow)
             .where(
@@ -190,7 +172,7 @@ async def open_auth_flow(
             state_hash=state_hash(state),
             redirect_uri=redirect_uri,
             expires_at=func.now() + lifetime,
-            **_columns(envelope),
+            **envelope_columns(envelope),
         )
         .returning(MailboxAuthFlowRow.expires_at)
     )
@@ -227,6 +209,6 @@ async def consume_auth_flow(conn: AsyncConnection, space: Space, state: str) -> 
         id=row.id,
         mailbox_id=row.mailbox_id,
         redirect_uri=row.redirect_uri,
-        envelope=_envelope(row),
+        envelope=envelope_of(row),
         live=row.live,
     )

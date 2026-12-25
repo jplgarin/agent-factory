@@ -232,6 +232,10 @@ A bot can be written to by anybody who finds its name, and since
 | A forwarded message is not his words, and a message older than 15 minutes is not acted on | [CONVERSATION.md](CONVERSATION.md#the-path-of-one-message) |
 | The worker asks the provider. Nothing listens on the internet | [ADR 0008](adr/0008-listening-to-the-owner.md) |
 | A hundred messages in any 24 hours, and an answer is said once | [CONVERSATION.md](CONVERSATION.md#limits) |
+| What the owner tells his trainer is the one thing over the channel that writes, and it writes only in the trainer's own tables. A test lists what its code may import | [TRAINER.md](TRAINER.md#the-one-thing-that-is-new), [ADR 0009](adr/0009-the-trainer-writes.md) |
+| The model that reads a sentence for the trainer has no tools and answers with a form that has no field for free text. Code checks each number and decides what is kept | [TRAINER.md](TRAINER.md#the-path-of-one-message) |
+| What adds to what the trainer knows is kept at once. What replaces it or takes a limit away waits for the owner's yes | [TRAINER.md](TRAINER.md#the-one-thing-that-is-new) |
+| What the trainer keeps is sealed with the space's key and bound to its row. His words to it are emptied from the record and its answers are not written there | [TRAINER.md](TRAINER.md#what-is-kept-and-how) |
 
 **What is left.** Whoever writes from the owner's account is taken for him: his unlocked
 telephone in somebody's hand, or his Telegram account taken over. That gets them what the

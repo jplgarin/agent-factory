@@ -198,6 +198,26 @@ async def test_what_he_wrote_cannot_be_changed_or_taken_away(
         )
 
 
+async def test_his_words_can_be_emptied_and_never_rewritten(
+    worker: asyncpg.Connection, day: date
+) -> None:
+    """What he told his trainer is kept sealed elsewhere, so the words of that message
+    are emptied here. Emptied is all: no other words can be put in their place."""
+    message_id = uuid.uuid4()
+    await worker.execute(INSERT, OWN.value, message_id, number(), day, 0)
+    rewrite = "UPDATE inbound_messages SET text = 'something he never wrote' WHERE id = $1"
+    assert await _refused(worker, rewrite, message_id) == DENIED
+    await worker.execute("UPDATE inbound_messages SET text = NULL WHERE id = $1", message_id)
+    kept = await worker.fetchrow(
+        "SELECT text, update_id, day FROM inbound_messages WHERE id = $1", message_id
+    )
+    assert kept is not None
+    assert kept["text"] is None
+    # That it arrived, and when, is still on record. And empty stays empty.
+    assert kept["day"] == day
+    assert await _refused(worker, rewrite, message_id) == DENIED
+
+
 async def test_an_end_is_an_end_the_database_knows(worker: asyncpg.Connection, day: date) -> None:
     message_id = uuid.uuid4()
     await worker.execute(INSERT, OWN.value, message_id, number(), day, 0)

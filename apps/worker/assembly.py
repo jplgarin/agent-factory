@@ -26,6 +26,7 @@ from apps.shared.markets import load_markets
 from apps.shared.messaging import Messaging, load_messaging
 from apps.shared.news import load_news
 from apps.shared.settings import WorkerSettings
+from apps.shared.trainer import load_trainer
 from apps.worker.activities import ConfigDirContexts, RunActivities
 from apps.worker.catalog import Catalog
 from apps.worker.conversation import Answers, Listening, ModelReading
@@ -47,6 +48,7 @@ from apps.worker.markets import MarketsActivities
 from apps.worker.messaging import MessagingActivities
 from apps.worker.news import NewsActivities
 from apps.worker.spend import SpendActivities
+from apps.worker.trainer import ModelTrainerReading, TrainerDesk
 from core.domain.agent import AgentSpec
 from core.domain.space import Space
 from core.domain.tool import ToolDefinition
@@ -459,6 +461,15 @@ def build_listening(
         conversation=conversation,
         channel=channel,
         reader=ModelReading(space=settings.space, client=client),
+        trainer=TrainerDesk(
+            space=settings.space,
+            engine=engine,
+            # What the trainer keeps is sealed with the space's key. Without one it
+            # says so and keeps nothing.
+            keys=build_keys(settings),
+            reader=ModelTrainerReading(space=settings.space, client=client),
+            settings=lambda: load_trainer(settings.config_dir, settings.space),
+        ),
     )
 
 
