@@ -1,0 +1,356 @@
+"""What each rule of the trainer rests on (docs/TRAINER.md).
+
+A plan is built by rules, and a rule is either what a source says or a choice of ours.
+Both are written down here and nowhere else, so that the two can be told apart: a rule
+names the sources it rests on, and says in words what part of it no source gives.
+
+Every source was read on the day it carries, from the page it names, and `read_as` says
+how much of it that was. A summary is somebody else's account of a publication, and is
+marked as one. None of this has been reviewed by a person qualified to do so.
+"""
+
+from dataclasses import dataclass
+from datetime import date
+from enum import StrEnum
+
+READ_ON = date(2026, 12, 25)
+
+
+class ReadAs(StrEnum):
+    FULL_TEXT = "full_text"
+    ABSTRACT = "abstract"
+    # Somebody else's account of the publication: its publisher's page, a press
+    # release, a lecturer's notes.
+    SUMMARY = "summary"
+
+
+@dataclass(frozen=True, slots=True)
+class Source:
+    citation: str
+    url: str
+    # What it says, in our words, and only what the rules use.
+    says: str
+    read_as: ReadAs
+    read_on: date = READ_ON
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    # What the plan does.
+    does: str
+    sources: tuple[str, ...] = ()
+    # The part of it that no source gives, in words. Empty if the sources give all of it.
+    ours: str = ""
+
+
+SOURCES: dict[str, Source] = {
+    "acsm_2026": Source(
+        citation=(
+            "American College of Sports Medicine (2026). Position stand on resistance"
+            " training for healthy adults: an overview of 137 systematic reviews."
+            " Medicine & Science in Sports & Exercise."
+        ),
+        url="https://acsm.org/resistance-training-guidelines-update-2026/",
+        says=(
+            "Train every major muscle group at least twice a week. About 10 sets per"
+            " muscle group a week for size, 2 to 3 sets per exercise for strength, with"
+            " heavy loads (about 80% of 1RM) for strength. Training to failure is not"
+            " required. Consistency and a programme that fits the person matter most."
+        ),
+        read_as=ReadAs.SUMMARY,
+    ),
+    "pelland_2024": Source(
+        citation=(
+            "Pelland, J., Remmert, J., Robinson, Z., Hinson, S., & Zourdos, M. (2024). The"
+            " resistance training dose-response: meta-regressions exploring the effects of"
+            " weekly volume and frequency on muscle hypertrophy and strength gain."
+            " SportRxiv preprint."
+        ),
+        url="https://sportrxiv.org/index.php/server/preprint/view/460",
+        says=(
+            "67 studies. Size and strength rise with weekly sets, with diminishing"
+            " returns, more so for strength. With volume equal, how often a muscle is"
+            " trained hardly changes size and helps strength a little. Counting an"
+            " indirect set as half a set fitted the data best."
+        ),
+        read_as=ReadAs.ABSTRACT,
+    ),
+    "robinson_2023": Source(
+        citation=(
+            "Robinson, Z. P., Pelland, J. C., Remmert, J. F., Refalo, M. C., Jukic, I.,"
+            " Steele, J., & Zourdos, M. C. (2023). Exploring the dose-response relationship"
+            " between estimated resistance training proximity to failure, strength gain,"
+            " and muscle hypertrophy: a series of meta-regressions. SportRxiv preprint,"
+            " since published."
+        ),
+        url="https://sportrxiv.org/index.php/server/preprint/view/295",
+        says=(
+            "Muscle size rose as sets ended closer to failure. Strength showed no such"
+            " relation. The authors call the analysis exploratory."
+        ),
+        read_as=ReadAs.ABSTRACT,
+    ),
+    "schoenfeld_2021": Source(
+        citation=(
+            "Schoenfeld, B. J., Grgic, J., Van Every, D. W., & Plotkin, D. L. (2021)."
+            " Loading recommendations for muscle strength, hypertrophy, and local"
+            " endurance: a re-examination of the repetition continuum. Sports, 9(2), 32."
+            " https://doi.org/10.3390/sports9020032"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC7927075/",
+        says=(
+            "Muscle grows alike across a wide range of loads, from about 30% of 1RM, if"
+            " sets are taken close to failure. Maximal strength is best served by heavy"
+            " loads."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+    ),
+    "singer_2024": Source(
+        citation=(
+            "Singer, A., Wolf, M., Generoso, L., et al. (2024). Give it a rest: a"
+            " systematic review with Bayesian meta-analysis on the effect of inter-set"
+            " rest interval duration on muscle hypertrophy. Frontiers in Sports and Active"
+            " Living, 6. https://doi.org/10.3389/fspor.2024.1429789"
+        ),
+        url="https://www.frontiersin.org/articles/10.3389/fspor.2024.1429789/full",
+        says=(
+            "Nine studies. Resting more than 60 seconds between sets gives a small"
+            " benefit for size, and beyond 90 seconds no further difference shows."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+    ),
+    "acsm_2009": Source(
+        citation=(
+            "American College of Sports Medicine (2009). Position stand: progression"
+            " models in resistance training for healthy adults. Medicine & Science in"
+            " Sports & Exercise."
+        ),
+        url="https://sfu.ca/~ryand/kin343/ACSMresistance.pdf",
+        says=(
+            "Raise the load by 2 to 10% once one to two repetitions over the target can"
+            " be done in two sessions running, the smaller raise for small muscles. Rest"
+            " at least 2 to 3 minutes on heavy core lifts and 1 to 2 on assistance work."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+    ),
+    "coleman_2024": Source(
+        citation=(
+            "Coleman, M., Burke, R., Augustin, F., et al. (2024). Gaining more from doing"
+            " less? The effects of a one-week deload period during supervised resistance"
+            " training on muscular adaptations. PeerJ, 12, e16777."
+            " https://doi.org/10.7717/peerj.16777"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC10809978/",
+        says=(
+            "39 trained adults, 9 weeks. A week with no training at the midpoint did not"
+            " help size, power or endurance, and lower-body strength gained a little"
+            " less. It tested a week of no training, not a week of less."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+    ),
+    "who_2020": Source(
+        citation=(
+            "World Health Organization 2020 guidelines on physical activity and sedentary"
+            " behaviour (2020). British Journal of Sports Medicine, 54(24), 1451."
+        ),
+        url="https://bjsm.bmj.com/content/54/24/1451",
+        says=(
+            "Adults: 150 to 300 minutes of moderate aerobic activity a week, or 75 to 150"
+            " of vigorous, or a mix, and muscle strengthening on 2 or more days."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+    ),
+    "garber_2011": Source(
+        citation=(
+            "Garber, C. E., Blissmer, B., Deschenes, M. R., et al. (2011). Quantity and"
+            " quality of exercise for developing and maintaining cardiorespiratory,"
+            " musculoskeletal, and neuromotor fitness in apparently healthy adults."
+            " Medicine & Science in Sports & Exercise, 43(7), 1334."
+        ),
+        url="https://www.unm.edu/~lkravitz/Article%20folder/ACSMGuidelinesUNM.pdf",
+        says=(
+            "Raise aerobic duration, frequency and intensity gradually; no figure is"
+            " given. Stretch 2 to 3 days a week or more, holding 10 to 30 seconds, 60"
+            " seconds in all per muscle group. Agility, balance and coordination work 2"
+            " to 3 days a week; the best dose is not known."
+        ),
+        read_as=ReadAs.SUMMARY,
+    ),
+    "milanovic_2015": Source(
+        citation=(
+            "Milanovic, Z., Sporis, G., & Weston, M. (2015). Effectiveness of"
+            " high-intensity interval training (HIT) and continuous endurance training"
+            " for VO2max improvements: a systematic review and meta-analysis of controlled"
+            " trials. Sports Medicine, 45, 1469-1481."
+            " https://doi.org/10.1007/s40279-015-0365-0"
+        ),
+        url="https://link.springer.com/10.1007/s40279-015-0365-0",
+        says=(
+            "28 trials. Continuous training and interval training both raise VO2max, and"
+            " intervals by a little more, about 1.2 mL/kg/min."
+        ),
+        read_as=ReadAs.ABSTRACT,
+    ),
+    "frandsen_2025": Source(
+        citation=(
+            "Frandsen, J. S. B., et al., Nielsen, R. O. (2025). How much running"
+            " is too much? Identifying high-risk running sessions in a 5200-person cohort"
+            " study. British Journal of Sports Medicine, 59(17), e109380."
+            " https://doi.org/10.1136/bjsports-2024-109380"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC12421110",
+        says=(
+            "5,205 runners. One run more than 10% longer than the longest of the last 30"
+            " days raised the rate of overuse injury (1.64 times for 10 to 30% over)."
+            " Week-to-week changes in distance did not predict injury."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+    ),
+    "schumann_2022": Source(
+        citation=(
+            "Schumann, M., Feuerbacher, J. F., Sunkeler, M., et al. (2022). Compatibility"
+            " of concurrent aerobic and strength training for skeletal muscle size and"
+            " function: an updated systematic review and meta-analysis. Sports Medicine,"
+            " 52, 601-612."
+        ),
+        url="https://researchonline.jcu.edu.au/71546/",
+        says=(
+            "43 studies. Adding aerobic training to strength training did not reduce"
+            " maximal strength or size. It reduced explosive strength when both were done"
+            " in one session, and not when they were 3 hours or more apart."
+        ),
+        read_as=ReadAs.ABSTRACT,
+    ),
+    "ingram_2025": Source(
+        citation=(
+            "Ingram, L. A., Tomkinson, G. R., d'Unienville, N. M. A., et al. (2025)."
+            " Optimising the dose of static stretching to improve flexibility: a"
+            " systematic review, meta-analysis and multivariate meta-regression. Sports"
+            " Medicine, 55(3), 597-617."
+        ),
+        url=(
+            "https://unisa.edu.au/media-centre/Releases/2024/improving-flexibility-isnt-"
+            "that-much-of-a-stretch--all-it-takes-is-eight-minutes-per-week"
+        ),
+        says=(
+            "188 studies. Gains in flexibility level off at about 3 minutes of static"
+            " stretching per muscle in a session and 8 minutes a week. How hard the"
+            " stretch is and how the minutes are spread over the week make no difference."
+        ),
+        read_as=ReadAs.SUMMARY,
+    ),
+    "alizadeh_2023": Source(
+        citation=(
+            "Alizadeh, S., Daneshjoo, A., Zahiri, A., et al. (2023). Resistance training"
+            " induces improvements in range of motion: a systematic review and"
+            " meta-analysis. Sports Medicine, 53(3), 707-722."
+            " https://doi.org/10.1007/s40279-022-01804-x"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC9935664",
+        says=(
+            "55 studies. Resistance training with external load improves range of motion"
+            " as much as stretching does."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+    ),
+}
+
+RULES: dict[str, Rule] = {
+    "frequency": Rule(
+        does="Each major muscle group is trained at least twice in a cycle where the"
+        " number of sessions allows it, and the routine is chosen for that.",
+        sources=("acsm_2026", "pelland_2024"),
+        ours="A cycle of work and days off stands in for the week the sources speak of.",
+    ),
+    "volume": Rule(
+        does="A week starts near 10 sets for each major muscle group and rises slowly to"
+        " a ceiling. A set that trains a muscle indirectly counts as half.",
+        sources=("acsm_2026", "pelland_2024"),
+        ours="How fast it rises, the ceiling, the lower start for a beginner, and the"
+        " smaller share for calves and trunk.",
+    ),
+    "load": Rule(
+        does="For size, a wide range of repetitions. For strength, few repetitions with"
+        " heavy loads on the main lifts.",
+        sources=("schoenfeld_2021", "acsm_2026"),
+        ours="The exact ranges, given as repetitions because nobody is asked to test a maximum.",
+    ),
+    "effort": Rule(
+        does="Sets end one to three repetitions short of failure, and never at it.",
+        sources=("robinson_2023", "acsm_2026"),
+        ours="Further from failure on the main lifts and for a beginner, for the sake"
+        " of technique.",
+    ),
+    "rest": Rule(
+        does="Two and a half to three minutes of rest on the main lifts and a minute and"
+        " a half on the rest.",
+        sources=("acsm_2009", "singer_2024"),
+    ),
+    "progression": Rule(
+        does="The load goes up by 2 to 10% once the top of the range is reached on every"
+        " set in two sessions running, the smaller step for small muscles.",
+        sources=("acsm_2009",),
+        ours="Reading 'one to two repetitions over the target' as every set at the top"
+        " of a range, and the step within 2 to 10%.",
+    ),
+    "no_deload": Rule(
+        does="No week of full rest is planned. Less is done when he says he is worn out"
+        " or something hurts.",
+        sources=("coleman_2024",),
+        ours="Doing less on his word. The source tested a planned week of nothing.",
+    ),
+    "cardio_target": Rule(
+        does="Aerobic work rises toward 150 minutes of moderate effort a week, a vigorous"
+        " minute counting as two.",
+        sources=("who_2020",),
+    ),
+    "cardio_progression": Rule(
+        does="Weekly aerobic minutes rise by a tenth a cycle from what he does now.",
+        sources=("garber_2011",),
+        ours="The tenth, and where somebody who does none begins. The source says"
+        " gradually and gives no figure.",
+    ),
+    "longest_run": Rule(
+        does="No run is more than 10% longer than his longest of the last 30 days.",
+        sources=("frandsen_2025",),
+    ),
+    "intervals": Rule(
+        does="Most aerobic work is steady and moderate, with one session of intervals"
+        " once there is a base.",
+        sources=("milanovic_2015",),
+        ours="How large a base, and the shape of the intervals.",
+    ),
+    "concurrent": Rule(
+        does="Aerobic work is not put in the same session as jumps and agility. With"
+        " strength it may share a session, after the lifting.",
+        sources=("schumann_2022",),
+        ours="Lifting first when the two share a session.",
+    ),
+    "stretching": Rule(
+        does="Static stretching rises to 8 minutes a week for each muscle that needs it,"
+        " at most 3 in one session, held without pain.",
+        sources=("ingram_2025", "garber_2011"),
+        ours="Where it starts and how fast it rises.",
+    ),
+    "full_range": Rule(
+        does="Lifts are done through their full range, and the stretching is kept short.",
+        sources=("alizadeh_2023",),
+    ),
+    "agility": Rule(
+        does="Jumps and changes of direction twice a cycle, at the start of a session,"
+        " rising slowly in number.",
+        sources=("garber_2011",),
+        ours="All of the dose. The source says the best one is not known, and the"
+        " evidence in adults who do not compete is thin.",
+    ),
+    "fits_the_person": Rule(
+        does="The plan is fitted to his cycle and to the minutes he has, and what does"
+        " not fit is left out and said, not squeezed in.",
+        sources=("acsm_2026",),
+    ),
+}
+
+
+def rule(key: str) -> Rule:
+    """A rule by its name. A name that is not here is a bug in whoever asked."""
+    return RULES[key]

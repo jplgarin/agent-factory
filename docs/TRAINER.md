@@ -5,10 +5,12 @@ he has to train with, how his shifts run and what hurts, and gives it his weight
 measures. It keeps that, tells him what it understood, and knows where today falls in his
 cycle of work and days off.
 
-This is the first of three deliveries. What it does today is the ground the rest stands
-on: the profile, the cycle and the measurements. The plan and the session come next, and
-after them the record of what he did and the progression. Nothing below describes
-something that is not built.
+Two things are built. What the owner can use today through the bot is the profile, the
+cycle and the measurements. The rules that build a training plan, and that make it rise
+from one cycle to the next, are in the repository and tested, and **not yet reachable
+from the bot**: [the plan](#the-plan) says what they do. The record of what he did, which
+is what a progression has to go by, comes after. Nothing below describes something that
+is not built.
 
 It speaks Spanish. The rest of the bot speaks English. What the trainer says lives in one
 module ([core/trainer/words_es.py](../core/trainer/words_es.py)), so another language is
@@ -105,6 +107,73 @@ What a scale estimates (body fat, muscle mass, the figure it calls visceral fat)
 as what the scale said. A home scale does not measure visceral fat. The waist is the
 useful measure of that at home.
 
+## The plan
+
+Built and tested, and not yet reachable from the bot.
+
+A plan is made by code and never by a model ([core/trainer/plan.py](../core/trainer/plan.py)).
+The same person, with the same list of exercises, gets the same plan, and every choice in
+it goes back to a written rule.
+
+### What each rule rests on
+
+[core/trainer/evidence.py](../core/trainer/evidence.py) is the one place that says why. It
+holds the sources, each with its citation, where it was read, what it says in our words,
+and how much of it was read: the full text, an abstract, or somebody else's summary of
+it. And it holds the rules, each naming the sources it rests on and saying in words which
+part of it no source gives.
+
+That second part matters as much as the first. The sources say that ten sets a week for a
+muscle group is a sound place to start and that more gives more, with less each time.
+They do not say how many cycles to wait before adding a set. That number is ours, and the
+rule says so. A test fails if the code applies a rule that is not written there, if a rule
+names a source that is not there, or if a source is listed that no rule uses.
+
+| What | The rule | Rests on |
+|---|---|---|
+| How often | Every major muscle group at least twice in a cycle | ACSM 2026; Pelland et al. 2024 |
+| How much | About 10 sets a week for a muscle group to start, an indirect set counting as half, rising slowly to a ceiling | ACSM 2026; Pelland et al. 2024 |
+| How heavy | A wide range of repetitions for size; few and heavy on the main lifts for strength | Schoenfeld et al. 2021; ACSM 2026 |
+| How hard | Sets end one to three repetitions short of failure | Robinson et al. 2023; ACSM 2026 |
+| How long to rest | Two and a half to three minutes on the main lifts, a minute and a half on the rest | ACSM 2009; Singer et al. 2024 |
+| When the load goes up | By 2 to 10% after two sessions running at the top of the range | ACSM 2009 |
+| Weeks off | None planned | Coleman et al. 2024 |
+| Aerobic work | Toward 150 minutes of moderate effort a week, a tenth more each cycle | WHO 2020; Garber et al. 2011 |
+| The longest run | At most 10% longer than the longest of the last 30 days | Frandsen et al. 2025 |
+| Intervals | One session, once there is a base | Milanovic et al. 2015 |
+| Aerobic work and jumps | Not in the same session | Schumann et al. 2022 |
+| Stretching | Up to 8 minutes a week for a muscle, 3 in a session | Ingram et al. 2025; Garber et al. 2011 |
+| Range of motion | Lifts through their full range | Alizadeh et al. 2023 |
+| Agility | Twice a cycle, rising slowly. The best dose is not known, and the rule says so | Garber et al. 2011 |
+
+Three of the fourteen sources were read as somebody else's account of them and are marked
+as that: the ACSM's own page about its 2026 position stand, a lecturer's summary of
+Garber et al., and a university's release about Ingram et al.
+
+### How a plan is built
+
+1. **The routine** follows from the first rule. Up to four sessions in a cycle: full
+   body, each day with other movements. Five: upper, lower, push, pull, legs. Six: push,
+   pull and legs, twice round. He can ask for one by name. With too few sessions for it,
+   the plan says so: push, pull and legs in three sessions works most muscle groups once.
+2. **The exercises** come from a list a person can read and correct
+   ([core/trainer/exercises.py](../core/trainer/exercises.py)): what each needs, what it
+   trains directly and along the way, and which sore parts it is left out for. A movement
+   with nothing that suits what he has or what hurts is left out and named.
+3. **Sets, repetitions, effort and rest** follow from his goal and his experience.
+4. **Each session is cut to the minutes he has**, the smaller exercises first and the
+   main lifts last.
+5. **Work is added** where a muscle group is under its aim, while a session has time: a
+   set, or one more exercise. What still falls short is a note on the plan.
+
+Which sore part rules out which exercise is a cautious list of ours.
+
+### How it rises
+
+[core/trainer/progression.py](../core/trainer/progression.py). The load of a lift goes up
+when what he did says it can, by the smallest thing he can add. Weekly sets, aerobic
+minutes, stretching and jumps go up a little every cycle, each to its ceiling.
+
 ## What is kept, and how
 
 | Table | Holds | Sealed |
@@ -161,8 +230,9 @@ other (`af spend`). Words and short measures cost nothing.
 - **It is not medical advice.** It diagnoses nothing and prescribes nothing. The signs of
   alarm are a short list in code and what a model notices. A sentence neither recognises
   is not caught.
-- **Nobody with a qualification has reviewed its rules.** That is acceptable for the
-  owner's own use. It has to be done before anybody else uses it.
+- **Nobody with a qualification has reviewed its rules,** its reading of the sources, or
+  which exercise is left out for which sore part. That is acceptable for the owner's own
+  use. It has to be done before anybody else uses it.
 - **It is one person's.** The tables carry a user on every row, and today there is one.
   Between two users, the code keeps them apart. Between the two spaces, the database does.
   Giving it to somebody else needs their own way in, isolation held by the database,
@@ -183,6 +253,14 @@ other (`af spend`). Words and short measures cost nothing.
   reader is asked, and that a number that cannot be right is dropped and never bent.
 - [tests/unit/test_trainer_boundary.py](../tests/unit/test_trainer_boundary.py): what its
   code may reach.
+- [tests/unit/test_trainer_evidence.py](../tests/unit/test_trainer_evidence.py): every
+  rule rests on a source that is listed or says it is ours, and the list of exercises
+  holds together.
+- [tests/unit/test_trainer_plan.py](../tests/unit/test_trainer_plan.py): the routine for
+  each number of sessions, twice a cycle, at the aim, never longer than he has, nothing
+  that loads what hurts, and the same plan every time.
+- [tests/unit/test_trainer_progression.py](../tests/unit/test_trainer_progression.py): the
+  load after two sessions at the top, and each ceiling.
 - [tests/db/test_trainer.py](../tests/db/test_trainer.py): with a real database. What is
   kept and what waits, once and only once, sealed and bound to its place, key rotation,
   shadow mode, and that neither his words nor the answer's are left in the record.
