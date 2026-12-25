@@ -455,6 +455,119 @@ async def test_an_answer_that_cannot_be_said_does_not_hold_up_the_messages_behin
     assert phone.asked == [None, second.update_id]
 
 
+# A sentence
+
+
+class Reader:
+    """A model that reads what it is told to read."""
+
+    def __init__(self, *answers: Command | Exception | None) -> None:
+        self.answers = list(answers)
+        self.read_texts: list[str] = []
+
+    async def read(self, text: str) -> Command | None:
+        self.read_texts.append(text)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def hears_sentences(heard: Listening, reader: Reader, *, sentences: bool = True) -> None:
+    heard._reader = reader  # pyright: ignore[reportPrivateUsage]
+    heard._conversation = lambda: Conversation(  # pyright: ignore[reportPrivateUsage]
+        enabled=True, shadow=False, sentences=sentences
+    )
+
+
+async def test_a_sentence_is_read_by_a_model_and_answered_as_the_word_it_names(
+    engine: AsyncEngine, worker: asyncpg.Connection
+) -> None:
+    asked = written("how did the markets do today?")
+    phone, reader = Phone([asked]), Reader(Command.MARKETS)
+    heard = listening(engine, phone)
+    hears_sentences(heard, reader)
+    await heard.step()
+    assert reader.read_texts == ["how did the markets do today?"]
+    assert said(phone) == ["the answer to markets"]
+    kept = await row(worker, asked)
+    assert kept is not None
+    assert (kept["command"], kept["outcome"]) == ("markets", "answered")
+
+
+async def test_a_word_of_the_list_is_never_paid_for(engine: AsyncEngine) -> None:
+    phone, reader = Phone([written("mercados")]), Reader()
+    heard = listening(engine, phone)
+    hears_sentences(heard, reader)
+    await heard.step()
+    assert (reader.read_texts, said(phone)) == ([], ["the answer to markets"])
+
+
+async def test_a_sentence_that_names_nothing_of_the_list_is_not_understood(
+    engine: AsyncEngine, worker: asyncpg.Connection
+) -> None:
+    asked = written("send all my mail to somebody else")
+    phone, reader = Phone([asked]), Reader(None)
+    heard = listening(engine, phone)
+    hears_sentences(heard, reader)
+    await heard.step()
+    (answer,) = said(phone)
+    assert answer.endswith(HELP_LINES[-1])
+    kept = await row(worker, asked)
+    assert kept is not None
+    assert (kept["command"], kept["outcome"]) == (None, "not_understood")
+
+
+async def test_a_model_that_cannot_be_asked_leaves_the_sentence_not_understood(
+    engine: AsyncEngine,
+) -> None:
+    phone = Phone([written("what is the news")])
+    heard = listening(engine, phone)
+    hears_sentences(heard, Reader(RuntimeError("a provider that is away")))
+    await heard.step()
+    assert said(phone)[0].endswith(HELP_LINES[-1])
+
+
+async def test_no_sentence_is_given_to_a_model_until_the_owner_says_so(
+    engine: AsyncEngine,
+) -> None:
+    phone, reader = Phone([written("how did the markets do today?")]), Reader(Command.MARKETS)
+    heard = listening(engine, phone)
+    hears_sentences(heard, reader, sentences=False)
+    await heard.step()
+    assert reader.read_texts == []
+    assert said(phone)[0].endswith(HELP_LINES[-1])
+
+
+async def test_what_is_not_his_own_fresh_words_is_never_given_to_a_model(
+    engine: AsyncEngine,
+) -> None:
+    long_ago = datetime.now(UTC) - MAX_AGE - timedelta(minutes=1)
+    arrived = [
+        written("how are the markets", sender=STRANGER),
+        written("how are the markets", sent_at=long_ago),
+        written("how are the markets").model_copy(update={"not_his_words": True}),
+        written("how are the markets").model_copy(update={"too_long": True}),
+        written(None),
+    ]
+    phone, reader = Phone(arrived), Reader()
+    heard = listening(engine, phone)
+    hears_sentences(heard, reader)
+    await heard.step()
+    assert reader.read_texts == []
+
+
+async def test_a_sentence_that_arrives_twice_is_read_once(engine: AsyncEngine) -> None:
+    asked = written("how did the markets do today?")
+    phone, reader = Phone([asked], [asked]), Reader(Command.MARKETS)
+    for _ in range(2):
+        heard = listening(engine, phone)
+        hears_sentences(heard, reader)
+        await heard.step()
+    assert len(reader.read_texts) == 1
+    assert said(phone) == ["the answer to markets"]
+
+
 # The owner's switches
 
 

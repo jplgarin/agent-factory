@@ -9,6 +9,7 @@ from core.facts.models import Verdict as SourceVerdict
 from core.jobs.reading import Reading
 from core.mail.drafting import DraftedReply
 from core.mail.triage import Verdict
+from core.messaging.reading import Asked
 from core.news.models import Grouping
 
 Line = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
@@ -55,3 +56,9 @@ class FactCheck(SourceVerdict):
 class NewsGrouping(Grouping):
     """What the news grouper answers: which of the numbered headlines report the same
     event, and which matter most. Numbers and no text. Code decides what is told (docs/NEWS.md)."""
+
+
+class MessageRead(Asked):
+    """What the message reader answers: the one thing of a short list that a sentence of
+    the owner's asks for, or none. One word and no text. Code looks the word up in its own
+    list and does the rest (docs/CONVERSATION.md)."""

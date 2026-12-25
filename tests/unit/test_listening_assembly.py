@@ -5,6 +5,7 @@ from typing import cast
 
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
+from temporalio.client import Client
 
 from apps.shared.settings import WorkerSettings
 from apps.worker.assembly import build_listening
@@ -38,6 +39,7 @@ def built(config_dir: Path, token: str | None) -> Listening:
         news=cast(NewsActivities, None),
         markets=cast(MarketsActivities, None),
         jobs=cast(JobTrackerActivities, None),
+        client=cast(Client, None),
     )
 
 

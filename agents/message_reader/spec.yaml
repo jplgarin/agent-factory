@@ -1,0 +1,22 @@
+# The message reader (docs/CONVERSATION.md). It reads one sentence the owner wrote to his
+# bot and says which thing of a short list he is asking for, or none of them. It holds no
+# tools and delegates to nobody: its answer is one word of the list, and code does the rest.
+id: message_reader
+description: Says which of a short list of things a sentence of the owner's asks for, or none of them.
+spaces: [personal]
+version: 0.1.0
+model: claude-haiku-5-5
+system_prompt_path: prompts/message_reader.md
+tools: []
+output_schema: agents.outputs:MessageRead
+budgets:
+  max_steps: 3
+  max_tokens: 6000
+  max_cost_usd: "0.01"
+  timeout_s: 30
+can_delegate_to: []
+max_delegation_depth: 0
+# It reads a sentence that arrived over a channel. So it is shown the owner's name,
+# languages and time zone and nothing else about him: what it was never shown it cannot
+# be talked into repeating.
+owner_data: name

@@ -93,6 +93,14 @@ job applications, he wants the whole file. It is sent under these terms.
 What this adds to what whoever writes from his account can get is written in
 [CONVERSATION.md](../CONVERSATION.md#what-is-left).
 
+## Amendment, 2026-12-24: sentences
+
+Built as "What this does not decide" said it would be. With `sentences: true` in
+`conversation.yaml`, a message that is not a word of the list is read by an agent with no
+tools, `message_reader`, whose whole answer is one word of that list or none. The words
+themselves never reach it. The sentence is fenced and the run is tainted. It is off by
+default, and a labelled set to measure it on is still to be made.
+
 ## Alternatives considered
 
 - **A webhook.** Answers faster by a second and needs a public address, a certificate

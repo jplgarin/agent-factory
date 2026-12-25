@@ -32,6 +32,9 @@ class Conversation(BaseModel):
     # answer is a few lines about his day, and a file is the whole of something, on the
     # servers of whoever carries it.
     files: StrictBool = False
+    # Whether a sentence that is not one of the words is given to a model to read. Off
+    # until he says so: each one costs a little and is sent to the model's provider.
+    sentences: StrictBool = False
 
 
 OFF = Conversation()

@@ -127,7 +127,9 @@ words, each of which reads and changes nothing, and no model reads what you writ
 
 It has a shadow mode of its own: the answer is built and recorded and not sent, and
 `af brief sent` shows it. With `files: true` the word `jobs` is answered with the Excel
-report of your applications as a file. It is off until you turn it on.
+report of your applications as a file. With `sentences: true` a message that is not one
+of the words is read by a model that can only name one of them, and that agent needs its
+prompt, `prompts/message_reader.md`. Both are off until you turn them on.
 
 ## Facts through the day
 

@@ -78,7 +78,8 @@ def test_a_workers_catalog_holds_its_own_spaces_agents(space: Space) -> None:
     catalog = build_catalog(space, EXAMPLE)
     assert catalog.space is space
     # The job reader and the agents of the facts and the news are the personal space's.
-    personal = ("fact_checker", "fact_writer", "job_reader", "news_grouper")
+    # And the reader of what the owner writes to his bot, in the space that listens.
+    personal = ("fact_checker", "fact_writer", "job_reader", "message_reader", "news_grouper")
     own = personal if space is Space.PERSONAL else ()
     assert [agent.id for agent in catalog.agents.instances()] == [
         f"email.{space.value}",
@@ -93,6 +94,7 @@ def test_a_workers_catalog_holds_its_own_spaces_agents(space: Space) -> None:
                 "agents.outputs:FactCheck",
                 "agents.outputs:FactProposal",
                 "agents.outputs:JobReading",
+                "agents.outputs:MessageRead",
                 "agents.outputs:NewsGrouping",
             ]
             if own

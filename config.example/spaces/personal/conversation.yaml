@@ -18,3 +18,9 @@ shadow: true
 # of your job applications, by the word `jobs`. It holds names out of your mail, and
 # Telegram's servers hold whatever a bot sends. While this is off you are told so.
 files: false
+
+# Whether a message that is not one of the words is read by a model, so that you can
+# write a sentence. The model has no tools and can only name one of the same words. Each
+# sentence costs a little and is sent to the model's provider. It needs the prompt
+# prompts/message_reader.md.
+sentences: false
