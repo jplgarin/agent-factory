@@ -138,8 +138,15 @@ async def finish_inbound(
     outcome: Handled,
     command: Command | None,
     now: datetime,
+    forget_text: bool = False,
 ) -> bool:
-    """Close a message with what became of it. False if it was already closed."""
+    """Close a message with what became of it. False if it was already closed.
+
+    `forget_text` empties his words as the message is closed. It is for a message that
+    said something of his health: what was understood of it is kept sealed elsewhere,
+    and the words are not kept a second time in the clear.
+    """
+    forgotten = {"text_": None} if forget_text else {}
     result = await conn.execute(
         update(InboundMessageRow)
         .where(
@@ -154,6 +161,7 @@ async def finish_inbound(
             outcome=outcome.value,
             command=None if command is None else command.value,
             finished_at=now,
+            **forgotten,
         )
     )
     return _changed(result) == 1

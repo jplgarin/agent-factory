@@ -54,6 +54,13 @@ Only his own account is listened to, and the worker asks Telegram for it, so not
 this machine. If he switches it on, a sentence is read by a model with no tools that can
 only name one of the same words.
 
+One of those words reaches a **personal trainer** ([docs/TRAINER.md](docs/TRAINER.md)), the
+one part of the conversation that writes. He tells it his goal, his shifts, what hurts and
+his weight. A model with no tools turns a sentence into a form of numbers and fixed words,
+and code checks it, decides what is kept and what waits for his yes, and seals it with the
+space's key. It writes in its own tables and can reach nothing else
+([ADR 0009](docs/adr/0009-the-trainer-writes.md)).
+
 Through the day it can also tell him **something worth knowing**
 ([docs/FACTS.md](docs/FACTS.md)). A model proposes a fact and the story behind it, code
 looks it up on the web, and each sentence is told only if three sources that do not depend

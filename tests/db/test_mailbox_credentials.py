@@ -26,12 +26,15 @@ from db.mailbox_credentials import (
     state_hash,
     store_credential,
 )
+from db.trainer import MEASUREMENTS_TABLE, PENDING_TABLE, PROFILES_TABLE
 from integrations.crypto.envelope import KeyRing
 from tests.db import seeds
 from tests.db.catalog import sqlstate
 from tests.db.conftest import Database
 
 TABLES = (CREDENTIALS_TABLE, AUTH_FLOWS_TABLE)
+# What the trainer keeps of a person is sealed the same way (docs/TRAINER.md).
+TRAINER_TABLES = (PROFILES_TABLE, MEASUREMENTS_TABLE, PENDING_TABLE)
 OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
 TOKEN = b"1//synthetic-refresh-token-0001"
 SCOPES = frozenset({"https://www.googleapis.com/auth/gmail.modify"})
@@ -185,7 +188,8 @@ async def test_no_column_of_the_schema_is_named_for_a_plain_secret(
                 "ciphertext": "bytea",
             }, table
             assert found["key_version"] == "integer", table
-    assert {table for table, found in columns.items() if "ciphertext" in found} == set(TABLES)
+    sealed = {table for table, found in columns.items() if "ciphertext" in found}
+    assert sealed == {*TABLES, *TRAINER_TABLES}
 
 
 @pytest.mark.parametrize(

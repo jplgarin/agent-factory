@@ -16,6 +16,8 @@ APP_ROLES = (
 )
 # Functions the migrations create. Listed so that a new one is checked here on purpose.
 FUNCTIONS = {
+    # A message's words can be emptied and never rewritten (migration 0030).
+    "inbound_text_only_emptied",
     "audit_event_hash",
     "audit_events_guard",
     "audit_events_chain",

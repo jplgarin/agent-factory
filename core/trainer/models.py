@@ -1,0 +1,125 @@
+"""What the trainer knows of its user, as data (docs/TRAINER.md).
+
+Nothing here is free text. Every field is a number, a date or one of a fixed list of
+words. So what a model read out of a sentence can be checked by code, and nothing a
+sentence said can be kept and come back later as if it were the system's own words.
+"""
+
+from datetime import date
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# How long one stretch of days of work, or of days off, may be.
+MAX_BLOCK_DAYS = 14
+MAX_MINUTES = 240
+MIN_HEIGHT_CM, MAX_HEIGHT_CM = 120, 230
+MAX_LIMITATIONS = 9
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Goal(StrEnum):
+    BUILD_MUSCLE = "build_muscle"
+    LOSE_FAT = "lose_fat"
+    RECOMPOSITION = "recomposition"
+    STRENGTH = "strength"
+    FITNESS = "fitness"
+
+
+class Experience(StrEnum):
+    BEGINNER = "beginner"
+    INTERMEDIATE = "intermediate"
+    ADVANCED = "advanced"
+
+
+class Equipment(StrEnum):
+    # He trains with no equipment at all. Said, and not the same as not having said.
+    BODYWEIGHT = "bodyweight"
+    DUMBBELLS = "dumbbells"
+    BARBELL = "barbell"
+    BENCH = "bench"
+    RACK = "rack"
+    PULLUP_BAR = "pullup_bar"
+    BANDS = "bands"
+    KETTLEBELL = "kettlebell"
+    CABLES = "cables"
+    MACHINES = "machines"
+    # A gym with all of the above.
+    GYM = "gym"
+
+
+class Area(StrEnum):
+    NECK = "neck"
+    SHOULDER = "shoulder"
+    ELBOW = "elbow"
+    WRIST = "wrist"
+    UPPER_BACK = "upper_back"
+    LOWER_BACK = "lower_back"
+    HIP = "hip"
+    KNEE = "knee"
+    ANKLE = "ankle"
+
+
+class Side(StrEnum):
+    LEFT = "left"
+    RIGHT = "right"
+    BOTH = "both"
+
+
+class Limitation(_Model):
+    """A part of the body that hurts or that he has to look after."""
+
+    area: Area
+    side: Side = Side.BOTH
+
+
+class Cycle(_Model):
+    """How his days of work and his days off follow each other, and where the count
+    starts. A week of five and two is one of these, and so is four and four."""
+
+    work_days: int = Field(ge=1, le=MAX_BLOCK_DAYS)
+    off_days: int = Field(ge=1, le=MAX_BLOCK_DAYS)
+    # Any first day of a stretch of work, past or to come.
+    first_work_day: date
+
+
+class Profile(_Model):
+    """What the trainer knows of one user. A field that is empty was never said."""
+
+    goal: Goal | None = None
+    experience: Experience | None = None
+    equipment: tuple[Equipment, ...] = ()
+    # How long he can train on a day he works and on a day off. Zero is an answer.
+    work_day_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    off_day_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    limitations: tuple[Limitation, ...] = Field(default=(), max_length=MAX_LIMITATIONS)
+    # He said what has to be looked after, or that nothing has. Without this an empty
+    # list would read as a body with no limits, which nobody said.
+    limitations_known: bool = False
+    cycle: Cycle | None = None
+    height_cm: int | None = Field(default=None, ge=MIN_HEIGHT_CM, le=MAX_HEIGHT_CM)
+
+    @field_validator("equipment")
+    @classmethod
+    def _each_once_in_one_order(cls, value: tuple[Equipment, ...]) -> tuple[Equipment, ...]:
+        return tuple(sorted(set(value)))
+
+
+class ProfilePatch(_Model):
+    """What one message says about him. A field that is empty says nothing."""
+
+    goal: Goal | None = None
+    experience: Experience | None = None
+    equipment_add: tuple[Equipment, ...] = ()
+    equipment_remove: tuple[Equipment, ...] = ()
+    work_day_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    off_day_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    limitations_add: tuple[Limitation, ...] = Field(default=(), max_length=MAX_LIMITATIONS)
+    limitations_remove: tuple[Limitation, ...] = Field(default=(), max_length=MAX_LIMITATIONS)
+    # He said that nothing hurts.
+    no_limitations: bool = False
+    cycle: Cycle | None = None
+    height_cm: int | None = Field(default=None, ge=MIN_HEIGHT_CM, le=MAX_HEIGHT_CM)

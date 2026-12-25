@@ -195,6 +195,7 @@ def build_catalog(space: Space, specs: tuple[AgentSpec, ...] = SPECS) -> Catalog
             "agents.outputs:FactCheck": agents.outputs.FactCheck,
             "agents.outputs:NewsGrouping": agents.outputs.NewsGrouping,
             "agents.outputs:MessageRead": agents.outputs.MessageRead,
+            "agents.outputs:TrainerReading": agents.outputs.TrainerReading,
         },
         prices=MODEL_PRICES,
         settings=RuntimeSettings(),

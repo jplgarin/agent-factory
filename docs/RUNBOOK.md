@@ -211,7 +211,14 @@ A value for a new token or password: `openssl rand -base64 36`.
 ([MAILBOXES.md](MAILBOXES.md#secrets-in-the-database)). Keep a copy outside the machine;
 a backup's sealed `.env` is one.
 
-If a key is lost or is to be replaced, nothing else is lost with it: put a new key into
+**A key that is lost takes what the trainer keeps with it** ([TRAINER.md](TRAINER.md)):
+the profile and the measures are sealed with the space's key and cannot be made again.
+Keep the key as you keep a backup, which holds it in its sealed `.env`. To replace a key
+that you still have, add the new version next to the old one (`2:<key>,1:<key>`), `make
+up`, re-wrap the trainer's rows with `db.trainer.rewrap_trainer`, and only then remove the
+old version.
+
+For the mailboxes alone, if a key is lost or is to be replaced, nothing else is lost with it: put a new key into
 `.env` in the same form, `make up`, and authorise each Gmail mailbox of that space again with
 `uv run af --space personal mailbox auth personal_gmail`. The code can also re-wrap the
 stored rows under a new key without asking Google again

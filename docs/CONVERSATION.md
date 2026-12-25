@@ -50,6 +50,7 @@ One word, in English or Spanish, with or without a slash in front:
 | `spend` | `gasto`, `cost` | What the agents cost today and this month, and the dearest of them |
 | `status` | `estado` | What the schedules said today, and whether a mailbox needs him |
 | `jobs` | `candidaturas`, `excel`, `applications` | The Excel report of his job applications, as a file, made now from the record ([below](#a-file)) |
+| `trainer` | `entrenador`, and its own words: `hoy`, `perfil`, `deshacer`, `sí`, `no` | The owner's trainer, which answers in Spanish ([TRAINER.md](TRAINER.md)) |
 | `help` | `ayuda`, `/start` | This list |
 
 An answer holds what the channel carries already and nothing more
@@ -60,6 +61,10 @@ asking is the owner's own act.
 
 Nothing he wrote is repeated in an answer. What is said about a message that is not
 acted on is fixed words.
+
+Every one of these reads and changes nothing, **except the trainer**. What he tells it is
+kept, in its own tables and under its own rule
+([TRAINER.md](TRAINER.md#the-one-thing-that-is-new), [ADR 0009](adr/0009-the-trainer-writes.md)).
 
 ## A sentence
 
@@ -187,6 +192,11 @@ docker compose logs worker-personal | grep -E "owner_message|listening|messages_
 
 His words to the bot, up to 500 characters each, and what became of each
 ([RETENTION.md](RETENTION.md)). Nothing of anybody else's.
+
+The words of a message that was for the trainer are emptied once it is dealt with, and the
+words of the trainer's answers are not kept at all: what he told it is sealed in the
+trainer's own tables, and not a second time here in the clear
+([TRAINER.md](TRAINER.md#what-is-kept-and-how)).
 
 ## What is left
 

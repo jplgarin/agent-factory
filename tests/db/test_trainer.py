@@ -1,0 +1,768 @@
+"""The trainer with a real database, and the model that reads a sentence played by a
+fake that answers with the form it is told to (docs/TRAINER.md).
+
+What is held down here: what is kept and what waits for his yes, that a message writes
+once, that what is kept cannot be read without the space's key, and that nothing he
+tells his trainer is left in the clear in the record of the conversation.
+"""
+
+import os
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, date, datetime, timedelta
+from itertools import count
+from typing import Any, cast
+
+import asyncpg
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from apps.shared.conversation import Conversation
+from apps.shared.messaging import Messaging
+from apps.shared.space_config import ConfigFileError
+from apps.shared.trainer import Trainer
+from apps.worker.conversation import Listening
+from apps.worker.mail_digest import MailDigestActivities
+from apps.worker.messaging import NOT_KEPT, MessagingActivities
+from apps.worker.trainer import ASKED_WINDOW, PENDING_LIFE, Claim, TrainerDesk
+from core.domain.space import Space
+from core.messaging.inbound import HELP_LINES, Command, Incoming
+from core.messaging.models import Channel, Message, Reply
+from core.trainer import words_es as words
+from core.trainer.measures import Measure
+from core.trainer.profile import Topic
+from core.trainer.reading import TrainerRead
+from db.engine import create_engine
+from db.trainer import rewrap_trainer
+from integrations.crypto.envelope import KeyRing, SecretError
+from tests.db.conftest import Database
+from tests.unit.test_trainer_reading import form
+
+OWN = Space.PERSONAL
+STRANGER = "2000000002"
+TODAY = date(2026, 12, 25)
+NOW = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
+TELEGRAM = Channel.TELEGRAM
+CYCLE = {"work_days": 4, "off_days": 4, "first_work_day": "2026-12-24"}
+WEIGHS_80 = {"measure": "weight", "value": 80, "side": "unsaid"}
+USERS = "SELECT count(*) FROM trainer_users WHERE account = $1"
+EVERYTHING = {
+    "goal": "build_muscle",
+    "experience": "intermediate",
+    "equipment_add": ["dumbbells", "bench"],
+    "work_day_minutes": 20,
+    "off_day_minutes": 60,
+    "limitations_add": [{"area": "knee", "side": "left"}],
+    "cycle": CYCLE,
+}
+
+
+@pytest.fixture
+async def engine(database: Database) -> AsyncIterator[AsyncEngine]:
+    engine = create_engine(database.space_url(OWN))
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+async def worker(database: Database) -> AsyncIterator[asyncpg.Connection]:
+    conn = await database.connect(OWN.db_role)
+    yield conn
+    await conn.close()
+
+
+@pytest.fixture
+def account() -> str:
+    """An account of its own for each test, so that each has a user of its own."""
+    return str(uuid.uuid4().int % 10**15)
+
+
+def ring(versions: int = 1) -> KeyRing:
+    return KeyRing(OWN, {n: os.urandom(32) for n in range(1, versions + 1)})
+
+
+class Reader:
+    """A model that answers with the forms it was given, in order, and remembers what it
+    was shown."""
+
+    def __init__(self, *answers: dict[str, Any] | Exception | None) -> None:
+        self.answers = list(answers)
+        self.shown: list[tuple[str, date, tuple[Topic, ...]]] = []
+
+    async def read(
+        self, text: str, *, today: date, waiting_for: Sequence[Topic]
+    ) -> TrainerRead | None:
+        self.shown.append((text, today, tuple(waiting_for)))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return None if answer is None else TrainerRead.model_validate(answer)
+
+
+class Desk:
+    """A trainer's desk and one person writing to it."""
+
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        account: str,
+        *answers: dict[str, Any] | Exception | None,
+        keys: KeyRing | None = None,
+        settings: Trainer | None = None,
+        keyless: bool = False,
+    ) -> None:
+        self.reader = Reader(*answers)
+        self.account = account
+        self.settings = Trainer(enabled=True, shadow=False) if settings is None else settings
+        self.keys = None if keyless else (keys or ring())
+        self.desk = TrainerDesk(
+            space=OWN,
+            engine=engine,
+            keys=self.keys,
+            reader=self.reader,
+            settings=lambda: self.settings,
+        )
+        self.now = NOW
+
+    async def says(
+        self, text: str, *, cause: uuid.UUID | None = None, today: date = TODAY
+    ) -> list[str]:
+        self.now += timedelta(seconds=20)
+        reply = await self.desk.answer(
+            text,
+            channel=TELEGRAM,
+            account=self.account,
+            cause=cause or uuid.uuid4(),
+            today=today,
+            now=self.now,
+        )
+        # What the trainer says is never written down in the record of what was said.
+        assert reply.private
+        return list(reply.lines)
+
+    async def claims(self, text: str) -> Claim:
+        return await self.desk.claims(text, channel=TELEGRAM, account=self.account, now=self.now)
+
+
+async def counts(worker: asyncpg.Connection, account: str) -> dict[str, int]:
+    """How many rows each of the trainer's tables holds for one account."""
+    found = {}
+    for table in ("trainer_profiles", "trainer_measurements", "trainer_pending"):
+        found[table.removeprefix("trainer_")] = await worker.fetchval(
+            f"SELECT count(*) FROM {table} t JOIN trainer_users u"
+            " ON u.space = t.space AND u.id = t.user_id WHERE u.account = $1",
+            account,
+        )
+    return found
+
+
+def lines_of(*parts: Sequence[str]) -> list[str]:
+    return list(words.fitted([line for part in parts for line in part]))
+
+
+# What he tells it about himself
+
+
+async def test_what_he_tells_it_is_kept_said_back_and_followed_by_what_is_still_missing(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    told = {"goal": "build_muscle", "equipment_add": ["dumbbells"]}
+    he = Desk(engine, account, form(told))
+    answer = await he.says("quiero ganar músculo y tengo mancuernas")
+    assert answer[:3] == [
+        "Apuntado en tu perfil:",
+        "- objetivo: ganar músculo",
+        "- material: mancuernas",
+    ]
+    # Three questions at most, in the trainer's own order, and only for what is missing.
+    assert answer[3] == "Para seguir necesito saber:"
+    assert words.fitted([f"- {words.QUESTIONS[Topic.EXPERIENCE]}"])[0] in answer
+    assert not any("objetivo" in line and line.startswith("- ¿") for line in answer)
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
+    shown = await he.says("perfil")
+    assert "- Objetivo: ganar músculo" in shown
+    assert "- Material: mancuernas" in shown
+    assert "- Experiencia: sin decir" in shown
+    # The reader was shown his sentence, today, and that nothing had been asked yet.
+    assert he.reader.shown == [("quiero ganar músculo y tengo mancuernas", TODAY, ())]
+
+
+async def test_each_change_is_a_version_and_the_one_before_is_still_there(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form({"goal": "fitness"}), form({"experience": "beginner"}))
+    await he.says("quiero estar en forma")
+    await he.says("soy principiante")
+    versions = await worker.fetch(
+        "SELECT p.version FROM trainer_profiles p JOIN trainer_users u"
+        " ON u.id = p.user_id WHERE u.account = $1 ORDER BY p.version",
+        account,
+    )
+    assert [row["version"] for row in versions] == [1, 2]
+    # A worker can add a version. It cannot change one or take one away.
+    for statement in (
+        "UPDATE trainer_profiles SET version = 9",
+        "UPDATE trainer_profiles SET ciphertext = ciphertext",
+        "UPDATE trainer_profiles SET cause = cause",
+        "DELETE FROM trainer_profiles",
+        "DELETE FROM trainer_measurements",
+        "DELETE FROM trainer_users",
+    ):
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await worker.execute(statement)
+
+
+async def test_a_short_answer_after_a_question_is_read_as_the_answer(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(engine, account, form({"goal": "strength"}), form({"experience": "intermediate"}))
+    assert await he.claims("intermedio") is Claim.NO
+    await he.says("quiero ganar fuerza")
+    # The trainer has just asked, so the next thing he writes may be the answer.
+    assert await he.claims("intermedio") is Claim.ASKED
+    await he.says("intermedio")
+    asked = he.reader.shown[1][2]
+    assert asked == (Topic.EXPERIENCE, Topic.EQUIPMENT, Topic.WORK_MINUTES)
+    # And a while later it is no longer taken for an answer.
+    he.now += ASKED_WINDOW + timedelta(minutes=1)
+    assert await he.claims("mancuernas") is Claim.NO
+
+
+async def test_a_change_to_what_he_said_before_waits_for_his_yes(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}))
+    done = await he.says("todo de una vez")
+    assert done[-2:] == [
+        "Con esto tengo tu perfil completo.",
+        "El plan de entrenamiento llega en la siguiente entrega.",
+    ]
+    asked = await he.says("ahora quiero perder grasa")
+    assert asked == lines_of(
+        ["Esto cambia algo que ya me habías dicho, así que te lo consulto:"],
+        ["- objetivo: perder grasa"],
+        ["Contesta sí para aplicarlo o no para dejarlo como estaba. Espero diez minutos."],
+    )
+    assert "- Objetivo: ganar músculo" in await he.says("perfil")
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 1}
+    assert await he.says("sí") == [words.ACCEPTED, "- objetivo: perder grasa"]
+    assert "- Objetivo: perder grasa" in await he.says("perfil")
+    assert await counts(worker, account) == {"profiles": 2, "measurements": 0, "pending": 1}
+    closed = await worker.fetchval(
+        "SELECT closed_as FROM trainer_pending p JOIN trainer_users u ON u.id = p.user_id"
+        " WHERE u.account = $1",
+        account,
+    )
+    assert closed == "yes"
+    # A yes with nothing waiting changes nothing.
+    assert await he.says("sí") == list(words.NOTHING_WAITING)
+
+
+async def test_a_limit_is_added_at_once_and_lifted_only_with_his_yes(
+    engine: AsyncEngine, account: str
+) -> None:
+    knee = [{"area": "knee", "side": "left"}]
+    he = Desk(
+        engine,
+        account,
+        form({"limitations_add": knee}),
+        form({"limitations_remove": knee}),
+        form({"no_limitations": True}),
+    )
+    assert await he.says("me duele la rodilla izquierda") == lines_of(
+        ["Apuntado en tu perfil:", "- zona que cuidar: rodilla (lado izquierdo)"],
+        words.question_lines([Topic.GOAL, Topic.EXPERIENCE, Topic.EQUIPMENT]),
+    )
+    asked = await he.says("la rodilla ya está bien")
+    assert "- quitar zona que cuidar: rodilla (lado izquierdo)" in asked
+    assert "- Zonas que cuidar: rodilla (lado izquierdo)" in await he.says("perfil")
+    assert await he.says("no") == list(words.REJECTED)
+    assert "- Zonas que cuidar: rodilla (lado izquierdo)" in await he.says("perfil")
+    # Saying that nothing hurts cannot quietly clear it either.
+    again = await he.says("no me duele nada")
+    assert "- quitar zona que cuidar: rodilla (lado izquierdo)" in again
+    assert await he.says("sí") == lines_of(
+        [words.ACCEPTED, "- quitar zona que cuidar: rodilla (lado izquierdo)"],
+        words.question_lines([Topic.GOAL, Topic.EXPERIENCE, Topic.EQUIPMENT]),
+    )
+    assert "- Zonas que cuidar: ninguna" in await he.says("perfil")
+
+
+async def test_a_yes_that_comes_too_late_changes_nothing(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}))
+    await he.says("todo")
+    await he.says("quiero perder grasa")
+    he.now += PENDING_LIFE
+    assert await he.says("sí") == list(words.EXPIRED)
+    assert "- Objetivo: ganar músculo" in await he.says("perfil")
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 1}
+    assert await he.says("sí") == list(words.NOTHING_WAITING)
+
+
+async def test_asking_again_closes_what_was_waiting_before(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine, account, form(EVERYTHING), form({"goal": "lose_fat"}), form({"goal": "strength"})
+    )
+    await he.says("todo")
+    await he.says("quiero perder grasa")
+    await he.says("mejor fuerza")
+    how = await worker.fetch(
+        "SELECT closed_as FROM trainer_pending p JOIN trainer_users u ON u.id = p.user_id"
+        " WHERE u.account = $1 ORDER BY p.asked_at",
+        account,
+    )
+    assert [row["closed_as"] for row in how] == ["replaced", None]
+    assert await he.says("sí") == [words.ACCEPTED, "- objetivo: ganar fuerza"]
+
+
+# What he measures
+
+
+async def test_a_measure_in_the_short_form_is_kept_with_no_model_asked(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account)
+    assert await he.claims("peso 80,4") is Claim.SURE
+    assert await he.says("peso 80,4") == [
+        "Apuntado: peso 80,4 kg.",
+        "Tu media de peso de los últimos siete días: 80,4 kg, con 1 día.",
+        "Escribe deshacer para quitar lo último.",
+    ]
+    assert he.reader.shown == []
+    assert await counts(worker, account) == {"profiles": 0, "measurements": 1, "pending": 0}
+
+
+async def test_weight_is_said_back_as_the_mean_of_the_week_and_of_how_many_days(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(engine, account)
+    await he.says("peso 82", today=TODAY - timedelta(days=7))
+    await he.says("peso 81", today=TODAY - timedelta(days=6))
+    await he.says("peso 80,6", today=TODAY - timedelta(days=1))
+    await he.says("peso 80,2", today=TODAY - timedelta(days=1))
+    answer = await he.says("peso 80, cintura 85")
+    # Six days ago, yesterday as one day, and today. Not the day a week ago.
+    assert answer == [
+        "Apuntado: peso 80,0 kg, cintura 85,0 cm.",
+        "Tu media de peso de los últimos siete días: 80,5 kg, con 3 días.",
+        "Escribe deshacer para quitar lo último.",
+    ]
+
+
+async def test_a_number_that_cannot_be_the_measure_is_said_and_not_kept(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account)
+    assert await he.says("peso 800") == lines_of(words.doubt_lines([Measure.WEIGHT]))
+    assert await counts(worker, account) == {"profiles": 0, "measurements": 0, "pending": 0}
+
+
+async def test_undo_takes_back_the_measures_of_his_last_message_and_keeps_them(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account)
+    await he.says("peso 80")
+    await he.says("peso 90, cintura 95")
+    assert await he.says("deshacer") == lines_of(
+        ["Quitado: peso 90,0 kg, cintura 95,0 cm."],
+        ["Sigue guardado como retirado: no se borra y ya no cuenta."],
+    )
+    # The mean no longer counts what was taken back, and the rows are still there.
+    again = await he.says("peso 80,4", today=TODAY + timedelta(days=1))
+    assert "Tu media de peso de los últimos siete días: 80,2 kg, con 2 días." in again
+    kept = await worker.fetch(
+        "SELECT withdrawn_at IS NOT NULL AS withdrawn FROM trainer_measurements m"
+        " JOIN trainer_users u ON u.id = m.user_id WHERE u.account = $1 ORDER BY m.created_at",
+        account,
+    )
+    assert sorted(row["withdrawn"] for row in kept) == [False, False, True, True]
+    await he.says("deshacer")
+    await he.says("deshacer")
+    assert await he.says("deshacer") == list(words.NOTHING_TO_UNDO)
+
+
+async def test_a_sentence_can_hold_a_measure_a_fact_about_him_and_a_question(
+    engine: AsyncEngine, account: str
+) -> None:
+    said = form(
+        {"limitations_add": [{"area": "lower_back", "side": "unsaid"}], "cycle": CYCLE},
+        measurements=[{"measure": "weight", "value": 80.4, "side": "unsaid"}],
+        wants="today",
+    )
+    he = Desk(engine, account, said)
+    answer = await he.says("hoy peso 80,4, me molesta la lumbar, trabajo 4 y libro 4. ¿qué toca?")
+    assert "- zona que cuidar: zona lumbar" in answer
+    assert "Apuntado: peso 80,4 kg." in answer
+    assert "Hoy, 25 dic, es tu día de trabajo 2 de 4." in answer
+
+
+# A message writes once
+
+
+async def test_a_message_that_is_dealt_with_twice_writes_once(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    told = form(
+        {"goal": "fitness"}, measurements=[{"measure": "weight", "value": 80, "side": "unsaid"}]
+    )
+    he = Desk(engine, account, told, told)
+    cause = uuid.uuid4()
+    first = await he.says("quiero estar en forma y peso 80", cause=cause)
+    assert first[0] == "Apuntado en tu perfil:"
+    assert await he.says("quiero estar en forma y peso 80", cause=cause) == list(words.ALREADY)
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 1, "pending": 0}
+    short = uuid.uuid4()
+    await he.says("cintura 85", cause=short)
+    assert await he.says("cintura 85", cause=short) == list(words.ALREADY)
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 2, "pending": 0}
+
+
+# Alarm
+
+
+async def test_a_sign_of_alarm_is_answered_with_fixed_words_and_nothing_else_happens(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form({"goal": "strength"}, alarm=True))
+    # Seen by code: no model is asked.
+    assert await he.claims("me duele el pecho cuando entreno") is Claim.SURE
+    assert await he.says("me duele el pecho cuando entreno") == lines_of(words.ALARM)
+    assert he.reader.shown == []
+    # Seen by the model only: the same words, and what else the sentence said is not kept.
+    assert await he.says("noto algo raro en el torax al correr") == lines_of(words.ALARM)
+    assert len(he.reader.shown) == 1
+    assert await counts(worker, account) == {"profiles": 0, "measurements": 0, "pending": 0}
+
+
+async def test_a_sign_of_alarm_is_answered_even_where_there_is_no_trainer(
+    engine: AsyncEngine, account: str
+) -> None:
+    off = Desk(engine, account, settings=Trainer(enabled=False))
+    assert await off.claims("me he desmayado") is Claim.SURE
+    assert await off.says("me he desmayado") == lines_of(words.ALARM)
+    assert await off.claims("peso 80") is Claim.NO
+    assert await off.says("peso 80") == list(words.OFF)
+    assert await off.says("hoy") == list(words.OFF)
+
+
+# What can go wrong
+
+
+async def test_what_the_model_could_not_read_is_said_plainly_and_nothing_is_kept(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, None, TimeoutError("the provider's own words"), form())
+    assert await he.says("quiero ganar músculo") == list(words.READ_FAILED)
+    assert await he.says("quiero ganar músculo") == list(words.READ_FAILED)
+    assert await he.says("qué tiempo hace") == list(words.NOT_UNDERSTOOD)
+    assert await counts(worker, account) == {"profiles": 0, "measurements": 0, "pending": 0}
+
+
+async def test_in_its_shadow_mode_it_answers_and_keeps_nothing(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form({"goal": "fitness"}), settings=Trainer(enabled=True))
+    answer = await he.says("quiero estar en forma")
+    assert answer[:2] == ["Apuntado en tu perfil:", "- objetivo: estar en forma"]
+    assert answer[-1] == words.SHADOW
+    measured = await he.says("peso 80,4")
+    assert measured[0] == "Apuntado: peso 80,4 kg."
+    assert measured[-1] == words.SHADOW
+    assert "- Objetivo: sin decir" in await he.says("perfil")
+    assert await worker.fetchval(USERS, account) == 0
+
+
+async def test_without_the_spaces_key_it_keeps_nothing_and_says_why(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, keyless=True)
+    assert await he.says("peso 80,4") == lines_of(words.NO_KEY)
+    assert await worker.fetchval(USERS, account) == 0
+
+
+async def test_a_settings_file_that_cannot_be_read_means_no_trainer(
+    engine: AsyncEngine, account: str
+) -> None:
+    def broken() -> Trainer:
+        raise ConfigFileError("spaces/personal/trainer.yaml: enabled: bool_type")
+
+    desk = TrainerDesk(space=OWN, engine=engine, keys=ring(), reader=None, settings=broken)
+    reply = await desk.answer(
+        "hoy", channel=TELEGRAM, account=account, cause=uuid.uuid4(), today=TODAY, now=NOW
+    )
+    assert list(reply.lines) == list(words.OFF)
+    claim = await desk.claims("peso 80", channel=TELEGRAM, account=account, now=NOW)
+    assert claim is Claim.NO
+
+
+# What is kept cannot be read without the key
+
+
+async def test_what_is_kept_is_sealed_and_bound_to_its_place(
+    engine: AsyncEngine, worker: asyncpg.Connection, superuser: asyncpg.Connection, account: str
+) -> None:
+    keys = ring()
+    he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}), keys=keys)
+    await he.says("todo")
+    await he.says("quiero perder grasa")
+    await he.says("peso 80,4, cintura 85")
+    stored = b""
+    for table in ("trainer_profiles", "trainer_measurements", "trainer_pending"):
+        rows = await superuser.fetch(
+            f"SELECT t.* FROM {table} t JOIN trainer_users u ON u.id = t.user_id"
+            " WHERE u.account = $1",
+            account,
+        )
+        assert rows
+        for row in rows:
+            stored += b"|".join(str(value).encode() for value in dict(row).values())
+            stored += bytes(row["ciphertext"])
+    # Nothing he said can be found in what the database holds, by anybody.
+    for word in (b"build_muscle", b"lose_fat", b"knee", b"80.4", b"weight", b"dumbbells"):
+        assert word not in stored
+    # Another key does not open it, and neither does this one for a row that was moved.
+    other = Desk(engine, account, keys=ring())
+    with pytest.raises(SecretError):
+        await other.says("perfil")
+    await superuser.execute(
+        "UPDATE trainer_profiles p SET ciphertext = m.ciphertext, nonce = m.nonce,"
+        " wrapped_key = m.wrapped_key FROM trainer_measurements m, trainer_users u"
+        " WHERE u.id = p.user_id AND m.user_id = u.id AND u.account = $1",
+        account,
+    )
+    with pytest.raises(SecretError):
+        await he.says("perfil")
+
+
+async def test_rotating_the_key_rewraps_what_the_trainer_keeps_and_it_still_opens(
+    engine: AsyncEngine, superuser: asyncpg.Connection, account: str
+) -> None:
+    # Rows other tests sealed with keys of their own are not this ring's to rewrap.
+    await superuser.execute(
+        "TRUNCATE trainer_pending, trainer_measurements, trainer_profiles, trainer_users"
+    )
+    old_key, new_key = os.urandom(32), os.urandom(32)
+    old = KeyRing(OWN, {1: old_key})
+    he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}), keys=old)
+    await he.says("todo")
+    await he.says("quiero perder grasa")
+    await he.says("peso 80,4")
+    both = KeyRing(OWN, {1: old_key, 2: new_key})
+    async with engine.begin() as conn:
+        # A profile, a change that waits and a measure. The second time there is nothing.
+        assert await rewrap_trainer(conn, both) == 3
+        assert await rewrap_trainer(conn, both) == 0
+    only_new = Desk(engine, account, keys=KeyRing(OWN, {2: new_key}))
+    assert "- Objetivo: ganar músculo" in await only_new.says("perfil")
+    assert await only_new.says("sí") == [words.ACCEPTED, "- objetivo: perder grasa"]
+    assert await only_new.says("deshacer") == lines_of(
+        ["Quitado: peso 80,4 kg."], ["Sigue guardado como retirado: no se borra y ya no cuenta."]
+    )
+    with pytest.raises(SecretError):
+        await Desk(engine, account, keys=old).says("perfil")
+
+
+# Through the conversation
+
+
+class Phone:
+    def __init__(self, owner: str, *batches: Sequence[Incoming]) -> None:
+        self.owner = owner
+        self.batches = list(batches)
+        self.carried: list[Message] = []
+
+    async def receive(self, *, after: int | None, wait_s: int) -> Sequence[Incoming]:
+        return self.batches.pop(0) if self.batches else ()
+
+    async def send(self, message: Message, *, to: str) -> str:
+        assert to == self.owner
+        self.carried.append(message)
+        return "1"
+
+
+class Sorter:
+    """The model that says which thing of the list a sentence is for."""
+
+    def __init__(self, *answers: Command | None) -> None:
+        self.answers = list(answers)
+        self.read_: list[str] = []
+
+    async def read(self, text: str) -> Command | None:
+        self.read_.append(text)
+        return self.answers.pop(0)
+
+
+class Canned:
+    async def to(self, command: Command) -> Message:
+        return Reply(lines=(f"the answer to {command.value}",))
+
+
+class Clock:
+    """A day of its own for each test, far from today, so that no test's messages count
+    against another's day or take the place of another's answers."""
+
+    _days = iter(range(1, 10_000))
+    # Rising, as a provider's are: messages are dealt with in the order of their numbers.
+    _numbers = count(uuid.uuid4().int % 10**12)
+
+    def __init__(self) -> None:
+        self.now = datetime(2031, 1, 1, 9, 0, tzinfo=UTC) + timedelta(days=next(self._days))
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def written(self, text: str, *, sender: str) -> Incoming:
+        return Incoming(
+            update_id=next(self._numbers),
+            chat_id=sender,
+            sender_id=sender,
+            private=True,
+            from_a_bot=False,
+            sent_at=self.now - timedelta(seconds=3),
+            text=text,
+        )
+
+
+def listening(
+    engine: AsyncEngine,
+    phone: Phone,
+    clock: Clock,
+    *,
+    desk: TrainerDesk | None,
+    sorter: Sorter | None = None,
+) -> Listening:
+    goes = Messaging(enabled=True, to=phone.owner, shadow=False)
+    heard = Conversation(enabled=True, shadow=False, sentences=sorter is not None)
+    return Listening(
+        space=OWN,
+        engine=engine,
+        listeners={TELEGRAM: phone},
+        messaging=MessagingActivities(
+            space=OWN,
+            engine=engine,
+            digests=cast(MailDigestActivities, None),
+            channels={TELEGRAM: phone},
+            messaging=lambda: goes,
+        ),
+        answers=Canned(),
+        conversation=lambda: heard,
+        channel=lambda: goes,
+        reader=sorter,
+        trainer=desk,
+        now=clock,
+    )
+
+
+async def record(worker: asyncpg.Connection, incoming: Incoming) -> tuple[Any, ...]:
+    row = await worker.fetchrow(
+        "SELECT i.text, i.command, i.outcome, o.text AS answer, o.outcome AS said"
+        " FROM inbound_messages i LEFT JOIN outbound_messages o ON o.space = i.space"
+        " AND o.kind = 'reply' AND o.covers = i.day AND o.slot = i.seq WHERE i.update_id = $1",
+        incoming.update_id,
+    )
+    assert row is not None
+    return tuple(row.values())
+
+
+async def test_what_he_tells_his_trainer_is_not_left_in_the_clear_in_the_conversation(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    clock = Clock()
+    measure = clock.written("peso 80,4", sender=account)
+    word = clock.written("perfil", sender=account)
+    other = clock.written("news", sender=account)
+    phone = Phone(account, [measure, word, other])
+    he = Desk(engine, account)
+    await listening(engine, phone, clock, desk=he.desk).step()
+    first, second, third = phone.carried
+    assert isinstance(first, Reply)
+    assert first.lines[0] == "Apuntado: peso 80,4 kg."
+    assert isinstance(second, Reply)
+    assert second.lines[0] == "Lo que sé de ti:"
+    # His words are emptied and the answer's are not written down. That there was a
+    # message, what it was for and how it ended is still on record.
+    assert await record(worker, measure) == (None, "trainer", "answered", NOT_KEPT, "sent")
+    assert await record(worker, word) == (None, "trainer", "answered", NOT_KEPT, "sent")
+    # Anything else is kept as it always was.
+    assert await record(worker, other) == ("news", "news", "answered", "the answer to news", "sent")
+    assert third == Reply(lines=("the answer to news",))
+
+
+async def test_a_sentence_reaches_the_trainer_and_so_does_the_answer_to_its_question(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    clock = Clock()
+    sentence = clock.written("quiero ganar músculo", sender=account)
+    answer = clock.written("intermedio", sender=account)
+    markets = clock.written("cómo cerró la bolsa", sender=account)
+    # The sorter says the sentence is the trainer's, that the short answer is nothing of
+    # the list, and that the last one asks for the markets.
+    sorter = Sorter(Command.TRAINER, None, Command.MARKETS)
+    he = Desk(engine, account, form({"goal": "build_muscle"}), form({"experience": "intermediate"}))
+    phone = Phone(account, [sentence], [answer, markets])
+    loop = listening(engine, phone, clock, desk=he.desk, sorter=sorter)
+    await loop.step()
+    clock.now += timedelta(minutes=1)
+    await loop.step()
+    assert sorter.read_ == ["quiero ganar músculo", "intermedio", "cómo cerró la bolsa"]
+    # The trainer had just asked, so what named nothing else of the list was its answer,
+    # and it was read with what had been asked. What asked for the markets got them.
+    assert [shown[0] for shown in he.reader.shown] == ["quiero ganar músculo", "intermedio"]
+    assert he.reader.shown[1][2][0] is Topic.EXPERIENCE
+    assert (await record(worker, sentence))[:3] == (None, "trainer", "answered")
+    assert (await record(worker, answer))[:3] == (None, "trainer", "answered")
+    assert (await record(worker, markets))[:4] == (
+        "cómo cerró la bolsa",
+        "markets",
+        "answered",
+        "the answer to markets",
+    )
+    assert "- Experiencia: intermedio" in await he.says("perfil")
+
+
+async def test_where_there_is_no_trainer_its_words_say_so_and_the_rest_goes_on(
+    engine: AsyncEngine, account: str
+) -> None:
+    clock = Clock()
+    phone = Phone(
+        account, [clock.written("hoy", sender=account), clock.written("help", sender=account)]
+    )
+    await listening(engine, phone, clock, desk=None).step()
+    assert phone.carried == [Reply(lines=words.OFF), Reply(lines=("the answer to help",))]
+    assert any("trainer (entrenador)" in line for line in HELP_LINES)
+
+
+async def test_a_trainer_that_breaks_is_said_and_the_listening_goes_on(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    clock = Clock()
+    broken = clock.written("perfil", sender=account)
+    after = clock.written("help", sender=account)
+    # A desk whose key is another's: what is kept of him cannot be opened.
+    first = Desk(engine, account, form({"goal": "fitness"}))
+    await first.says("quiero estar en forma")
+    other = Desk(engine, account, keys=ring())
+    phone = Phone(account, [broken, after])
+    await listening(engine, phone, clock, desk=other.desk).step()
+    assert [type(message) for message in phone.carried] == [Reply, Reply]
+    assert phone.carried[1] == Reply(lines=("the answer to help",))
+    # Closed as failed, and his words emptied all the same: it was for the trainer.
+    assert (await record(worker, broken))[:3] == (None, "trainer", "failed")
+
+
+async def test_a_stranger_reaches_no_trainer(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    clock = Clock()
+    phone = Phone(account, [clock.written("peso 80,4", sender=STRANGER)])
+    he = Desk(engine, account)
+    await listening(engine, phone, clock, desk=he.desk).step()
+    assert phone.carried == []
+    assert (
+        await worker.fetchval("SELECT count(*) FROM trainer_users WHERE account = $1", STRANGER)
+        == 0
+    )
