@@ -26,6 +26,7 @@ from core.runtime.state import RunResult
 from core.trainer.measures import Measure, Measurement, measurement
 from core.trainer.models import (
     MAX_BLOCK_DAYS,
+    MAX_FOCUS,
     MAX_HEIGHT_CM,
     MAX_LIMITATIONS,
     MAX_MINUTES,
@@ -36,6 +37,7 @@ from core.trainer.models import (
     Experience,
     Goal,
     Limitation,
+    Muscle,
     ProfilePatch,
     Routine,
     Shifts,
@@ -126,6 +128,8 @@ class ProfileRead(_Read):
     height_cm: int | None
     training_days: int | None
     routine: RoutineRead
+    focus_add: tuple[Muscle, ...]
+    focus_remove: tuple[Muscle, ...]
 
 
 class TrainerRead(_Read):
@@ -202,6 +206,11 @@ def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[To
             shifts = Shifts(work_days=read.shifts.work_days, off_days=read.shifts.off_days)
         else:
             doubtful.append(Topic.SHIFTS)
+    focus = tuple(dict.fromkeys(read.focus_add))
+    if len(focus) > MAX_FOCUS:
+        # More than he can have at once, and which ones he wants most was not said.
+        doubtful.append(Topic.FOCUS)
+        focus = ()
     start = read.first_work_day
     if start is not None and abs(start - today) > CYCLE_REACH:
         # A first day of work that far from today was misread.
@@ -222,6 +231,8 @@ def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[To
         height_cm=within(read.height_cm, MIN_HEIGHT_CM, MAX_HEIGHT_CM, Topic.HEIGHT),
         training_days=within(read.training_days, 1, MAX_TRAINING_DAYS, Topic.TRAINING_DAYS),
         routine=_ROUTINES.get(read.routine),
+        focus_add=focus,
+        focus_remove=tuple(dict.fromkeys(read.focus_remove)),
     )
     return (None if patch == ProfilePatch() else patch), doubtful
 
@@ -316,6 +327,9 @@ def trainer_brief(
             " profile.first_work_day: the date of a first day of a stretch of work, worked"
             " out from today's date, and only if he says when one starts or which day of"
             " his stretch today is. A normal week of work is 5 and 2, from a Monday.",
+            "profile.focus_add: a muscle group he wants to bring up, improve or give"
+            " priority to. profile.focus_remove: one he no longer wants given priority."
+            " The trunk, the abdominals and the core are `core`.",
             "profile.training_days: on how many days of a cycle he wants to train."
             " profile.routine: only if he asks for one by name: full_body (every day the"
             " whole body), push_pull_legs, or upper_lower. Otherwise unsaid.",

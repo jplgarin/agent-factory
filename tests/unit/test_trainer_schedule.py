@@ -13,6 +13,7 @@ from core.trainer.models import (
     Experience,
     Goal,
     Limitation,
+    Muscle,
     Profile,
     ProfilePatch,
     Routine,
@@ -112,14 +113,14 @@ def test_no_plan_is_made_while_something_of_him_is_missing() -> None:
     assert day_in_cycle(Profile(), MONDAY) is None
 
 
-def test_four_days_off_running_take_turns_between_upper_and_lower_body() -> None:
+def test_four_days_off_running_are_four_days_of_the_whole_body_and_that_is_said() -> None:
     plan = cycle_plan(HIM)
     assert plan is not None
     assert plan.chosen_for_him
-    assert plan.strength.split is Split.UPPER_LOWER
-    assert kinds(HIM) == [Kind.UPPER, Kind.LOWER, Kind.UPPER, Kind.LOWER]
+    assert plan.strength.split is Split.FULL_BODY
+    assert kinds(HIM) == [Kind.FULL] * 4
     assert all(session.minutes <= 90 for session in plan.strength.sessions)
-    assert not [note for note in plan.strength.notes if note.kind is NoteKind.BACK_TO_BACK]
+    assert [note.kind for note in plan.strength.notes].count(NoteKind.BACK_TO_BACK) == 1
     # The session of a day is found by where that day falls in his cycle.
     assert [plan.session_at(day) for day in range(4)] == [None] * 4
     assert plan.session_at(4) is plan.strength.sessions[0]
@@ -129,13 +130,17 @@ def test_four_days_off_running_take_turns_between_upper_and_lower_body() -> None
 
 
 def test_the_routine_he_asks_for_and_the_days_he_asks_for_are_what_he_gets() -> None:
-    asked = HIM.model_copy(update={"routine": Routine.FULL_BODY})
+    asked = HIM.model_copy(update={"routine": Routine.UPPER_LOWER})
     plan = cycle_plan(asked)
     assert plan is not None
     assert not plan.chosen_for_him
-    assert kinds(asked) == [Kind.FULL] * 4
-    # Whole body on days running is what he asked for, and what it costs is said.
-    assert [note.kind for note in plan.strength.notes].count(NoteKind.BACK_TO_BACK) == 1
+    assert kinds(asked) == [Kind.UPPER, Kind.LOWER, Kind.UPPER, Kind.LOWER]
+    # The muscle group he asks to bring up reaches the plan too.
+    more = cycle_plan(HIM.model_copy(update={"focus": (Muscle.CHEST,)}))
+    usual = cycle_plan(HIM)
+    assert more is not None
+    assert usual is not None
+    assert more.strength.weekly_sets[Muscle.CHEST] > usual.strength.weekly_sets[Muscle.CHEST]
     assert kinds(
         HIM.model_copy(update={"training_days": 3, "routine": Routine.PUSH_PULL_LEGS})
     ) == [
@@ -205,7 +210,7 @@ def test_from_four_and_four_to_monday_to_friday_is_one_sentence_and_one_yes() ->
     assert plan.placement.length == 7
     assert plan.placement.days == (1, 3, 5, 6)
     assert plan.placement.minutes == (60, 60, 90, 90)
-    assert kinds(new) == [Kind.UPPER, Kind.LOWER, Kind.UPPER, Kind.LOWER]
+    assert kinds(new) == [Kind.FULL] * 4
     assert [
         session.minutes <= had
         for session, had in zip(plan.strength.sessions, plan.placement.minutes, strict=True)

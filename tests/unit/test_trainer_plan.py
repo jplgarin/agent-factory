@@ -2,16 +2,19 @@
 what did not fit (docs/TRAINER.md)."""
 
 from decimal import Decimal
+from itertools import pairwise
 
 import pytest
 
-from core.trainer.exercises import BY_ID, Muscle, Pattern
+from core.trainer.exercises import BY_ID, MAIN, Muscle, Pattern
 from core.trainer.models import Area, Equipment, Experience, Goal
 from core.trainer.plan import (
     CEILING_SETS,
+    FOCUS_EXTRA_SETS,
     HALF_SHARE,
     MAX_SETS,
     MIN_SETS,
+    WITHIN,
     Brief,
     Kind,
     NoteKind,
@@ -19,6 +22,7 @@ from core.trainer.plan import (
     Slot,
     Split,
     aim_of,
+    aims_of,
     routine,
     shortened,
     strength_plan,
@@ -50,7 +54,11 @@ def times_trained(sessions: tuple[Session, ...], muscle: Muscle) -> int:
 
 
 def test_the_same_person_gets_the_same_plan() -> None:
-    assert strength_plan(brief()) == strength_plan(brief())
+    # Worked out twice, and not the first answer handed back.
+    build = strength_plan.__wrapped__
+    assert build(brief()) == build(brief())
+    assert strength_plan(brief()) is strength_plan(brief())
+    assert strength_plan(brief()) == build(brief())
 
 
 def test_four_sessions_in_a_gym_are_four_days_that_each_train_everything() -> None:
@@ -128,24 +136,95 @@ def test_a_routine_he_asks_for_by_name_is_made_and_what_it_costs_is_said() -> No
     assert routine(Split.UPPER_LOWER, 4)[1] == (Kind.UPPER, Kind.LOWER) * 2
 
 
-def test_four_sessions_on_days_running_take_turns_and_whole_body_says_what_it_costs() -> None:
-    assert routine(Split.AUTO, 4, back_to_back=True) == (
-        Split.UPPER_LOWER,
-        (Kind.UPPER, Kind.LOWER) * 2,
-        True,
-    )
-    # Days apart, or another number of sessions: as it was.
-    assert routine(Split.AUTO, 4)[1] == (Kind.FULL,) * 4
-    assert routine(Split.AUTO, 3, back_to_back=True)[1] == (Kind.FULL,) * 3
-    # What he asks for by name is what he gets, days running or not.
-    assert routine(Split.FULL_BODY, 4, back_to_back=True)[1] == (Kind.FULL,) * 4
-    turns = strength_plan(brief(back_to_back=True))
-    assert turns.split is Split.UPPER_LOWER
-    assert all(times_trained(turns.sessions, muscle) >= 2 for muscle in LARGE)
-    assert NoteKind.BACK_TO_BACK not in [note.kind for note in turns.notes]
-    whole = strength_plan(brief(back_to_back=True, split=Split.FULL_BODY))
-    assert [note.kind for note in whole.notes].count(NoteKind.BACK_TO_BACK) == 1
-    assert NoteKind.BACK_TO_BACK not in [note.kind for note in strength_plan(brief()).notes]
+def test_sessions_on_days_running_get_the_same_routine_and_the_plan_says_so() -> None:
+    """Rule `spacing`. The sources read found the same gains with a day between sessions
+    and without one, so no routine is chosen for days running. It is only said."""
+    apart, running = strength_plan(brief()), strength_plan(brief(back_to_back=True))
+    assert running.split is Split.FULL_BODY
+    assert running.sessions == apart.sessions
+    assert [note.kind for note in running.notes].count(NoteKind.BACK_TO_BACK) == 1
+    assert NoteKind.BACK_TO_BACK not in [note.kind for note in apart.notes]
+    # It is about the whole body trained day after day. A routine that splits it is not.
+    split = strength_plan(brief(back_to_back=True, split=Split.UPPER_LOWER))
+    assert NoteKind.BACK_TO_BACK not in [note.kind for note in split.notes]
+    # Each full body day is led by other movements than the day before it.
+    leads = [tuple(slot.exercise.pattern for slot in one.slots[:3]) for one in running.sessions]
+    assert all(not set(day) & set(after) for day, after in pairwise(leads))
+
+
+def test_no_muscle_group_is_left_short_while_another_could_give() -> None:
+    """Rule `balance`. Upper and lower body in 75 minutes left the chest three sets under
+    its aim with every session full, and the shoulders five over."""
+    plan = strength_plan(brief(split=Split.UPPER_LOWER, experience=Experience.ADVANCED))
+    aims = aims_of(plan.aim)
+    assert all(plan.weekly_sets[muscle] >= aims[muscle] - WITHIN for muscle in Muscle)
+    assert NoteKind.BELOW_AIM not in [note.kind for note in plan.notes]
+    assert all(one.minutes <= 75 for one in plan.sessions)
+    # Nothing a routine is made of left the plan to make room.
+    upper = [slot.exercise.pattern for slot in plan.sessions[0].slots]
+    assert {Pattern.SIDE_DELT, Pattern.BICEPS, Pattern.TRICEPS} <= set(upper)
+
+
+@pytest.mark.parametrize("split", [Split.FULL_BODY, Split.UPPER_LOWER, Split.PUSH_PULL_LEGS])
+@pytest.mark.parametrize("minutes", [45, 60, 75, 90])
+def test_levelling_never_leaves_a_plan_less_even_or_longer(split: Split, minutes: int) -> None:
+    told = brief((minutes,) * 4, split=split)
+    plan = strength_plan(told)
+    aims = aims_of(plan.aim)
+    assert all(one.minutes <= minutes for one in plan.sessions)
+    assert all(MIN_SETS <= slot.sets <= MAX_SETS for one in plan.sessions for slot in one.slots)
+    # What is under its aim is said, and only that.
+    under = {muscle for muscle in Muscle if plan.weekly_sets[muscle] < aims[muscle] - WITHIN}
+    assert {note.muscle for note in plan.notes if note.kind is NoteKind.BELOW_AIM} == under
+    # With time to spare nothing is short at all.
+    if minutes >= 75:
+        assert not under
+
+
+def test_a_muscle_group_he_asks_to_bring_up_gets_more_sets_than_the_others() -> None:
+    """Rule `focus`."""
+    usual = strength_plan(brief())
+    more = strength_plan(brief(focus=frozenset({Muscle.CHEST})))
+    assert aims_of(10, frozenset({Muscle.CHEST}))[Muscle.CHEST] == 10 + FOCUS_EXTRA_SETS
+    assert aims_of(10, frozenset({Muscle.CORE}))[Muscle.CORE] == (10 + FOCUS_EXTRA_SETS) / 2
+    assert aims_of(10) == aims_of(10, frozenset())
+    assert more.weekly_sets[Muscle.CHEST] >= usual.weekly_sets[Muscle.CHEST] + 3
+    assert more.weekly_sets[Muscle.CHEST] >= more.aim + FOCUS_EXTRA_SETS - WITHIN
+    # The others keep their aims: nothing is flagged as short.
+    assert NoteKind.BELOW_AIM not in [note.kind for note in more.notes]
+    assert all(one.minutes <= 75 for one in more.sessions)
+    # The extra work is not the same exercise over and over.
+    chest = [
+        slot.exercise.id
+        for one in more.sessions
+        for slot in one.slots
+        if Muscle.CHEST in slot.exercise.direct
+    ]
+    assert len(set(chest)) >= 3
+
+
+def test_the_trunk_is_moved_and_held_in_every_routine() -> None:
+    """Rule `trunk`."""
+    for split in (Split.FULL_BODY, Split.UPPER_LOWER, Split.PUSH_PULL_LEGS):
+        plan = strength_plan(brief(split=split))
+        trunk = [
+            slot.exercise
+            for one in plan.sessions
+            for slot in one.slots
+            if slot.exercise.pattern in (Pattern.CORE, Pattern.BRACE)
+        ]
+        assert {one.pattern for one in trunk} == {Pattern.CORE, Pattern.BRACE}, split
+        assert len({one.id for one in trunk}) == len(trunk), split
+    # Four days of full body: bent, held at the side, the legs raised, held against a turn.
+    days = strength_plan(brief(split=Split.FULL_BODY)).sessions
+    last = [one.slots[-1].exercise.id for one in days]
+    assert {"cable_crunch", "side_plank", "hanging_leg_raise", "pallof_press"} <= {
+        slot.exercise.id for one in days for slot in one.slots
+    }
+    # The trunk comes late in a session, after the lifts that need it fresh.
+    assert all(BY_ID[one].pattern not in MAIN for one in last)
+    assert BY_ID["side_plank"].hold
+    assert not BY_ID["pallof_press"].hold
 
 
 def test_no_session_at_all_is_an_empty_plan() -> None:

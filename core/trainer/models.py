@@ -94,6 +94,21 @@ class Routine(StrEnum):
 
 # How many days of a cycle he can ask to train on.
 MAX_TRAINING_DAYS = 6
+# How many muscle groups he can ask to bring up at once. More than two is no priority.
+MAX_FOCUS = 2
+
+
+class Muscle(StrEnum):
+    CHEST = "chest"
+    BACK = "back"
+    SHOULDERS = "shoulders"
+    BICEPS = "biceps"
+    TRICEPS = "triceps"
+    QUADS = "quads"
+    HAMSTRINGS = "hamstrings"
+    GLUTES = "glutes"
+    CALVES = "calves"
+    CORE = "core"
 
 
 class Cycle(_Model):
@@ -127,6 +142,8 @@ class Profile(_Model):
     # means he left both to the trainer.
     training_days: int | None = Field(default=None, ge=1, le=MAX_TRAINING_DAYS)
     routine: Routine | None = None
+    # The muscle groups he asked to bring up, the one he asked for last at the end.
+    focus: tuple[Muscle, ...] = Field(default=(), max_length=MAX_FOCUS)
 
     @field_validator("equipment")
     @classmethod
@@ -154,3 +171,5 @@ class ProfilePatch(_Model):
     height_cm: int | None = Field(default=None, ge=MIN_HEIGHT_CM, le=MAX_HEIGHT_CM)
     training_days: int | None = Field(default=None, ge=1, le=MAX_TRAINING_DAYS)
     routine: Routine | None = None
+    focus_add: tuple[Muscle, ...] = Field(default=(), max_length=len(Muscle))
+    focus_remove: tuple[Muscle, ...] = Field(default=(), max_length=len(Muscle))

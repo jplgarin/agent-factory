@@ -6,7 +6,7 @@ shoulder or another place to train change it the moment the profile changes, and
 nothing has to be set up again.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 from core.trainer.models import Profile, Routine
@@ -25,8 +25,9 @@ _SPLITS = {
 class CyclePlan:
     placement: Placement
     strength: StrengthPlan
-    # He left the routine to the trainer.
-    chosen_for_him: bool
+    # He left the routine to the trainer. Two plans with the same sessions on the same
+    # days are the same plan, whoever chose the routine.
+    chosen_for_him: bool = field(compare=False)
 
     def session_at(self, day: int) -> Session | None:
         """The session of a day of the cycle, counted from its first day of work as zero."""
@@ -74,6 +75,7 @@ def cycle_plan(profile: Profile) -> CyclePlan | None:
         cycle_days=where.length,
         split=Split.AUTO if profile.routine is None else _SPLITS[profile.routine],
         back_to_back=where.back_to_back,
+        focus=frozenset(profile.focus),
     )
     return CyclePlan(
         placement=where, strength=strength_plan(brief), chosen_for_him=profile.routine is None

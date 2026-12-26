@@ -41,6 +41,10 @@ How to fill it in:
 - `minutes_today` is only for what he says about today: "hoy solo tengo 20 minutos" is
   20, and "hoy no puedo entrenar" is 0. How long he can train on his days in general
   goes in the profile.
+- `focus_add` is a muscle group he wants to bring up, improve or give priority to:
+  "quiero mejorar el pecho" is `chest`, and the abdominals, the trunk and the core are
+  all `core`. `focus_remove` is one he no longer wants given priority. Wanting to train
+  a muscle group, or naming one in passing, is not asking to give it priority.
 - `routine` is filled in only when he asks for one by name: whole body every day,
   upper and lower body, or push, pull and legs. Otherwise it is `unsaid`.
 - What he wants is `plan` when he asks for his training plan or his routine, and `today`

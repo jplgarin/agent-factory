@@ -13,22 +13,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
-from core.trainer.models import Area, Equipment
+from core.trainer.models import Area, Equipment, Muscle
 
-VERSION = 1
-
-
-class Muscle(StrEnum):
-    CHEST = "chest"
-    BACK = "back"
-    SHOULDERS = "shoulders"
-    BICEPS = "biceps"
-    TRICEPS = "triceps"
-    QUADS = "quads"
-    HAMSTRINGS = "hamstrings"
-    GLUTES = "glutes"
-    CALVES = "calves"
-    CORE = "core"
+VERSION = 2
 
 
 class Pattern(StrEnum):
@@ -49,7 +36,10 @@ class Pattern(StrEnum):
     QUAD = "quad"
     HAMSTRING = "hamstring"
     CALF = "calf"
+    # The trunk moved against a load: it bends or the legs rise.
     CORE = "core"
+    # The trunk held still against a load that would bend it, tip it or turn it.
+    BRACE = "brace"
 
 
 # The movements that use several joints and carry the most load. They come first in a
@@ -653,9 +643,42 @@ LIBRARY: tuple[Exercise, ...] = (
         "Sin balanceo.",
     ),
     _one(
+        "reverse_crunch",
+        "Crunch inverso",
+        Pattern.CORE,
+        [],
+        [_M.CORE],
+        [],
+        [_A.LOWER_BACK],
+        "Sube la cadera del suelo con el abdomen, sin impulso de las piernas.",
+    ),
+    # Trunk, held. The first is for the sides, the second against a turn, the third for
+    # the front: a cycle that has two of them trains two different things.
+    _one(
+        "side_plank",
+        "Plancha lateral",
+        Pattern.BRACE,
+        [],
+        [_M.CORE],
+        [_M.SHOULDERS],
+        [_A.SHOULDER, _A.WRIST],
+        "Cadera alta y cuerpo en línea. Los segundos son por lado.",
+        hold=True,
+    ),
+    _one(
+        "pallof_press",
+        "Press Pallof",
+        Pattern.BRACE,
+        [_E.CABLES],
+        [_M.CORE],
+        [],
+        [],
+        "De lado a la polea, extiende los brazos sin dejar que el tronco gire.",
+    ),
+    _one(
         "plank",
         "Plancha",
-        Pattern.CORE,
+        Pattern.BRACE,
         [],
         [_M.CORE],
         [_M.SHOULDERS],
@@ -664,9 +687,20 @@ LIBRARY: tuple[Exercise, ...] = (
         hold=True,
     ),
     _one(
+        "suitcase_carry",
+        "Paseo con una mancuerna",
+        Pattern.BRACE,
+        [_E.DUMBBELLS],
+        [_M.CORE],
+        [],
+        [_A.WRIST],
+        "Una mancuerna en una mano, camina recto sin inclinarte. Los segundos son por lado.",
+        hold=True,
+    ),
+    _one(
         "dead_bug",
         "Dead bug",
-        Pattern.CORE,
+        Pattern.BRACE,
         [],
         [_M.CORE],
         [],

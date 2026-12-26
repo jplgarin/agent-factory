@@ -14,12 +14,24 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
+from functools import lru_cache
 
 from core.trainer.exercises import MAIN, Exercise, Muscle, Pattern, choices
 from core.trainer.models import Area, Equipment, Experience, Goal
 
 # The rules this module applies, by their names in core/trainer/evidence.py.
-USES = ("frequency", "volume", "load", "effort", "rest", "fits_the_person", "full_range")
+USES = (
+    "frequency",
+    "volume",
+    "load",
+    "effort",
+    "rest",
+    "fits_the_person",
+    "full_range",
+    "balance",
+    "focus",
+    "trunk",
+)
 
 DAYS_IN_A_WEEK = 7
 MAX_SESSIONS = 6
@@ -36,6 +48,14 @@ INDIRECT = Decimal("0.5")
 HALF_SHARE = frozenset({Muscle.CALVES, Muscle.CORE})
 # Rule `frequency`: how often each muscle group is trained in a cycle.
 TIMES_A_CYCLE = 2
+# Rule `focus`: the sets a week a muscle group he asks to bring up is aimed at, over
+# what the others are.
+FOCUS_EXTRA_SETS = 4
+# Rule `balance`: a muscle group this close to its aim is not under it.
+WITHIN = Decimal("0.5")
+# How many sets are taken from one session to make room for one that is missed more,
+# and how many such exchanges a plan gets. Both only stop a search that found nothing.
+MOST_SETS_FREED, MOST_EXCHANGES = 4, 16
 
 # What a session is assumed to take beside the rests, in seconds.
 WARM_UP_S = 360
@@ -68,19 +88,23 @@ class Kind(StrEnum):
 
 # Each session as a list of movements, the most important first: what is at the end is
 # what goes when time is short. The four days of a full body routine all train
-# everything, each with other movements.
+# everything, each led by other movements: the legs bend at the knee one day and at the
+# hip the next, and the push and the pull go forward one day and overhead the next,
+# so no two days running are led by the same movement. That is what
+# lets them fall on days running (rule `spacing`). Rule `trunk`: the trunk is moved one
+# day and held the next.
 _FULL_DAYS = (
     (P.SQUAT, P.PUSH_HORIZONTAL, P.PULL_VERTICAL, P.HAMSTRING, P.SIDE_DELT, P.TRICEPS, P.CORE),
-    (P.HINGE, P.PUSH_VERTICAL, P.PULL_HORIZONTAL, P.QUAD, P.BICEPS, P.CALF, P.CHEST_FLY),
-    (P.LUNGE, P.PUSH_HORIZONTAL, P.PULL_HORIZONTAL, P.HAMSTRING, P.REAR_DELT, P.BICEPS, P.CORE),
-    (P.HINGE, P.PUSH_VERTICAL, P.PULL_VERTICAL, P.QUAD, P.TRICEPS, P.CALF, P.SIDE_DELT),
+    (P.HINGE, P.PUSH_VERTICAL, P.PULL_HORIZONTAL, P.QUAD, P.BICEPS, P.CALF, P.CHEST_FLY, P.BRACE),
+    (P.LUNGE, P.PUSH_HORIZONTAL, P.PULL_VERTICAL, P.HAMSTRING, P.REAR_DELT, P.BICEPS, P.CORE),
+    (P.HINGE, P.PUSH_VERTICAL, P.PULL_HORIZONTAL, P.QUAD, P.TRICEPS, P.CALF, P.SIDE_DELT, P.BRACE),
 )
 # Two main lifts and the smaller work around them, so that a routine starts near the aim
 # of the rule `volume` and sets are added from there, and not taken away.
 _SLOTS: dict[Kind, tuple[Pattern, ...]] = {
     Kind.PUSH: (P.PUSH_HORIZONTAL, P.PUSH_VERTICAL, P.CHEST_FLY, P.SIDE_DELT, P.TRICEPS, P.TRICEPS),
     Kind.PULL: (P.PULL_VERTICAL, P.PULL_HORIZONTAL, P.REAR_DELT, P.BICEPS, P.BICEPS, P.CORE),
-    Kind.LEGS: (P.SQUAT, P.HINGE, P.LUNGE, P.HAMSTRING, P.QUAD, P.CALF),
+    Kind.LEGS: (P.SQUAT, P.HINGE, P.LUNGE, P.HAMSTRING, P.QUAD, P.CALF, P.BRACE),
     Kind.UPPER: (
         P.PUSH_HORIZONTAL,
         P.PULL_HORIZONTAL,
@@ -90,7 +114,7 @@ _SLOTS: dict[Kind, tuple[Pattern, ...]] = {
         P.BICEPS,
         P.TRICEPS,
     ),
-    Kind.LOWER: (P.SQUAT, P.HINGE, P.LUNGE, P.HAMSTRING, P.QUAD, P.CALF, P.CORE),
+    Kind.LOWER: (P.SQUAT, P.HINGE, P.LUNGE, P.HAMSTRING, P.QUAD, P.CALF, P.CORE, P.BRACE),
 }
 _PUSHES = frozenset(_SLOTS[Kind.PUSH])
 _PULLS = frozenset(_SLOTS[Kind.PULL])
@@ -117,8 +141,6 @@ _AUTO: dict[int, tuple[Kind, ...]] = {
     5: (*_UL, *_PPL),
     6: (*_PPL, *_PPL),
 }
-# The same, where the sessions fall on days running.
-_DAYS_RUNNING: dict[int, tuple[Kind, ...]] = {4: (*_UL, *_UL)}
 # What he gets when he asks for a routine by name.
 _ASKED: dict[Split, dict[int, tuple[Kind, ...]]] = {
     Split.FULL_BODY: {n: (Kind.FULL,) * n for n in range(1, MAX_SESSIONS + 1)},
@@ -151,7 +173,7 @@ class NoteKind(StrEnum):
     BELOW_AIM = "below_aim"
     # The routine he asked for cannot be made with so few sessions.
     NOT_ENOUGH_SESSIONS = "not_enough_sessions"
-    # Sessions that train the same muscle groups fall on days running.
+    # Full body sessions fall on days running. Said, and not a fault: rule `spacing`.
     BACK_TO_BACK = "back_to_back"
 
 
@@ -180,6 +202,8 @@ class Brief:
     cycles_done: int = 0
     # Some of the sessions fall on days running.
     back_to_back: bool = False
+    # The muscle groups he asked to bring up.
+    focus: frozenset[Muscle] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,20 +254,13 @@ def aim_of(experience: Experience, cycles_done: int) -> int:
     return min(START_SETS[experience] + risen, CEILING_SETS)
 
 
-def routine(
-    split: Split, sessions: int, *, back_to_back: bool = False
-) -> tuple[Split, tuple[Kind, ...], bool]:
+def routine(split: Split, sessions: int) -> tuple[Split, tuple[Kind, ...], bool]:
     """The sessions of a cycle, the routine they make, and whether what he asked for
     could be made. Too few sessions for the routine he named gives the one for that
-    number of sessions.
-
-    Rule `spacing`: where he left the choice to the trainer and his four sessions fall
-    on days running, upper and lower body take turns, so that everything is still
-    trained twice and nothing two days in a row.
-    """
+    number of sessions."""
     count = max(1, min(sessions, MAX_SESSIONS))
     asked = _ASKED.get(split, {}).get(count)
-    kinds = asked or (_DAYS_RUNNING.get(count) if back_to_back else None) or _AUTO[count]
+    kinds = asked or _AUTO[count]
     made = split if asked else _named(kinds)
     return made, kinds, asked is not None or split is Split.AUTO
 
@@ -282,8 +299,14 @@ def weekly_sets(sessions: Sequence[Session], cycle_days: int) -> dict[Muscle, De
     }
 
 
-def _aim_for(muscle: Muscle, aim: int) -> Decimal:
-    return Decimal(aim) / 2 if muscle in HALF_SHARE else Decimal(aim)
+def aims_of(aim: int, focus: frozenset[Muscle] = frozenset()) -> dict[Muscle, Decimal]:
+    """The sets a week each muscle group is aimed at. Calves and trunk aim at half of
+    what the large groups do. Rule `focus`: one he asked to bring up aims higher."""
+    aims: dict[Muscle, Decimal] = {}
+    for muscle in Muscle:
+        sets = Decimal(aim + FOCUS_EXTRA_SETS if muscle in focus else aim)
+        aims[muscle] = sets / 2 if muscle in HALF_SHARE else sets
+    return aims
 
 
 def shortened(session: Session, minutes: int) -> Session:
@@ -316,7 +339,7 @@ def _trimmed(session: Session, minutes: int) -> tuple[Session, NoteKind | None]:
 
 
 def _filled(
-    sessions: list[Session], brief: Brief, minutes: Sequence[int], aim: int
+    sessions: list[Session], brief: Brief, minutes: Sequence[int], aims: dict[Muscle, Decimal]
 ) -> list[Session]:
     """Work added, a set at a time, to the muscle group furthest under its aim: a set
     where an exercise of it has room, or else one more exercise of it, in a session that
@@ -324,7 +347,7 @@ def _filled(
     while True:
         got = weekly_sets(sessions, brief.cycle_days)
         short = sorted(
-            ((_aim_for(muscle, aim) - got[muscle], muscle) for muscle in Muscle),
+            ((aims[muscle] - got[muscle], muscle) for muscle in Muscle),
             key=lambda pair: (-pair[0], pair[1].value),
         )
         for missing, muscle in short:
@@ -346,6 +369,101 @@ def _filled(
             return sessions
 
 
+def _short(
+    sessions: Sequence[Session], cycle_days: int, aims: dict[Muscle, Decimal]
+) -> list[Decimal]:
+    """How far under its aim each muscle group is, the furthest first. One plan is more
+    even than another when this list is the smaller: its worst gap is smaller, or the
+    same and its next worst is."""
+    got = weekly_sets(sessions, cycle_days)
+    return sorted((max(aims[muscle] - got[muscle], Decimal(0)) for muscle in Muscle), reverse=True)
+
+
+def _least_missed(
+    sessions: Sequence[Session], at: int, aims: dict[Muscle, Decimal], cycle_days: int
+) -> tuple[int, int] | None:
+    """The exercise of one session that can best spare work, and how many sets of it:
+    the one whose muscle groups would all still be furthest over their aims without it.
+
+    One set comes off an exercise that has more than the fewest. A whole exercise goes
+    only when it is one of the smaller ones and its movement is still trained somewhere
+    else in the cycle, so that nothing a routine is made of leaves the plan. Whether
+    taking it leaves the plan more even is for the caller to judge.
+    """
+    got = weekly_sets(sessions, cycle_days)
+    week = Decimal(DAYS_IN_A_WEEK) / Decimal(max(cycle_days, 1))
+    session = sessions[at]
+    elsewhere = Counter(slot.exercise.pattern for one in sessions for slot in one.slots)
+
+    def margin(slot: Slot, sets: int) -> Decimal:
+        direct = [got[muscle] - sets * week - aims[muscle] for muscle in slot.exercise.direct]
+        along = [
+            got[muscle] - sets * week * INDIRECT - aims[muscle] for muscle in slot.exercise.indirect
+        ]
+        return min(direct + along)
+
+    best: tuple[Decimal, int, int] | None = None
+    for index, slot in enumerate(session.slots):
+        if slot.sets > MIN_SETS:
+            spare = (margin(slot, 1), index, 1)
+        elif (
+            not slot.exercise.main
+            and len(session.slots) > FEWEST_SLOTS
+            and elsewhere[slot.exercise.pattern] > 1
+        ):
+            spare = (margin(slot, slot.sets), index, slot.sets)
+        else:
+            continue
+        if best is None or spare[0] >= best[0]:
+            best = spare
+    return None if best is None else (best[1], best[2])
+
+
+def _exchanged(
+    sessions: Sequence[Session], brief: Brief, minutes: Sequence[int], aims: dict[Muscle, Decimal]
+) -> list[Session] | None:
+    """The plan after the one exchange that evens it most: work taken from one session
+    where it is least missed, and the time given to what is furthest under its aim.
+    None if no exchange leaves it more even."""
+    now = _short(sessions, brief.cycle_days, aims)
+    best: tuple[list[Decimal], list[Session]] | None = None
+    for at in range(len(sessions)):
+        trial = list(sessions)
+        for _ in range(MOST_SETS_FREED):
+            give = _least_missed(trial, at, aims, brief.cycle_days)
+            if give is None:
+                break
+            index, sets = give
+            slots = list(trial[at].slots)
+            if sets == slots[index].sets:
+                del slots[index]
+            else:
+                slots[index] = replace(slots[index], sets=slots[index].sets - sets)
+            trial[at] = replace(trial[at], slots=tuple(slots))
+            after = _filled(list(trial), brief, minutes, aims)
+            gaps = _short(after, brief.cycle_days, aims)
+            if gaps < (now if best is None else best[0]):
+                best = (gaps, after)
+                break
+    return None if best is None else best[1]
+
+
+def _levelled(
+    sessions: list[Session], brief: Brief, minutes: Sequence[int], aims: dict[Muscle, Decimal]
+) -> list[Session]:
+    """Rule `balance`. Where every session is full and a muscle group is still under its
+    aim, sets are moved to it from the groups that are over theirs, one exchange at a
+    time, for as long as each leaves the plan more even."""
+    for _ in range(MOST_EXCHANGES):
+        if _short(sessions, brief.cycle_days, aims)[0] <= WITHIN:
+            break
+        better = _exchanged(sessions, brief, minutes, aims)
+        if better is None:
+            break
+        sessions = better
+    return sessions
+
+
 def _one_more(
     sessions: Sequence[Session], brief: Brief, minutes: Sequence[int], muscle: Muscle
 ) -> tuple[int, Slot] | None:
@@ -355,13 +473,18 @@ def _one_more(
     by_time_left = sorted(
         range(len(sessions)), key=lambda at: (sessions[at].seconds - minutes[at] * 60, at)
     )
+    in_use = Counter(slot.exercise.id for one in sessions for slot in one.slots)
     for at in by_time_left:
         session = sessions[at]
         if len(session.slots) >= MOST_SLOTS:
             continue
         there = {slot.exercise.id for slot in session.slots}
         for pattern in sorted(_BELONGS[session.kind], key=lambda one: (one in MAIN, one.value)):
-            for exercise in choices(pattern, brief.equipment, brief.sore):
+            # The exercise of the movement that the cycle has used least, for variety.
+            options = sorted(
+                choices(pattern, brief.equipment, brief.sore), key=lambda one: in_use[one.id]
+            )
+            for exercise in options:
                 if muscle not in exercise.direct or exercise.id in there:
                     continue
                 slot = replace(_dose(brief.goal, brief.experience, exercise), sets=MIN_SETS)
@@ -394,8 +517,13 @@ def _trains(session: Session, muscle: Muscle) -> bool:
     )
 
 
+@lru_cache(maxsize=128)
 def strength_plan(brief: Brief) -> StrengthPlan:
-    """The strength sessions of one cycle for one person."""
+    """The strength sessions of one cycle for one person.
+
+    The same brief always gives the same plan, and the levelling can take a few tenths
+    of a second, so a plan that was worked out is handed back when it is asked for again.
+    """
     minutes = brief.minutes[:MAX_SESSIONS]
     if not minutes:
         # No day to train on is no plan, and not a session invented for him.
@@ -404,7 +532,7 @@ def strength_plan(brief: Brief) -> StrengthPlan:
         return StrengthPlan(
             split=Split.FULL_BODY, sessions=(), aim=aim, weekly_sets=nothing, notes=()
         )
-    split, kinds, as_asked = routine(brief.split, len(minutes), back_to_back=brief.back_to_back)
+    split, kinds, as_asked = routine(brief.split, len(minutes))
     notes: list[Note] = [] if as_asked else [Note(NoteKind.NOT_ENOUGH_SESSIONS)]
     if brief.back_to_back and kinds.count(Kind.FULL) >= TIMES_A_CYCLE:
         notes.append(Note(NoteKind.BACK_TO_BACK))
@@ -433,13 +561,14 @@ def strength_plan(brief: Brief) -> StrengthPlan:
         sessions.append(session)
 
     aim = aim_of(brief.experience, brief.cycles_done)
-    sessions = _filled(sessions, brief, minutes, aim)
+    aims = aims_of(aim, brief.focus)
+    sessions = _levelled(_filled(sessions, brief, minutes, aims), brief, minutes, aims)
     got = weekly_sets(sessions, brief.cycle_days)
     for muscle in Muscle:
         times = sum(_trains(session, muscle) for session in sessions)
         if times < TIMES_A_CYCLE and len(sessions) >= TIMES_A_CYCLE:
             notes.append(Note(NoteKind.SELDOM, muscle=muscle))
-        if got[muscle] < _aim_for(muscle, aim):
+        if got[muscle] < aims[muscle] - WITHIN:
             notes.append(Note(NoteKind.BELOW_AIM, muscle=muscle))
     return StrengthPlan(
         split=split, sessions=tuple(sessions), aim=aim, weekly_sets=got, notes=tuple(notes)

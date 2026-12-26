@@ -31,9 +31,10 @@ So the condition has to be loosened, and the question is by how little.
    shown to him and waits ten minutes for a `sí`. A misreading that makes the trainer
    more careful costs a correction. One that makes it less careful could cost an injury,
    so that one needs him. How long he has on a day, and how he likes to train (a routine
-   by its name, on how many days), are kept at once every time they change: no limit of
-   his hangs on them, and the plan he is shown is made from them the moment they do
-   (added 2026-12-25, when the plan reached the bot).
+   by its name, on how many days, a muscle group to bring up), are kept at once every
+   time they change: no limit of his hangs on them, and the plan he is shown is made
+   from them the moment they do (added 2026-12-25, when the plan reached the bot, and
+   the muscle group the day after).
 4. **Nothing is removed.** Versions, not updates. A measure taken back is marked. The
    worker's database role has no delete on these tables and no update of what a row says.
 5. **Every write names the message that caused it,** and that message's own row is the

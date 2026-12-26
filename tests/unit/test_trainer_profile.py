@@ -12,6 +12,7 @@ from core.trainer.models import (
     Experience,
     Goal,
     Limitation,
+    Muscle,
     Profile,
     ProfilePatch,
     Routine,
@@ -276,3 +277,28 @@ def test_how_he_likes_to_train_is_taken_at_once_every_time() -> None:
     assert again.asks is None
     assert (again.now.training_days, again.now.routine) == (4, Routine.FULL_BODY)
     assert change(again.now, ProfilePatch(training_days=4, routine=Routine.FULL_BODY)).nothing
+
+
+def test_a_muscle_group_to_bring_up_is_taken_at_once_and_two_at_most_are_kept() -> None:
+    first = change(FULL, ProfilePatch(focus_add=(Muscle.CHEST,)))
+    assert first.asks is None
+    assert first.took == (Said(Topic.FOCUS, Muscle.CHEST),)
+    assert first.now.focus == (Muscle.CHEST,)
+    assert change(first.now, ProfilePatch(focus_add=(Muscle.CHEST,))).nothing
+    second = change(first.now, ProfilePatch(focus_add=(Muscle.GLUTES,)))
+    assert second.now.focus == (Muscle.CHEST, Muscle.GLUTES)
+    # A third takes the place of the one he asked for longest ago, and that is said.
+    third = change(second.now, ProfilePatch(focus_add=(Muscle.BACK,)))
+    assert third.now.focus == (Muscle.GLUTES, Muscle.BACK)
+    assert third.took == (
+        Said(Topic.FOCUS, Muscle.BACK),
+        Said(Topic.FOCUS, Muscle.CHEST, removed=True),
+    )
+    # Taking one away is taken at once too: it lifts no limit.
+    done = change(third.now, ProfilePatch(focus_remove=(Muscle.GLUTES, Muscle.CALVES)))
+    assert done.asks is None
+    assert done.now.focus == (Muscle.BACK,)
+    assert done.took == (Said(Topic.FOCUS, Muscle.GLUTES, removed=True),)
+    # Asked for and taken away in one message, it is asked for.
+    both = ProfilePatch(focus_add=(Muscle.CORE,), focus_remove=(Muscle.CORE,))
+    assert change(FULL, both).now.focus == (Muscle.CORE,)

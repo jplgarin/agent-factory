@@ -164,25 +164,48 @@ def test_what_is_said_back_holds_what_code_chose_and_in_his_language() -> None:
 
 def test_the_plan_is_told_with_the_day_each_session_falls_on() -> None:
     lines = words.plan_lines(OFF_DAYS, planned(OFF_DAYS))
-    assert lines[0] == "Tu plan para cada ciclo de 8 días: torso y pierna, 4 sesiones."
-    # Why this routine and not another is said, when the trainer chose it.
-    assert lines[1] == "Hay sesiones en días seguidos, así que alterno torso y pierna."
-    assert [line.split(",")[0] for line in lines[3:7]] == [
-        "- Día libre 1: torso",
-        "- Día libre 2: pierna",
-        "- Día libre 3: torso",
-        "- Día libre 4: pierna",
+    assert lines[0] == "Tu plan para cada ciclo de 8 días: cuerpo completo, 4 sesiones."
+    assert [line.split(",")[0] for line in lines[1:5]] == [
+        f"- Día libre {number}: cuerpo completo" for number in (1, 2, 3, 4)
     ]
+    # The whole body on days running is said, with what the plan does about it.
+    assert lines[5:7] == list(words.DAYS_RUNNING)
     assert lines[-2] == "Escribe hoy para ver la sesión de hoy."
-    # A routine he asked for by name is not explained to him.
-    asked = OFF_DAYS.model_copy(update={"routine": Routine.UPPER_LOWER})
-    assert "alterno" not in " ".join(words.plan_lines(asked, planned(asked)))
+    # A routine that splits the body has nothing to say about days running.
+    split = OFF_DAYS.model_copy(update={"routine": Routine.UPPER_LOWER})
+    told = words.plan_lines(split, planned(split))
+    assert told[0] == "Tu plan para cada ciclo de 8 días: torso y pierna, 4 sesiones."
+    assert not set(words.DAYS_RUNNING) & set(told)
+
+
+def test_a_muscle_group_he_wants_to_bring_up_is_named_with_what_it_is_aimed_at() -> None:
+    chest = OFF_DAYS.model_copy(update={"focus": (Muscle.CHEST,)})
+    plan = planned(chest)
+    assert f"Prioridad: pecho, con unas {plan.strength.aim + 4} series semanales." in (
+        words.plan_lines(chest, plan)
+    )
+    both = OFF_DAYS.model_copy(update={"focus": (Muscle.CHEST, Muscle.CORE)})
+    assert any(
+        line.startswith("Prioridad: pecho y abdomen, ")
+        for line in words.plan_lines(both, planned(both))
+    )
+    assert not any(
+        line.startswith("Prioridad") for line in words.plan_lines(OFF_DAYS, planned(OFF_DAYS))
+    )
+    assert words.profile_lines(both)[-1] == "- Prioridad: pecho, abdomen"
+    assert words.said(Said(Topic.FOCUS, Muscle.GLUTES)) == "- prioridad: glúteos"
+    assert (
+        words.said(Said(Topic.FOCUS, Muscle.GLUTES, removed=True)) == "- quitar prioridad: glúteos"
+    )
+    # More than two at once is no priority, and that is said in its own words.
+    assert words.doubt_lines([Topic.FOCUS]) == [words.FOCUS_TWO]
+    assert words.doubt_lines([Topic.FOCUS, Topic.HEIGHT])[0] == words.FOCUS_TWO
 
 
 def test_a_cycle_of_a_week_names_its_days_as_the_week_does() -> None:
     weekly = OFF_DAYS.model_copy(update={"cycle": WEEK, "work_day_minutes": 60})
     lines = words.plan_lines(weekly, planned(weekly))
-    assert lines[0] == "Tu plan para cada ciclo de 7 días: torso y pierna, 4 sesiones."
+    assert lines[0] == "Tu plan para cada ciclo de 7 días: cuerpo completo, 4 sesiones."
     days = [line[2:].split(":")[0] for line in lines if line.startswith("- ")]
     assert days == ["Martes", "Jueves", "Sábado", "Domingo"]
     # Counted from the day his week of work starts, whichever day that is.
@@ -196,7 +219,7 @@ def test_a_cycle_of_a_week_names_its_days_as_the_week_does() -> None:
 def test_a_session_is_an_exercise_to_a_line_with_what_to_keep_in_mind_under_it() -> None:
     session = planned(OFF_DAYS).strength.sessions[0]
     lines = words.session_lines(session)
-    assert lines[0] == f"Sesión de hoy: torso, {session.minutes} minutos."
+    assert lines[0] == f"Sesión de hoy: cuerpo completo, {session.minutes} minutos."
     first = session.slots[0]
     assert lines[1] == (
         f"1. {first.exercise.name}: {first.sets} x {first.low}-{first.high},"
@@ -214,13 +237,13 @@ def test_a_session_cut_for_today_says_so_and_never_claims_minutes_it_does_not_fi
     half = shortened(session, 30)
     assert half.minutes <= 30
     assert words.session_lines(half, cut_to=30)[0] == (
-        f"Sesión de hoy, recortada: torso, {half.minutes} minutos."
+        f"Sesión de hoy, recortada: cuerpo completo, {half.minutes} minutos."
     )
     # The shortest that makes sense is longer than ten minutes, and that is said.
     least = shortened(session, 10)
     assert least.minutes > 10
     lines = words.session_lines(least, cut_to=10)
-    assert lines[0] == f"Sesión de hoy, recortada: torso, {least.minutes} minutos."
+    assert lines[0] == f"Sesión de hoy, recortada: cuerpo completo, {least.minutes} minutos."
     assert lines[1] == "Menos que esto no merece la pena: haz lo que te dé tiempo, por orden."
 
 
