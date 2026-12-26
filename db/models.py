@@ -1195,6 +1195,34 @@ class TrainerMeasurementRow(_EnvelopeColumns, Base):
     withdrawn_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
 
 
+class TrainerSetRow(_EnvelopeColumns, Base):
+    """The sets of one exercise that a user reported.
+
+    Which exercise, the load and the repetitions are sealed. The day is not: it is what
+    a cycle is counted by. A row he takes back is marked and stays.
+    """
+
+    __tablename__ = "trainer_sets"
+    __table_args__ = (
+        ForeignKeyConstraint(["space", "user_id"], ["trainer_users.space", "trainer_users.id"]),
+        UniqueConstraint("space", "cause", "position"),
+        CheckConstraint("position BETWEEN 0 AND 11", name="position"),
+        *_envelope_checks(),
+        Index(None, "space", "user_id", "day"),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column()
+    # His own day he did them on.
+    day: Mapped[date] = mapped_column(Date)
+    # The message they came in, and which of that message's exercises this is.
+    cause: Mapped[UUID] = mapped_column()
+    position: Mapped[int] = mapped_column(SmallInteger)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    withdrawn_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
 class TrainerPendingRow(_EnvelopeColumns, Base):
     """A change to a profile that waits for the user's yes.
 

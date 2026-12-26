@@ -18,6 +18,7 @@ from db.facts import Rejected, begin_fact, extras_of, finish_fact, past_claims, 
 from db.messaging import BRIEF, FACT, intend_message
 from tests.db.catalog import sqlstate
 from tests.db.conftest import Database
+from tests.db.days import unused_day
 
 OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
 CHECK, DENIED = "23514", "42501"
@@ -49,7 +50,7 @@ async def engine(database: Database) -> AsyncIterator[AsyncEngine]:
 
 @pytest.fixture
 def day() -> date:
-    return date(1950, 1, 1) + timedelta(days=uuid.uuid4().int % 10_000)
+    return unused_day()
 
 
 async def begun(engine: AsyncEngine, day: date, slot: int = 0) -> uuid.UUID:

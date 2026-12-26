@@ -4,7 +4,7 @@
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
 import asyncpg
 import pytest
@@ -17,6 +17,7 @@ from db.markets import FIRST_EXTRA, begin_markets, extras_of, finish_markets, re
 from db.messaging import MARKETS, intend_message
 from tests.db.catalog import sqlstate
 from tests.db.conftest import Database
+from tests.db.days import unused_day
 from tests.unit.test_markets import look
 
 OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
@@ -40,7 +41,7 @@ async def engine(database: Database) -> AsyncIterator[AsyncEngine]:
 
 @pytest.fixture
 def day() -> date:
-    return date(1950, 1, 1) + timedelta(days=uuid.uuid4().int % 10_000)
+    return unused_day()
 
 
 async def begun(engine: AsyncEngine, day: date, slot: int = 0) -> uuid.UUID:

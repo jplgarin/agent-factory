@@ -10,8 +10,9 @@ from core.messaging.inbound import Command, understand
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES, Reply
 from core.trainer import words_es as words
 from core.trainer.cycle import day_of
-from core.trainer.exercises import Muscle, Pattern
+from core.trainer.exercises import BY_ID, Muscle, Pattern
 from core.trainer.intent import WORDS, Word
+from core.trainer.log import Day, Done, Proposal
 from core.trainer.measures import Measure, measurement
 from core.trainer.models import (
     Area,
@@ -226,10 +227,74 @@ def test_a_session_is_an_exercise_to_a_line_with_what_to_keep_in_mind_under_it()
         f" {first.in_reserve} en reserva, descanso {words.rest(first.rest_s)}"
     )
     assert lines[2] == f"· {first.exercise.cue}"
-    assert len(lines) == 2 * len(session.slots) + 2
-    assert lines[-1] == words.LEGEND
+    assert len(lines) == 2 * len(session.slots) + 3
+    # How to report what he does comes with every session.
+    assert lines[-2:] == [words.LEGEND, words.LOG_HINT]
     assert words.rest(150) == "2:30"
     assert words.rest(60) == "1:00"
+
+
+def test_an_exercise_he_has_done_shows_what_he_did_and_the_load_for_today() -> None:
+    session = planned(OFF_DAYS).strength.sessions[0]
+    squat, bench = session.slots[0].exercise, session.slots[1].exercise
+    last = Day(date(2026, 12, 20), Decimal("80.00"), (10, 10, 10, 10))
+    found = {
+        squat.id: Proposal(last, Decimal("85.00")),
+        bench.id: Proposal(Day(date(2026, 12, 20), Decimal("62.50"), (8, 8, 7)), Decimal("62.50")),
+    }
+    lines = words.session_lines(session, found=found)
+    assert lines[2] == "· Última vez, 20 dic: 80 kg, series de 10, 10, 10, 10. Hoy sube a 85 kg."
+    assert lines[4] == "· Última vez, 20 dic: 62,5 kg, series de 8, 8, 7. Hoy: 62,5 kg."
+    # One he has not done yet still shows what to keep in mind.
+    assert lines[6] == f"· {session.slots[2].exercise.cue}"
+    assert len(lines) == len(words.session_lines(session))
+    no_load = Proposal(Day(date(2026, 12, 20), Decimal("0.00"), (40, 35)), Decimal("0.00"))
+    assert words.last_time(BY_ID["plank"], no_load) == "· Última vez, 20 dic: 40, 35 s sin peso."
+
+
+def test_sets_he_reports_are_told_back_with_the_load_they_lead_to() -> None:
+    squat = Done(exercise="back_squat", load_kg=Decimal("80.00"), reps=(10, 10, 10, 10))
+    pull = Done(exercise="pull_up", load_kg=Decimal("0.00"), reps=(10, 9, 8))
+    held = Done(exercise="plank", load_kg=Decimal("0.00"), reps=(45, 40))
+    same = Proposal(Day(date(2026, 12, 20), squat.load_kg, squat.reps), Decimal("80.00"))
+    more = Proposal(same.last, Decimal("85.00"))
+    assert words.done_lines([squat, pull, held], {"back_squat": same}, {"back_squat": 10}) == [
+        "Apuntado:",
+        "- Sentadilla con barra, 80 kg: 10, 10, 10, 10",
+        "  Próxima vez: 80 kg. Sube cuando hagas 10 en todas las series dos sesiones seguidas.",
+        "- Dominadas, sin peso: 10, 9, 8",
+        "- Plancha, sin peso: 45, 40 s",
+    ]
+    assert words.done_lines([squat], {"back_squat": more}, {"back_squat": 10})[2] == (
+        "  Próxima vez sube a 85 kg: llevas dos sesiones seguidas con 10 en todas las series."
+    )
+    # With no range to judge it by, only what he did is said.
+    assert words.done_lines([squat], {}, {}) == ["Apuntado:", f"- {words.sets_said(squat)}"]
+    assert words.undone_sets_lines([pull])[:2] == ["Quitado:", "- Dominadas, sin peso: 10, 9, 8"]
+    assert [words.load(Decimal(one)) for one in ("80.00", "82.50", "7.25")] == [
+        "80 kg",
+        "82,5 kg",
+        "7,25 kg",
+    ]
+
+
+def test_what_shows_how_to_report_sets_is_never_folded_in_the_middle_of_its_example() -> None:
+    for line in (words.LOG_HINT, words.UNCLEAR[Unclear.SETS], *words.NO_SESSION_TO_NUMBER):
+        assert list(words.fitted([line])) == [line]
+
+
+def test_the_plan_says_how_many_cycles_he_has_trained_once_he_has() -> None:
+    plan = planned(OFF_DAYS)
+    first = words.plan_lines(OFF_DAYS, plan)
+    assert any(line.startswith("Parte de unas 10 series") for line in first)
+    later = cycle_plan(OFF_DAYS, cycles_done=4)
+    assert later is not None
+    told = words.plan_lines(OFF_DAYS, later, cycles_done=4)
+    assert any(
+        line.startswith("Llevas 4 ciclos entrenados: ahora van unas 12 series") for line in told
+    )
+    one = words.plan_lines(OFF_DAYS, plan, cycles_done=1)
+    assert any(line.startswith("Llevas 1 ciclo entrenado: ") for line in one)
 
 
 def test_a_session_cut_for_today_says_so_and_never_claims_minutes_it_does_not_fit() -> None:

@@ -312,9 +312,10 @@ What M8 leaves for later, each its own decision and not a to-do:
   ([TRAINER.md](TRAINER.md#the-plan)). **The strength plan of his cycle and the session
   of the day reach the bot.** The plan is not kept: it is worked out from his profile
   each time, so another job or a sore shoulder is one sentence
-  ([TRAINER.md](TRAINER.md#when-his-life-changes)). Next, the record of what was done,
-  which the progression goes by. Until then the plan does not rise, and the aerobic work,
-  the stretching and the agility have rules and no place in his days.
+  ([TRAINER.md](TRAINER.md#when-his-life-changes)). **He reports the sets he does, and
+  the load of each exercise and the weekly sets rise by that record.** Next: a summary
+  of his progress, a place in his days for the aerobic work, the stretching and the
+  agility, which have their rules, and moving a session he misses.
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):
   the worker asks by long polling, so it takes no public endpoint. Only the owner's own

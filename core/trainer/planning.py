@@ -49,8 +49,9 @@ def day_in_cycle(profile: Profile, on: date) -> int | None:
     return (on - profile.cycle.first_work_day).days % length
 
 
-def cycle_plan(profile: Profile) -> CyclePlan | None:
-    """The plan of his cycle, or None while something of him is still missing."""
+def cycle_plan(profile: Profile, *, cycles_done: int = 0) -> CyclePlan | None:
+    """The plan of his cycle, or None while something of him is still missing.
+    `cycles_done`: the cycles he has trained in, which the weekly sets rise with."""
     if (
         lacks(profile)
         or profile.cycle is None
@@ -76,6 +77,7 @@ def cycle_plan(profile: Profile) -> CyclePlan | None:
         split=Split.AUTO if profile.routine is None else _SPLITS[profile.routine],
         back_to_back=where.back_to_back,
         focus=frozenset(profile.focus),
+        cycles_done=cycles_done,
     )
     return CyclePlan(
         placement=where, strength=strength_plan(brief), chosen_for_him=profile.routine is None
