@@ -9,13 +9,14 @@ and this is the one place that language lives, so that another one is another mo
 """
 
 import textwrap
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES
 from core.trainer.cycle import CycleDay, DayKind
-from core.trainer.exercises import Pattern
+from core.trainer.exercises import BY_ID, Exercise, Pattern
+from core.trainer.log import Done, Proposal
 from core.trainer.measures import UNITS, Measure, Measurement, Unit
 from core.trainer.models import (
     Area,
@@ -171,6 +172,10 @@ UNCLEAR = {
         " gimnasio completo, o tengo mancuernas y un banco."
     ),
     Unclear.GOAL: "No me ha quedado claro tu objetivo. Dímelo así: quiero ganar músculo.",
+    Unclear.SETS: (
+        "No me han quedado claras las series. Dímelas así: 1 80 8 8 8 7 (ejercicio de hoy,"
+        " kilos y repeticiones)."
+    ),
 }
 QUESTION_START = (
     "¿Qué día empieza tu próximo bloque de trabajo? Por ejemplo: empieza el lunes, o hoy"
@@ -223,7 +228,7 @@ NOTHING_WAITING: tuple[str, ...] = ("No hay ningún cambio esperando tu respuest
 EXPIRED: tuple[str, ...] = ("Ese cambio ya había caducado. Si lo quieres, dímelo otra vez.",)
 ACCEPTED = "Hecho. Cambio aplicado:"
 REJECTED: tuple[str, ...] = ("De acuerdo, lo dejo como estaba.",)
-NOTHING_TO_UNDO: tuple[str, ...] = ("No hay ninguna medida tuya que deshacer.",)
+NOTHING_TO_UNDO: tuple[str, ...] = ("No hay ninguna medida ni serie tuya que deshacer.",)
 ALREADY: tuple[str, ...] = ("Ese mensaje ya lo había apuntado.",)
 READ_FAILED: tuple[str, ...] = (
     "No he podido leer tu mensaje ahora. Prueba otra vez en un momento.",
@@ -235,13 +240,14 @@ HELP: tuple[str, ...] = (
     "- plan: el plan de tu ciclo",
     "- perfil: lo que sé de ti",
     "- peso 80,4 o cintura 85: apunta una medida. Puedes juntar varias con comas",
-    "- deshacer: quita las medidas de tu último mensaje",
+    "- 1 80 8 8 8 7: apunta el ejercicio 1 de hoy, con 80 kg y las repeticiones de cada"
+    " serie. Sin peso, pon 0",
+    "- deshacer: quita lo último que apuntaste, medidas o series",
     "- sí o no: responde a un cambio que te haya consultado",
     "También puedes contarme con tus palabras tu objetivo, tu material, tus minutos, tus"
     " molestias y tus turnos, qué grupo muscular quieres mejorar, o que hoy solo tienes"
     " 20 minutos.",
     "Si algo cambia, dímelo y el plan se ajusta solo.",
-    "El registro de series llega en la próxima entrega.",
 )
 
 
@@ -437,6 +443,77 @@ LEGEND = (
 )
 
 
+LOG_HINT = (
+    "Para apuntar: número del ejercicio, kilos y repeticiones. Por ejemplo 1 80 8 8 8 7."
+    " Sin peso, pon 0."
+)
+NO_SESSION_TO_NUMBER: tuple[str, ...] = (
+    "Hoy no tienes sesión, así que no sé a qué ejercicio corresponde ese número.",
+    "Dímelo por su nombre, por ejemplo: press de banca 60 kg 8 8 7.",
+)
+
+
+def no_such_number(exercises: int) -> list[str]:
+    return [f"Tu sesión de hoy tiene {exercises} ejercicios. Escribe hoy para ver sus números."]
+
+
+def load(kilos: Decimal) -> str:
+    """A load as he would write it: no decimals it does not need."""
+    return f"{kilos.normalize():f}".replace(".", ",") + " kg"
+
+
+def _sets(reps: Sequence[int], *, hold: bool) -> str:
+    return ", ".join(str(one) for one in reps) + (" s" if hold else "")
+
+
+def sets_said(one: Done) -> str:
+    """The sets of an exercise as they are told back to him."""
+    exercise = BY_ID[one.exercise]
+    with_what = load(one.load_kg) if one.load_kg else "sin peso"
+    return f"{exercise.name}, {with_what}: {_sets(one.reps, hold=exercise.hold)}"
+
+
+def last_time(exercise: Exercise, found: Proposal) -> str:
+    """What he did last of an exercise and the load for today, in the line under it."""
+    last = found.last
+    did = _sets(last.reps, hold=exercise.hold)
+    if not last.load_kg:
+        return f"· Última vez, {day(last.day)}: {did} sin peso."
+    today = f"Hoy sube a {load(found.load_kg)}." if found.up else f"Hoy: {load(found.load_kg)}."
+    return f"· Última vez, {day(last.day)}: {load(last.load_kg)}, series de {did}. {today}"
+
+
+def done_lines(
+    reported: Sequence[Done], found: Mapping[str, Proposal], tops: Mapping[str, int]
+) -> list[str]:
+    """What was kept of the sets he reported, and the load each leads to."""
+    lines = ["Apuntado:"]
+    for one in reported:
+        lines.append(f"- {sets_said(one)}")
+        next_time, top = found.get(one.exercise), tops.get(one.exercise)
+        if next_time is None or top is None or not one.load_kg:
+            continue
+        if next_time.up:
+            lines.append(
+                f"  Próxima vez sube a {load(next_time.load_kg)}: llevas dos sesiones seguidas"
+                f" con {top} en todas las series."
+            )
+        else:
+            lines.append(
+                f"  Próxima vez: {load(next_time.load_kg)}. Sube cuando hagas {top} en todas"
+                " las series dos sesiones seguidas."
+            )
+    return lines
+
+
+def undone_sets_lines(taken: Sequence[Done]) -> list[str]:
+    return [
+        "Quitado:",
+        *(f"- {sets_said(one)}" for one in taken),
+        "Sigue guardado como retirado: no se borra y ya no cuenta.",
+    ]
+
+
 def rest(seconds: int) -> str:
     return f"{seconds // 60}:{seconds % 60:02d}"
 
@@ -455,8 +532,14 @@ def day_label(place: int, pattern: Cycle) -> str:
     return f"Día libre {place - pattern.work_days + 1}"
 
 
-def session_lines(session: Session, *, cut_to: int | None = None) -> list[str]:
-    """One session, an exercise to a line with the one thing to keep in mind under it.
+def session_lines(
+    session: Session,
+    *,
+    cut_to: int | None = None,
+    found: Mapping[str, Proposal] | None = None,
+) -> list[str]:
+    """One session, an exercise to a line. Under it, what he did of it last and the load
+    for today, or the one thing to keep in mind while he has not done it yet.
     `cut_to`: the minutes he has today, when the session was cut to them."""
     name = KINDS[session.kind]
     lines = [f"Sesión de hoy: {name}, {session.minutes} minutos."]
@@ -470,8 +553,11 @@ def session_lines(session: Session, *, cut_to: int | None = None) -> list[str]:
             f"{number}. {slot.exercise.name}: {slot.sets} x {slot.low}-{slot.high}{unit},"
             f" {slot.in_reserve} en reserva, descanso {rest(slot.rest_s)}"
         )
-        lines.append(f"· {slot.exercise.cue}")
-    return [*lines, LEGEND]
+        before = (found or {}).get(slot.exercise.id)
+        lines.append(
+            f"· {slot.exercise.cue}" if before is None else last_time(slot.exercise, before)
+        )
+    return [*lines, LEGEND, LOG_HINT]
 
 
 def _named(notes: Sequence[Note], kind: NoteKind) -> list[Note]:
@@ -508,7 +594,7 @@ def note_lines(plan: StrengthPlan) -> list[str]:
     return lines
 
 
-def plan_lines(profile: Profile, plan: CyclePlan) -> list[str]:
+def plan_lines(profile: Profile, plan: CyclePlan, *, cycles_done: int = 0) -> list[str]:
     """The plan of his cycle: the routine, which day holds which session, what did not
     fit, and what it starts from."""
     if profile.cycle is None:
@@ -528,8 +614,10 @@ def plan_lines(profile: Profile, plan: CyclePlan) -> list[str]:
         label, kind = day_label(place, profile.cycle), KINDS[session.kind]
         lines.append(f"- {label}: {kind}, {session.minutes} min")
     lines += note_lines(strength)
+    aim = f"unas {strength.aim} series semanales por grupo, a 1-3 repeticiones del fallo."
+    cycles = "1 ciclo entrenado" if cycles_done == 1 else f"{cycles_done} ciclos entrenados"
     lines += [
-        f"Parte de unas {strength.aim} series semanales por grupo, a 1-3 repeticiones del fallo.",
+        f"Llevas {cycles}: ahora van {aim}" if cycles_done else f"Parte de {aim}",
         "Escribe hoy para ver la sesión de hoy.",
         "Si prefieres otra rutina, pídela: cuerpo completo, torso y pierna, o empuje, tirón y"
         " pierna.",

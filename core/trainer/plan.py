@@ -271,6 +271,12 @@ def _named(kinds: Sequence[Kind]) -> Split:
     return Split.PUSH_PULL_LEGS if Kind.PUSH in kinds else Split.UPPER_LOWER
 
 
+def top_of(goal: Goal, experience: Experience, exercise: Exercise) -> int:
+    """The top of the range of repetitions an exercise is given. Reaching it in every
+    set is what earns a heavier load (rule `progression`)."""
+    return _dose(goal, experience, exercise).high
+
+
 def _dose(goal: Goal, experience: Experience, exercise: Exercise) -> Slot:
     """Rules `load`, `effort` and `rest` for one exercise, at its fewest sets."""
     careful = 1 if experience is Experience.BEGINNER else 0

@@ -6,12 +6,12 @@ measures. It keeps that, tells him what it understood, makes the strength plan o
 cycle from it, and gives him the session of the day.
 
 What the owner can use today through the bot: the profile, the cycle, the measurements,
-the strength plan of his cycle and the session of each day. Three things are **not
-reachable from the bot yet**, and [the plan](#the-plan) says so where it describes them:
-the plan does not rise from one cycle to the next, because that has to go by a record of
-what he did, and the record is not built; and the aerobic work, the stretching and the
-agility have rules that are written and tested and no place in his days yet. Nothing
-below describes something that is not built.
+the strength plan of his cycle, the session of each day, and the record of the sets he
+does, from which the load of each exercise and the weekly sets rise. Two things are
+**not reachable from the bot yet**, and [the plan](#the-plan) says so where it describes
+them: the aerobic work, the stretching and the agility have rules that are written and
+tested and no place in his days yet, and a session he misses is not moved to another
+day. Nothing below describes something that is not built.
 
 It speaks Spanish. The rest of the bot speaks English. What the trainer says lives in one
 module ([core/trainer/words_es.py](../core/trainer/words_es.py)), so another language is
@@ -29,7 +29,7 @@ he tells the trainer may be written **in the trainer's own tables**, under one r
 | What he says | Example | What happens |
 |---|---|---|
 | A question | `hoy`, `perfil` | It is answered. Nothing changes |
-| A fact of his diary | `peso 80,4` | It is kept at once and said back to him. `deshacer` takes it back |
+| A fact of his diary | `peso 80,4`, `1 80 8 8 8 7` | It is kept at once and said back to him. `deshacer` takes it back |
 | Something the trainer did not know, or that makes it go more carefully | "me duele la rodilla", "tengo mancuernas" | It is kept at once and said back to him |
 | How long he has, or how he likes to train | "los días libres tengo 60 minutos", "prefiero cuerpo completo", "tres días por ciclo", "quiero mejorar el pecho" | It is kept at once every time it changes, and said back to him. No limit of his hangs on it |
 | Something that replaces what he said before, or takes a limit away | "la rodilla ya está bien", a new goal | It is shown to him and kept only if he answers `sí` within ten minutes |
@@ -65,7 +65,8 @@ Four things hold for every write:
 3. **A word is taken by code.** `entrenador`, `hoy`, `plan` (or `rutina`), `perfil`,
    `deshacer`, `sí`, `no`.
 4. **A measure in the short form is taken by code.** `peso 80,4`, or several joined by
-   commas. No model, no cost, and nothing to read wrong.
+   commas. No model, no cost, and nothing to read wrong. So are the sets of an exercise
+   reported with numbers alone: `1 80 8 8 8 7`.
 5. **Anything else is a sentence.** If the owner switched sentences on, the message reader
    says whose it is ([CONVERSATION.md](CONVERSATION.md#a-sentence)), and `trainer` is one
    of its answers. If the trainer asked him something in the last ten minutes and the
@@ -76,7 +77,10 @@ Four things hold for every write:
    ([core/trainer/reading.py](../core/trainer/reading.py)). So nothing a sentence said
    can be kept and come back later as if it were the system's words. The reader is given
    today's date, what the trainer has just asked, and his shifts as two numbers, so that
-   "empiezo el lunes" can be read. It is given nothing else of what is kept of him.
+   "empiezo el lunes" can be read, and the names of the exercises of his session
+   today, which come from the list in code, so that sets he reports by a name or a place
+   can be told. It is given nothing else of what is kept of him: not his goal, not what
+   hurts, not a measure, not a load he lifted.
 7. **Code checks every number.** A weight of 800 or a session of 900 minutes is named back
    to him and dropped. Nothing is bent to fit.
 8. **Code applies the rule, seals what is kept, and answers.**
@@ -97,11 +101,13 @@ it. A range of minutes is taken as its lower figure.
 | `perfil` | What it knows of him |
 | `peso 80,4` | Keeps the measure and says the week's mean weight |
 | `cintura 85, pecho 104` | Keeps both. Also `brazo`, `muslo`, `cadera`, `grasa`, `musculo`, `visceral` |
-| `deshacer` | Takes back the measures of his last message |
+| `1 80 8 8 8 7` | Keeps the sets of the first exercise of today's session: 80 kg, and the repetitions of each set. With no added weight the kilos are 0. Says the load for next time |
+| `deshacer` | Takes back the last thing he reported, the measures of a message or its sets, whichever came later |
 | `sí`, `no` | Answers a change it asked him about |
 | A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a muscle group to bring up, a measure |
 | "hoy solo tengo 20 minutos" | Today's session cut to that. Nothing of it is kept, and his days stay as they were |
 | "hoy no puedo entrenar" | Says so back. The session he misses is not moved to another day yet |
+| "press de banca 60 kg 8 8 7" | The sets of an exercise by its name, read by the reader. It names the exercise from the list in code and can name no other |
 
 It asks for what is missing three questions at a time, in one order.
 
@@ -146,9 +152,9 @@ useful measure of that at home.
 
 ## The plan
 
-The strength plan of his cycle is reachable from the bot: `plan` and `hoy`. How it rises
-from one cycle to the next, and the aerobic work, the stretching and the agility, are
-built and tested and **not reachable yet**.
+The strength plan of his cycle is reachable from the bot: `plan` and `hoy`, and so is how
+it rises. The aerobic work, the stretching and the agility are built and tested and
+**not reachable yet**.
 
 A plan is made by code and never by a model ([core/trainer/plan.py](../core/trainer/plan.py)).
 The same person, with the same list of exercises, gets the same plan, and every choice in
@@ -187,6 +193,8 @@ names a source that is not there, or if a source is listed that no rule uses.
 | Where the sessions go | As far apart as his days allow. On days running the routine is the one he would have anyway, each day led by another movement, and the plan says so | Yang et al. 2018, Zaroni et al. 2019, Ramos-Campo et al. 2024. The spreading and the order of the movements are ours |
 | Balance | No muscle group is left under its aim while another is over it: sets are taken where they are least missed and given where they are most | Pelland et al. 2024 for the counting. The levelling is ours |
 | A muscle group to bring up | Four more sets a week than the others, for as long as he asks, and first in line when time is short | Pelland et al. 2024. How many more is ours |
+| The least that is added | 2.5 kg on a barbell or a cable, 2 kg on a dumbbell, 4 kg on a kettlebell, 5 kg on a machine | Ours. Gyms differ, so the load he reports next is what counts |
+| Cycles that count | The weekly sets rise with the cycles he trained in: the ones with sets reported on two days | Ours |
 | The trunk | Trained two ways in every cycle: moved against a load, and held still against one that would bend it, tip it or turn it | Saeterbakken et al. 2022, Oliva-Lozano and Muyor 2020. Which exercises is ours |
 
 Three of the nineteen sources were read as somebody else's account of them and are marked
@@ -243,15 +251,32 @@ Which sore part rules out which exercise is a cautious list of ours.
 
 ### How it rises
 
-**Not applied yet.** The plan the bot gives is the plan of a first cycle, every time.
-It names no load: he chooses one that leaves the repetitions in reserve that the session
-says. Making it rise has to go by what he did, and the record of that is the next thing
-to build.
+The plan rises by what he did, and by nothing else
+([core/trainer/log.py](../core/trainer/log.py)).
 
-What is written and tested for then is in
-[core/trainer/progression.py](../core/trainer/progression.py). The load of a lift goes up
-when what he did says it can, by the smallest thing he can add. Weekly sets, aerobic
-minutes, stretching and jumps go up a little every cycle, each to its ceiling.
+**He reports his sets.** With numbers alone, by the place the exercise has in the day's
+session: `1 80 8 8 8 7`. Code reads that, so it costs nothing and no model can read it
+wrong. Or in a sentence with the exercise's name, which the reader fills into its form.
+Either way code checks every number: a load of more than 500 kg, or a set of more than
+100 repetitions, is not kept and he is told. Each exercise of a message is one sealed
+row, with the day in the clear.
+
+**The load of an exercise** is proposed from his last sessions of it. A day of an
+exercise is its heaviest load and every set at that load: lighter sets of the same day
+are how he warmed up. When every set of his last two sessions at a load reached the top
+of the range, the load goes up, by 2.5% for a small exercise and 5% for a main lift,
+rounded up to what he can add and never more than a tenth. Until then it stays. `hoy`
+shows, under each exercise he has done, what he did last and the load for today. An
+exercise he has not done in ninety days starts again. The plan never lowers a load: if
+he reports less, the next proposal goes by what he reported.
+
+**The weekly sets** rise with the cycles he trained in, one set a week for every two
+cycles, to sixteen. A cycle counts when he reported sets on at least two of its days,
+so a fortnight away does not make the plan harder.
+
+Aerobic minutes, stretching and jumps have their rules written and tested in
+[core/trainer/progression.py](../core/trainer/progression.py), a little more every
+cycle, each to its ceiling, and no place in his days yet.
 
 ## What is kept, and how
 
@@ -261,6 +286,7 @@ minutes, stretching and jumps go up a little every cycle, each to its ceiling.
 | `trainer_profiles` | What it knows of him, one row for each time it changed | Yes |
 | `trainer_measurements` | One row for each measure. The day is in the clear, what was measured and its number are not | Yes |
 | `trainer_pending` | A change that waits for his yes, and how it ended | Yes |
+| `trainer_sets` | One row for the sets of each exercise he reported. The day is in the clear. Which exercise, the load and the repetitions are not | Yes |
 
 Sealed means encrypted with the space's key before it reaches the database
 ([ADR 0005](adr/0005-secret-encryption.md)), and bound to its own row, so a row copied
@@ -324,9 +350,14 @@ other (`af spend`). Words and short measures cost nothing.
   verification is the lock on that door.
 - **A reading is not measured yet.** There is no labelled set to say how often the reader
   gets a sentence right.
-- **The plan is strength work only,** and it does not rise. See [the plan](#the-plan).
-- **A session he misses is not moved.** Until there is a record of what he did, the
-  session of a day is the one his cycle puts on that day.
+- **The plan is strength work only.** See [the plan](#the-plan).
+- **A session he misses is not moved.** The session of a day is the one his cycle puts
+  on that day, and a number he reports is an exercise of that day's session.
+- **No summary of his progress yet.** What he did and what he measured are kept, and
+  nothing shows them to him over weeks.
+- **The record is not checked against the plan.** He can report an exercise his session
+  does not have, and fewer or more sets than it asks for. The load goes by what he
+  reports.
 - **He cannot yet hand the choice of routine back.** Once he has asked for one by name,
   another name replaces it, and nothing he can say sets it back to the trainer's choice.
 
@@ -335,6 +366,9 @@ other (`af spend`). Words and short measures cost nothing.
 - [tests/unit/test_trainer_profile.py](../tests/unit/test_trainer_profile.py): the rule,
   the cycle, and shifts that come in one message or two and are never counted from a
   guessed day.
+- [tests/unit/test_trainer_log.py](../tests/unit/test_trainer_log.py): the short form of
+  a set, the day by day history of an exercise, when a load goes up and by how much, and
+  which cycles count.
 - [tests/unit/test_trainer_schedule.py](../tests/unit/test_trainer_schedule.py): where the
   sessions go, the plan that comes of a profile, and a change from four days on and four
   off to a week from Monday to Friday.

@@ -14,7 +14,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, exists, select, update
+from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -24,6 +24,7 @@ from db.models import (
     TrainerMeasurementRow,
     TrainerPendingRow,
     TrainerProfileRow,
+    TrainerSetRow,
     TrainerUserRow,
 )
 from db.sealed import envelope_columns, envelope_of
@@ -33,6 +34,7 @@ from integrations.crypto.envelope import Envelope, KeyRing
 PROFILES_TABLE = "trainer_profiles"
 MEASUREMENTS_TABLE = "trainer_measurements"
 PENDING_TABLE = "trainer_pending"
+SETS_TABLE = "trainer_sets"
 
 YES, NO, EXPIRED, REPLACED = "yes", "no", "expired", "replaced"
 
@@ -56,6 +58,12 @@ class StoredMeasurement:
     id: UUID
     day: date
     envelope: Envelope
+    # When it was written, which is what the last thing he reported is told by.
+    at: datetime
+
+
+# The sets of an exercise are kept in rows of the same shape as a measure.
+StoredSets = StoredMeasurement
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,9 +130,9 @@ async def caused(conn: AsyncConnection, space: Space, cause: UUID) -> bool:
     """Whether a message of his has already written something."""
     found = [
         exists().where(row.space == space, row.cause == cause)
-        for row in (TrainerProfileRow, TrainerMeasurementRow, TrainerPendingRow)
+        for row in (TrainerProfileRow, TrainerMeasurementRow, TrainerPendingRow, TrainerSetRow)
     ]
-    return bool((await conn.execute(select(found[0] | found[1] | found[2]))).scalar_one())
+    return bool((await conn.execute(select(or_(*found)))).scalar_one())
 
 
 async def latest_profile(
@@ -166,8 +174,9 @@ async def add_profile(
     return _changed(result) == 1
 
 
-async def add_measurements(
+async def _add(
     conn: AsyncConnection,
+    model: Any,
     space: Space,
     *,
     user_id: UUID,
@@ -175,15 +184,13 @@ async def add_measurements(
     cause: UUID,
     sealed: Sequence[tuple[UUID, Envelope]],
 ) -> int:
-    """Write the measures one message gave, in the order it gave them. How many were
-    written: none, if the message had already written its own."""
     written = 0
-    for position, (measurement_id, envelope) in enumerate(sealed):
+    for position, (row_id, envelope) in enumerate(sealed):
         result = await conn.execute(
-            insert(TrainerMeasurementRow)
+            insert(model)
             .values(
                 space=space,
-                id=measurement_id,
+                id=row_id,
                 user_id=user_id,
                 day=day,
                 cause=cause,
@@ -196,67 +203,141 @@ async def add_measurements(
     return written
 
 
-def _measurement(row: Any) -> StoredMeasurement:
-    return StoredMeasurement(id=row.id, day=row.day, envelope=envelope_of(row))
+async def add_measurements(
+    conn: AsyncConnection,
+    space: Space,
+    *,
+    user_id: UUID,
+    day: date,
+    cause: UUID,
+    sealed: Sequence[tuple[UUID, Envelope]],
+) -> int:
+    """Write the measures one message gave, in the order it gave them. How many were
+    written: none, if the message had already written its own."""
+    return await _add(
+        conn, TrainerMeasurementRow, space, user_id=user_id, day=day, cause=cause, sealed=sealed
+    )
+
+
+async def add_sets(
+    conn: AsyncConnection,
+    space: Space,
+    *,
+    user_id: UUID,
+    day: date,
+    cause: UUID,
+    sealed: Sequence[tuple[UUID, Envelope]],
+) -> int:
+    """Write the sets one message reported, an exercise to a row, in its order. How many
+    were written: none, if the message had already written its own."""
+    return await _add(
+        conn, TrainerSetRow, space, user_id=user_id, day=day, cause=cause, sealed=sealed
+    )
+
+
+def _stored(row: Any) -> StoredMeasurement:
+    return StoredMeasurement(id=row.id, day=row.day, envelope=envelope_of(row), at=row.created_at)
+
+
+async def _since(
+    conn: AsyncConnection, model: Any, space: Space, user_id: UUID, since: date
+) -> list[StoredMeasurement]:
+    rows = await conn.execute(
+        select(model)
+        .where(
+            model.space == space,
+            model.user_id == user_id,
+            model.day >= since,
+            model.withdrawn_at.is_(None),
+        )
+        .order_by(model.day, model.created_at, model.position)
+    )
+    return [_stored(row) for row in rows]
 
 
 async def measurements_since(
     conn: AsyncConnection, space: Space, user_id: UUID, *, since: date
 ) -> list[StoredMeasurement]:
     """His measures from a day on that he has not taken back, oldest first."""
+    return await _since(conn, TrainerMeasurementRow, space, user_id, since)
+
+
+async def sets_since(
+    conn: AsyncConnection, space: Space, user_id: UUID, *, since: date
+) -> list[StoredSets]:
+    """The sets he reported from a day on and has not taken back, oldest first."""
+    return await _since(conn, TrainerSetRow, space, user_id, since)
+
+
+async def days_with_sets(conn: AsyncConnection, space: Space, user_id: UUID) -> list[date]:
+    """The days he reported sets on, oldest first. Nothing is opened to know them."""
     rows = await conn.execute(
-        select(TrainerMeasurementRow)
+        select(TrainerSetRow.day)
         .where(
-            TrainerMeasurementRow.space == space,
-            TrainerMeasurementRow.user_id == user_id,
-            TrainerMeasurementRow.day >= since,
-            TrainerMeasurementRow.withdrawn_at.is_(None),
+            TrainerSetRow.space == space,
+            TrainerSetRow.user_id == user_id,
+            TrainerSetRow.withdrawn_at.is_(None),
         )
-        .order_by(TrainerMeasurementRow.day, TrainerMeasurementRow.created_at)
+        .distinct()
+        .order_by(TrainerSetRow.day)
     )
-    return [_measurement(row) for row in rows]
+    return [row.day for row in rows]
+
+
+async def _last(
+    conn: AsyncConnection, model: Any, space: Space, user_id: UUID
+) -> list[StoredMeasurement]:
+    standing = and_(model.space == space, model.user_id == user_id, model.withdrawn_at.is_(None))
+    last = (
+        select(model.cause)
+        .where(standing)
+        .order_by(model.created_at.desc(), model.id)
+        .limit(1)
+        .scalar_subquery()
+    )
+    rows = await conn.execute(
+        select(model).where(standing, model.cause == last).order_by(model.position)
+    )
+    return [_stored(row) for row in rows]
 
 
 async def last_measurements(
     conn: AsyncConnection, space: Space, user_id: UUID
 ) -> list[StoredMeasurement]:
     """The measures of the last message of his that gave any and that still stand."""
-    standing = and_(
-        TrainerMeasurementRow.space == space,
-        TrainerMeasurementRow.user_id == user_id,
-        TrainerMeasurementRow.withdrawn_at.is_(None),
+    return await _last(conn, TrainerMeasurementRow, space, user_id)
+
+
+async def last_sets(conn: AsyncConnection, space: Space, user_id: UUID) -> list[StoredSets]:
+    """The sets of the last message of his that reported any and that still stand."""
+    return await _last(conn, TrainerSetRow, space, user_id)
+
+
+async def _withdraw(
+    conn: AsyncConnection, model: Any, space: Space, ids: Sequence[UUID], now: datetime
+) -> int:
+    if not ids:
+        return 0
+    result = await conn.execute(
+        update(model)
+        .where(model.space == space, model.id.in_(ids), model.withdrawn_at.is_(None))
+        .values(withdrawn_at=now)
     )
-    last = (
-        select(TrainerMeasurementRow.cause)
-        .where(standing)
-        .order_by(TrainerMeasurementRow.created_at.desc(), TrainerMeasurementRow.id)
-        .limit(1)
-        .scalar_subquery()
-    )
-    rows = await conn.execute(
-        select(TrainerMeasurementRow)
-        .where(standing, TrainerMeasurementRow.cause == last)
-        .order_by(TrainerMeasurementRow.position)
-    )
-    return [_measurement(row) for row in rows]
+    return _changed(result)
 
 
 async def withdraw(
     conn: AsyncConnection, space: Space, ids: Sequence[UUID], *, now: datetime
 ) -> int:
     """Mark measures as taken back. They stay, and are read by nothing."""
-    if not ids:
-        return 0
-    result = await conn.execute(
-        update(TrainerMeasurementRow)
-        .where(
-            TrainerMeasurementRow.space == space,
-            TrainerMeasurementRow.id.in_(ids),
-            TrainerMeasurementRow.withdrawn_at.is_(None),
-        )
-        .values(withdrawn_at=now)
-    )
-    return _changed(result)
+    return await _withdraw(conn, TrainerMeasurementRow, space, ids, now)
+
+
+async def withdraw_sets(
+    conn: AsyncConnection, space: Space, ids: Sequence[UUID], *, now: datetime
+) -> int:
+    """Mark reported sets as taken back. They stay, and are read by nothing."""
+    return await _withdraw(conn, TrainerSetRow, space, ids, now)
 
 
 async def open_pending(
@@ -364,6 +445,7 @@ async def rewrap_trainer(conn: AsyncConnection, keys: KeyRing) -> int:
     by_id: tuple[tuple[Any, str], ...] = (
         (TrainerMeasurementRow, MEASUREMENTS_TABLE),
         (TrainerPendingRow, PENDING_TABLE),
+        (TrainerSetRow, SETS_TABLE),
     )
     for model, table in by_id:
         rows = await conn.execute(

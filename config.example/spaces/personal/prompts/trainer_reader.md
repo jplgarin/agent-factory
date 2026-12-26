@@ -45,6 +45,14 @@ How to fill it in:
   "quiero mejorar el pecho" is `chest`, and the abdominals, the trunk and the core are
   all `core`. `focus_remove` is one he no longer wants given priority. Wanting to train
   a muscle group, or naming one in passing, is not asking to give it priority.
+- `sets` is what he says he did in a session, an exercise at a time: which exercise,
+  the kilos, and the repetitions of each set in order. "press de banca 60 kg 8 8 7" is
+  `bench_press`, 60 and [8, 8, 7]. The exercise is one of the names the form lists. When
+  you are given the exercises of his session today, use them to tell which one he means,
+  by its name or by its place ("el primero", "el 3"). With no added weight, the kilos
+  are 0. For an exercise that is held, the numbers are seconds. If you cannot tell which
+  exercise it is, or he gives no repetitions, fill in nothing for it and put `sets` in
+  `unclear`. Never guess a load or a number of repetitions he did not give.
 - `routine` is filled in only when he asks for one by name: whole body every day,
   upper and lower body, or push, pull and legs. Otherwise it is `unsaid`.
 - What he wants is `plan` when he asks for his training plan or his routine, and `today`

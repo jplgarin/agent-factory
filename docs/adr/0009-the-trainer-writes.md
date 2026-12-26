@@ -17,7 +17,9 @@ So the condition has to be loosened, and the question is by how little.
 
 ## Decision
 
-1. **One feature may write, into its own tables and nowhere else.** The trainer's code
+1. **One feature may write, into its own tables and nowhere else.** (A fifth table,
+   for the sets he reports, was added on 2026-12-27 under the same rules: sealed,
+   bound to its place, written once for each message, marked and never removed.) The trainer's code
    may import its own rules, its own tables, the sealing, and the request that starts a
    run of its reader. A test holds it to that list. No path leads from a message to mail,
    to sending, to memory or to any other table.

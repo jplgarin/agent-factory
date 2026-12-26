@@ -16,13 +16,15 @@ from datetime import date, timedelta
 from decimal import Decimal
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from core.domain.budget import Budget
 from core.domain.task import RunStatus
 from core.messaging.inbound import MAX_TEXT_CHARS, clean
 from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
+from core.trainer.exercises import LIBRARY, Exercise
+from core.trainer.log import MAX_EXERCISES_REPORTED, Done, done
 from core.trainer.measures import Measure, Measurement, measurement
 from core.trainer.models import (
     MAX_BLOCK_DAYS,
@@ -79,6 +81,8 @@ class Unclear(StrEnum):
     MEASURE = "measure"
     EQUIPMENT = "equipment"
     GOAL = "goal"
+    # Sets he did, where the exercise or a number of them is not clear.
+    SETS = "sets"
 
 
 class RoutineRead(StrEnum):
@@ -132,6 +136,28 @@ class ProfileRead(_Read):
     focus_remove: tuple[Muscle, ...]
 
 
+# Every exercise of the list, by its name in code. A reader can name no other: the form
+# it is held to lists them, and code checks the name again.
+EXERCISES = tuple(one.id for one in LIBRARY)
+
+
+class SetsRead(_Read):
+    """The sets of one exercise he says he did."""
+
+    exercise: str = Field(json_schema_extra={"enum": list(EXERCISES)})
+    # What he added to his own weight, in kilos. Zero for none.
+    load_kg: float
+    # The repetitions of each set, or its seconds for an exercise that is held.
+    reps: tuple[int, ...]
+
+    @field_validator("exercise")
+    @classmethod
+    def _of_the_list(cls, value: str) -> str:
+        if value not in EXERCISES:
+            raise ValueError("not an exercise of the list")
+        return value
+
+
 class TrainerRead(_Read):
     """The reader's whole answer. There is no field a sentence could put words in.
 
@@ -147,6 +173,8 @@ class TrainerRead(_Read):
     # Only for today: the minutes he has, when he says he has less than usual.
     minutes_today: int | None
     unclear: tuple[Unclear, ...]
+    # What he says he did in a session, an exercise at a time.
+    sets: tuple[SetsRead, ...]
 
 
 _SIDES = {SideRead.LEFT: Side.LEFT, SideRead.RIGHT: Side.RIGHT, SideRead.BOTH: Side.BOTH}
@@ -171,6 +199,8 @@ class Understood:
     doubtful: tuple[Topic | Measure, ...] = ()
     minutes_today: int | None = None
     unclear: tuple[Unclear, ...] = ()
+    # The sets he did, every number of them checked.
+    done: tuple[Done, ...] = ()
 
     @property
     def nothing(self) -> bool:
@@ -182,6 +212,7 @@ class Understood:
             and not self.doubtful
             and self.minutes_today is None
             and not self.unclear
+            and not self.done
         )
 
 
@@ -255,6 +286,14 @@ def understood(read: TrainerRead, *, today: date) -> Understood:
     if minutes_today and not SHORTEST_TODAY_MIN <= minutes_today <= MAX_MINUTES:
         minutes_today = None
         unclear.append(Unclear.MINUTES)
+    reported: list[Done] = []
+    for one in read.sets[:MAX_EXERCISES_REPORTED]:
+        checked = done(one.exercise, one.load_kg, one.reps)
+        if checked is None:
+            # A load or a number of repetitions that cannot be right. Not kept.
+            unclear.append(Unclear.SETS)
+        else:
+            reported.append(checked)
     return Understood(
         wants=read.wants,
         alarm=read.alarm,
@@ -263,6 +302,7 @@ def understood(read: TrainerRead, *, today: date) -> Understood:
         doubtful=(*doubtful, *unlikely),
         minutes_today=minutes_today,
         unclear=tuple(dict.fromkeys(unclear)),
+        done=tuple(reported),
     )
 
 
@@ -275,9 +315,24 @@ def trainer_brief(
     today: date,
     waiting_for: Sequence[Topic] = (),
     shifts: Shifts | None = None,
+    session: Sequence[Exercise] = (),
 ) -> TaskBrief:
     """What the reader is asked about one sentence of his. `shifts` are the ones on
-    record, so that a sentence that only says when a stretch of work starts can be read."""
+    record, so that a sentence that only says when a stretch of work starts can be read.
+    `session` is the exercises of his day in their order, so that sets he reports by an
+    exercise's name or its place can be told. Both come from code, and are no words of
+    his."""
+    planned = (
+        (
+            "The exercises of his session today, in order: "
+            + "; ".join(
+                f"{place} {one.id} ({one.name})" for place, one in enumerate(session, start=1)
+            )
+            + ".",
+        )
+        if session
+        else ()
+    )
     on_record = (
         (
             f"His shifts on record: {shifts.work_days} days of work and {shifts.off_days} off."
@@ -303,6 +358,7 @@ def trainer_brief(
             f"Today is {_WEEKDAYS[today.weekday()]}, {today.isoformat()}.",
             *waiting,
             *on_record,
+            *planned,
             "Fill in only what the sentence itself states. Leave everything else empty."
             " Never guess a number and never change one to make it look right.",
             "wants: today if he asks what is on today, plan if he asks for his training"
@@ -336,6 +392,12 @@ def trainer_brief(
             "minutes_today: only if he says how many minutes he has today, as something"
             " about today and not about his days in general. Zero if he says he cannot"
             " train today.",
+            "sets: the sets he says he did, an exercise at a time. exercise is its name in"
+            " the list of the form. load_kg is what he lifted in kilos, zero if he added"
+            " nothing to his own weight. reps is the repetitions of each set in order, or"
+            " its seconds for an exercise that is held. If you cannot tell which exercise"
+            " it is, or a number is missing, fill in nothing for it and put `sets` in"
+            " unclear.",
             "unclear: what the sentence speaks of without saying it clearly enough to"
             " fill in. Empty when everything it says was filled in.",
             "measurements: a measure of his body that he states with its number. weight and"

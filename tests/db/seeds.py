@@ -451,6 +451,19 @@ async def _trainer_profile(conn: asyncpg.Connection, space: Space) -> None:
     )
 
 
+async def _trainer_sets(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        "INSERT INTO trainer_sets (space, id, user_id, day, cause, position,"
+        f" {ENVELOPE_COLUMNS}) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)",
+        space.value,
+        uuid.uuid4(),
+        await trainer_user(conn, space),
+        date(2026, 1, 1),
+        uuid.uuid4(),
+        *envelope_values(),
+    )
+
+
 async def _trainer_measurement(conn: asyncpg.Connection, space: Space) -> None:
     await conn.execute(
         "INSERT INTO trainer_measurements (space, id, user_id, day, cause, position,"
@@ -513,5 +526,6 @@ SEEDS: dict[str, Seed] = {
     "trainer_users": _trainer_user,
     "trainer_profiles": _trainer_profile,
     "trainer_measurements": _trainer_measurement,
+    "trainer_sets": _trainer_sets,
     "trainer_pending": _trainer_pending,
 }

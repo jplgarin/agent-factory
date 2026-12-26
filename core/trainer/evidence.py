@@ -438,6 +438,18 @@ RULES: dict[str, Rule] = {
         " are ours. The studies of training on days running lasted eight to twelve"
         " weeks, and none was of four days on and four off.",
     ),
+    "smallest_step": Rule(
+        does="The least that is added to a load is 2.5 kg on a barbell or a cable, 2 kg"
+        " on a dumbbell, 4 kg on a kettlebell and 5 kg on a machine.",
+        sources=(),
+        ours="All of it. Gyms differ, so the load he reports next time is what counts.",
+    ),
+    "cycles_trained": Rule(
+        does="The weekly sets rise with the cycles he trained in, and not with the"
+        " calendar: a cycle counts when he reported sets on at least two of its days.",
+        sources=(),
+        ours="All of it.",
+    ),
     "balance": Rule(
         does="No muscle group is left under its aim while another is over it: sets are"
         " taken where they are least missed and given where they are most. A muscle"

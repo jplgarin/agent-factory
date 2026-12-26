@@ -29,6 +29,7 @@ from core.domain.space import Space
 from core.messaging.inbound import HELP_LINES, Command, Incoming
 from core.messaging.models import Channel, Message, Reply
 from core.trainer import words_es as words
+from core.trainer.exercises import Exercise
 from core.trainer.measures import Measure
 from core.trainer.models import Shifts
 from core.trainer.profile import Topic
@@ -104,12 +105,21 @@ class Reader:
         self.shown: list[tuple[str, date, tuple[Topic, ...]]] = []
         # The shifts on record that went with each sentence.
         self.known: list[Shifts | None] = []
+        # The exercises of his day that went with each sentence, by their names in code.
+        self.sessions: list[tuple[str, ...]] = []
 
     async def read(
-        self, text: str, *, today: date, waiting_for: Sequence[Topic], shifts: Shifts | None
+        self,
+        text: str,
+        *,
+        today: date,
+        waiting_for: Sequence[Topic],
+        shifts: Shifts | None,
+        session: Sequence[Exercise],
     ) -> TrainerRead | None:
         self.shown.append((text, today, tuple(waiting_for)))
         self.known.append(shifts)
+        self.sessions.append(tuple(one.id for one in session))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -159,6 +169,17 @@ class Desk:
 
     async def claims(self, text: str) -> Claim:
         return await self.desk.claims(text, channel=TELEGRAM, account=self.account, now=self.now)
+
+
+async def sets_kept(worker: asyncpg.Connection, account: str) -> tuple[int, int]:
+    """How many rows of sets an account has, and how many of them he took back."""
+    row = await worker.fetchrow(
+        "SELECT count(*) AS kept, count(s.withdrawn_at) AS withdrawn FROM trainer_sets s"
+        " JOIN trainer_users u ON u.space = s.space AND u.id = s.user_id WHERE u.account = $1",
+        account,
+    )
+    assert row is not None
+    return row["kept"], row["withdrawn"]
 
 
 async def counts(worker: asyncpg.Connection, account: str) -> dict[str, int]:
@@ -223,6 +244,9 @@ async def test_each_change_is_a_version_and_the_one_before_is_still_there(
         "UPDATE trainer_profiles SET cause = cause",
         "DELETE FROM trainer_profiles",
         "DELETE FROM trainer_measurements",
+        "DELETE FROM trainer_sets",
+        "UPDATE trainer_sets SET day = day",
+        "UPDATE trainer_sets SET ciphertext = ciphertext",
         "DELETE FROM trainer_users",
     ):
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
@@ -468,7 +492,7 @@ async def test_today_is_the_session_of_the_day_or_a_day_of_rest(
     assert session[1].startswith("Sesión de hoy: cuerpo completo, ")
     assert session[2].startswith("1. Sentadilla con barra: ")
     assert session[3].startswith("· ")
-    assert session[-1] == words.LEGEND
+    assert session[-2:] == [words.LEGEND, words.LOG_HINT]
     # The day after is the whole body again, led by another movement.
     after = await he.says("hoy", today=FIRST_DAY_OFF + timedelta(days=1))
     assert after[1].startswith("Sesión de hoy: cuerpo completo, ")
@@ -705,6 +729,156 @@ async def test_a_muscle_group_he_wants_to_bring_up_changes_the_plan_until_he_say
     assert await counts(worker, account) == {"profiles": 3, "measurements": 0, "pending": 0}
 
 
+# What he did
+
+
+async def test_sets_are_reported_by_the_number_of_the_exercise_and_kept_sealed(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF))
+    await he.says("todo de una vez")
+    # Read by code: no model is asked, even whose message it is.
+    assert await he.claims("1 80 8 8 8 7") is Claim.SURE
+    assert await he.says("1 80 8 8 8 7", today=FIRST_DAY_OFF) == [
+        "Apuntado:",
+        "- Sentadilla con barra, 80 kg: 8, 8, 8, 7",
+        "  Próxima vez: 80 kg. Sube cuando hagas 10 en todas las series dos sesiones seguidas.",
+    ]
+    assert await he.says("7 0 15 14", today=FIRST_DAY_OFF) == [
+        "Apuntado:",
+        "- Crunch en polea, sin peso: 15, 14",
+    ]
+    assert await sets_kept(worker, account) == (2, 0)
+    assert len(he.reader.shown) == 1
+    # A number the session does not have, and a day with no session.
+    assert await he.says("12 80 8 8", today=FIRST_DAY_OFF) == words.no_such_number(7)
+    assert await he.says("1 80 8 8") == list(words.NO_SESSION_TO_NUMBER)
+    assert await he.says("1 900 8 8", today=FIRST_DAY_OFF) == words.unclear_lines([Unclear.SETS])
+    assert await sets_kept(worker, account) == (2, 0)
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
+
+
+async def test_a_number_means_nothing_to_somebody_who_has_no_plan_yet(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account)
+    answer = await he.says("1 80 8 8 8 7")
+    assert answer[0] == words.NO_PLAN_YET
+    assert await sets_kept(worker, account) == (0, 0)
+
+
+async def test_what_he_did_last_is_shown_under_the_exercise_and_the_load_rises_when_earned(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF))
+    await he.says("todo de una vez")
+    first = await he.says("hoy", today=FIRST_DAY_OFF)
+    assert first[3].startswith("· Baja hasta donde")
+    await he.says("1 80 10 10 10 10", today=FIRST_DAY_OFF)
+    # The same day of his next cycle: what he did, and the same load.
+    again = FIRST_DAY_OFF + timedelta(days=8)
+    second = await he.says("hoy", today=again)
+    assert second[3] == "· Última vez, 28 dic: 80 kg, series de 10, 10, 10, 10. Hoy: 80 kg."
+    # An exercise he has not reported keeps what to keep in mind.
+    assert second[5] == first[5]
+    earned = await he.says("1 80 10 10 10 10", today=again)
+    assert earned[2] == (
+        "  Próxima vez sube a 85 kg: llevas dos sesiones seguidas con 10 en todas las series."
+    )
+    third = await he.says("hoy", today=again + timedelta(days=8))
+    assert third[3] == "· Última vez, 5 ene: 80 kg, series de 10, 10, 10, 10. Hoy sube a 85 kg."
+
+
+async def test_sets_said_in_a_sentence_are_read_with_the_exercises_of_his_day(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    said = form(
+        sets=[
+            {"exercise": "bench_press", "load_kg": 62.5, "reps": [8, 8, 7]},
+            {"exercise": "pull_up", "load_kg": 0, "reps": [10, 9]},
+        ]
+    )
+    wrong = form(sets=[{"exercise": "bench_press", "load_kg": 62.5, "reps": [400]}])
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF), said, wrong, form(unclear=["sets"]))
+    await he.says("todo de una vez")
+    answer = await he.says("press de banca 62,5 kg 8 8 7 y dominadas 10 y 9", today=FIRST_DAY_OFF)
+    assert answer == [
+        "Apuntado:",
+        "- Press de banca, 62,5 kg: 8, 8, 7",
+        "  Próxima vez: 62,5 kg. Sube cuando hagas 10 en todas las series dos sesiones seguidas.",
+        "- Dominadas, sin peso: 10, 9",
+    ]
+    # The reader was given the exercises of that day, which come from the list in code.
+    assert he.reader.sessions[0] == ()
+    assert he.reader.sessions[1][:3] == ("back_squat", "bench_press", "lat_pulldown")
+    assert await sets_kept(worker, account) == (2, 0)
+    # A number that cannot be right, and an exercise it could not tell: nothing is kept.
+    unclear = lines_of([words.UNCLEAR[Unclear.SETS]])
+    assert await he.says("banca 62,5 400 repeticiones", today=FIRST_DAY_OFF) == unclear
+    assert await he.says("hice lo de siempre con 60", today=FIRST_DAY_OFF) == unclear
+    assert await sets_kept(worker, account) == (2, 0)
+
+
+async def test_undo_takes_back_the_last_thing_he_reported_whatever_it_was(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF))
+    await he.says("todo de una vez")
+    await he.says("1 80 8 8 8 7", today=FIRST_DAY_OFF)
+    await he.says("peso 80,4", today=FIRST_DAY_OFF)
+    await he.says("2 60 8 8 8", today=FIRST_DAY_OFF)
+    assert await he.says("deshacer") == [
+        "Quitado:",
+        "- Press de banca, 60 kg: 8, 8, 8",
+        "Sigue guardado como retirado: no se borra y ya no cuenta.",
+    ]
+    assert (await he.says("deshacer"))[0] == "Quitado: peso 80,4 kg."
+    assert (await he.says("deshacer"))[1] == "- Sentadilla con barra, 80 kg: 8, 8, 8, 7"
+    assert await he.says("deshacer") == list(words.NOTHING_TO_UNDO)
+    # Taken back, they stay and count for nothing.
+    assert await sets_kept(worker, account) == (2, 2)
+    today = await he.says("hoy", today=FIRST_DAY_OFF + timedelta(days=8))
+    assert not any(line.startswith("· Última vez") for line in today)
+
+
+async def test_the_weekly_sets_rise_with_the_cycles_he_trained_in(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF))
+    await he.says("todo de una vez")
+    before = await he.says("plan", today=FIRST_DAY_OFF)
+    assert any(line.startswith("Parte de unas 10 series") for line in before)
+    # Two days of each of his first four cycles, and one day of the fifth.
+    for cycle in range(4):
+        for day in (0, 1):
+            await he.says("1 80 8 8 8", today=FIRST_DAY_OFF + timedelta(days=8 * cycle + day))
+    await he.says("1 80 8 8 8", today=FIRST_DAY_OFF + timedelta(days=32))
+    # During a cycle only the ones before it count.
+    during = await he.says("plan", today=FIRST_DAY_OFF + timedelta(days=25))
+    assert any(line.startswith("Llevas 3 ciclos entrenados: ahora van unas 11") for line in during)
+    after = await he.says("plan", today=FIRST_DAY_OFF + timedelta(days=41))
+    # The fifth had one day, so it does not count.
+    assert any(line.startswith("Llevas 4 ciclos entrenados: ahora van unas 12") for line in after)
+    assert after != before
+
+
+async def test_sets_reported_in_shadow_or_twice_are_kept_never_or_once(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    keys = ring()
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF), keys=keys)
+    await he.says("todo de una vez")
+    cause = uuid.uuid4()
+    await he.says("1 80 8 8 8 7", today=FIRST_DAY_OFF, cause=cause)
+    assert await he.says("1 80 8 8 8 7", today=FIRST_DAY_OFF, cause=cause) == list(words.ALREADY)
+    assert await sets_kept(worker, account) == (1, 0)
+    quiet = Desk(engine, account, keys=keys, settings=Trainer(enabled=True, shadow=True))
+    answer = await quiet.says("2 60 8 8 8", today=FIRST_DAY_OFF)
+    assert answer[:2] == ["Apuntado:", "- Press de banca, 60 kg: 8, 8, 8"]
+    assert answer[-1] == words.SHADOW
+    assert await sets_kept(worker, account) == (1, 0)
+
+
 # A message writes once
 
 
@@ -811,12 +985,14 @@ async def test_what_is_kept_is_sealed_and_bound_to_its_place(
     engine: AsyncEngine, worker: asyncpg.Connection, superuser: asyncpg.Connection, account: str
 ) -> None:
     keys = ring()
-    he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}), keys=keys)
+    lifted = form(sets=[{"exercise": "bench_press", "load_kg": 61.5, "reps": [9, 9, 7]}])
+    he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}), lifted, keys=keys)
     await he.says("todo")
     await he.says("quiero perder grasa")
     await he.says("peso 80,4, cintura 85")
+    await he.says("press de banca 61,5 kg 9 9 7")
     stored = b""
-    for table in ("trainer_profiles", "trainer_measurements", "trainer_pending"):
+    for table in ("trainer_profiles", "trainer_measurements", "trainer_pending", "trainer_sets"):
         rows = await superuser.fetch(
             f"SELECT t.* FROM {table} t JOIN trainer_users u ON u.id = t.user_id"
             " WHERE u.account = $1",
@@ -827,7 +1003,8 @@ async def test_what_is_kept_is_sealed_and_bound_to_its_place(
             stored += b"|".join(str(value).encode() for value in dict(row).values())
             stored += bytes(row["ciphertext"])
     # Nothing he said can be found in what the database holds, by anybody.
-    for word in (b"build_muscle", b"lose_fat", b"knee", b"80.4", b"weight", b"dumbbells"):
+    said = (b"build_muscle", b"lose_fat", b"knee", b"80.4", b"weight", b"dumbbells")
+    for word in (*said, b"bench_press", b"61.5", b"[9, 9, 7]", b"9,9,7"):
         assert word not in stored
     # Another key does not open it, and neither does this one for a row that was moved.
     other = Desk(engine, account, keys=ring())
@@ -848,22 +1025,31 @@ async def test_rotating_the_key_rewraps_what_the_trainer_keeps_and_it_still_open
 ) -> None:
     # Rows other tests sealed with keys of their own are not this ring's to rewrap.
     await superuser.execute(
-        "TRUNCATE trainer_pending, trainer_measurements, trainer_profiles, trainer_users"
+        "TRUNCATE trainer_pending, trainer_measurements, trainer_sets, trainer_profiles,"
+        " trainer_users"
     )
     old_key, new_key = os.urandom(32), os.urandom(32)
     old = KeyRing(OWN, {1: old_key})
-    he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}), keys=old)
+    lifted = form(sets=[{"exercise": "bench_press", "load_kg": 61.5, "reps": [9, 9, 7]}])
+    he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}), lifted, keys=old)
     await he.says("todo")
     await he.says("quiero perder grasa")
     await he.says("peso 80,4")
+    await he.says("press de banca 61,5 kg 9 9 7")
     both = KeyRing(OWN, {1: old_key, 2: new_key})
     async with engine.begin() as conn:
-        # A profile, a change that waits and a measure. The second time there is nothing.
-        assert await rewrap_trainer(conn, both) == 3
+        # A profile, a change that waits, a measure and the sets of an exercise. The
+        # second time there is nothing.
+        assert await rewrap_trainer(conn, both) == 4
         assert await rewrap_trainer(conn, both) == 0
     only_new = Desk(engine, account, keys=KeyRing(OWN, {2: new_key}))
     assert "- Objetivo: ganar músculo" in await only_new.says("perfil")
     assert (await only_new.says("sí"))[:2] == [words.ACCEPTED, "- objetivo: perder grasa"]
+    # The last thing he reported is taken back first, and then the one before it.
+    assert (await only_new.says("deshacer"))[:2] == [
+        "Quitado:",
+        "- Press de banca, 61,5 kg: 9, 9, 7",
+    ]
     assert await only_new.says("deshacer") == lines_of(
         ["Quitado: peso 80,4 kg."], ["Sigue guardado como retirado: no se borra y ya no cuenta."]
     )

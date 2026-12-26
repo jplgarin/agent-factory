@@ -11,6 +11,8 @@ from pydantic import ValidationError
 from core.domain.task import RunStatus
 from core.messaging.inbound import MAX_TEXT_CHARS
 from core.runtime.state import RunResult, RunUsage
+from core.trainer.exercises import BY_ID, LIBRARY
+from core.trainer.log import MAX_EXERCISES_REPORTED, Done
 from core.trainer.measures import Measure
 from core.trainer.models import (
     Area,
@@ -62,6 +64,7 @@ ASKS_NOTHING: dict[str, Any] = {
     "measurements": [],
     "minutes_today": None,
     "unclear": [],
+    "sets": [],
 }
 
 
@@ -203,6 +206,44 @@ def test_a_muscle_group_to_bring_up_is_read_and_more_than_two_at_once_are_not() 
     assert many.doubtful == (Topic.FOCUS,)
     with pytest.raises(ValidationError):
         TrainerRead.model_validate(form({"focus_add": ["forearms"]}))
+
+
+def test_sets_he_did_are_read_an_exercise_at_a_time_and_every_number_is_checked() -> None:
+    bench = {"exercise": "bench_press", "load_kg": 62.5, "reps": [8, 8, 7]}
+    held = {"exercise": "plank", "load_kg": 0, "reps": [45, 40]}
+    got = read(sets=[bench, held])
+    assert got.done == (
+        Done(exercise="bench_press", load_kg=Decimal("62.50"), reps=(8, 8, 7)),
+        Done(exercise="plank", load_kg=Decimal("0.00"), reps=(45, 40)),
+    )
+    assert not got.nothing
+    assert got.patch is None
+    # A load nobody lifts, or repetitions nobody does: not kept, and said.
+    for wrong in ({**bench, "load_kg": 900}, {**bench, "reps": [0]}, {**bench, "reps": [400]}):
+        doubted = read(sets=[wrong, held])
+        assert [one.exercise for one in doubted.done] == ["plank"]
+        assert doubted.unclear == (Unclear.SETS,)
+    assert read(sets=[{**bench, "reps": []}]).unclear == (Unclear.SETS,)
+    # Only so many exercises are taken from one message.
+    assert len(read(sets=[bench] * 20).done) == MAX_EXERCISES_REPORTED
+
+
+def test_a_reader_can_name_no_exercise_that_is_not_on_the_list() -> None:
+    with pytest.raises(ValidationError):
+        TrainerRead.model_validate(
+            form(sets=[{"exercise": "my_own_lift", "load_kg": 10, "reps": [5]}])
+        )
+    listed = TrainerRead.model_json_schema()["$defs"]["SetsRead"]["properties"]["exercise"]
+    assert listed["enum"] == [one.id for one in LIBRARY]
+
+
+def test_the_reader_is_told_the_exercises_of_his_day_from_code() -> None:
+    session = [BY_ID["back_squat"], BY_ID["bench_press"]]
+    told = " ".join(trainer_brief("hice banca", today=TODAY, session=session).constraints)
+    assert "1 back_squat (Sentadilla con barra); 2 bench_press (Press de banca)." in told
+    assert "exercises of his session" not in " ".join(
+        trainer_brief("hice banca", today=TODAY).constraints
+    )
 
 
 def test_what_a_sentence_left_unclear_is_carried_through_once() -> None:
