@@ -253,6 +253,92 @@ SOURCES: dict[str, Source] = {
         ),
         read_as=ReadAs.FULL_TEXT,
     ),
+    "yang_2018": Source(
+        citation=(
+            "Yang, Y., Bay, P. B., Wang, Y. R., Huang, J., Teo, H. W. J., & Goh, J. (2018)."
+            " Effects of consecutive versus non-consecutive days of resistance training on"
+            " strength, body composition, and red blood cells. Frontiers in Physiology, 9,"
+            " 725. https://doi.org/10.3389/fphys.2018.00725"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC6015912",
+        says=(
+            "30 recreationally active men, twelve weeks, three sessions a week of the"
+            " same five exercises, with about 24 hours between sessions or with 48 to 72."
+            " Strength and lean mass rose alike in both groups."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+        read_on=date(2026, 12, 26),
+    ),
+    "zaroni_2019": Source(
+        citation=(
+            "Zaroni, R. S., Brigatto, F. A., Schoenfeld, B. J., Braz, T. V., Benvenutti,"
+            " J. C., Germano, M. D., Marchetti, P. H., Aoki, M. S., & Lopes, C. R. (2019)."
+            " High resistance-training frequency enhances muscle thickness in"
+            " resistance-trained men. Journal of Strength and Conditioning Research,"
+            " 33(Suppl 1), S140-S151."
+        ),
+        url="https://pesquisa.bvsalud.org/bvsdip/resource/pt/mdl-31260419",
+        says=(
+            "18 well-trained men, eight weeks. Training every muscle group five days a"
+            " week gave the same strength as training each once a week, and more muscle"
+            " thickness in two of the three muscles measured."
+        ),
+        read_as=ReadAs.ABSTRACT,
+        read_on=date(2026, 12, 26),
+    ),
+    "ramos_campo_2024": Source(
+        citation=(
+            "Ramos-Campo, D. J., Benito-Peinado, P. J., Andreu-Caravaca, L., Rojo-Tirado,"
+            " M. A., & Rubio-Arias, J. A. (2024). Efficacy of split versus full-body"
+            " resistance training on strength and muscle growth: a systematic review with"
+            " meta-analysis. Journal of Strength and Conditioning Research, 38(7),"
+            " 1330-1340. https://doi.org/10.1519/JSC.0000000000004774"
+        ),
+        url="https://pubmed.ncbi.nlm.nih.gov/38595233/",
+        says=(
+            "14 studies, 392 people. With weekly volume equal, a routine split by body"
+            " part and a full body routine gave the same strength and the same muscle"
+            " growth."
+        ),
+        read_as=ReadAs.ABSTRACT,
+        read_on=date(2026, 12, 26),
+    ),
+    "saeterbakken_2022": Source(
+        citation=(
+            "Saeterbakken, A. H., Stien, N., Andersen, V., Scott, S., Cumming, K. T.,"
+            " Behm, D. G., Granacher, U., & Prieske, O. (2022). The effects of trunk"
+            " muscle training on physical fitness and sport-specific performance in young"
+            " and adult athletes: a systematic review and meta-analysis. Sports Medicine,"
+            " 52(7), 1599-1622. https://doi.org/10.1007/s40279-021-01637-0"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC9213339",
+        says=(
+            "31 controlled trials, 693 athletes. Exercises for the front, the back and"
+            " the sides of the trunk, added to their usual training, improved sprinting,"
+            " changes of direction and performance in their sport moderately, and"
+            " strength and power a little. Lifts for the whole body were not counted as"
+            " trunk training."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+        read_on=date(2026, 12, 26),
+    ),
+    "oliva_lozano_2020": Source(
+        citation=(
+            "Oliva-Lozano, J. M., & Muyor, J. M. (2020). Core muscle activity during"
+            " physical fitness exercises: a systematic review. International Journal of"
+            " Environmental Research and Public Health, 17(12), 4306."
+            " https://doi.org/10.3390/ijerph17124306"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC7345922",
+        says=(
+            "67 studies of muscle activity. The rectus abdominis, the external oblique"
+            " and the erector spinae were most active in free-weight lifts, the internal"
+            " oblique in exercises that hold the trunk still, and the multifidus in"
+            " traditional trunk exercises."
+        ),
+        read_as=ReadAs.ABSTRACT,
+        read_on=date(2026, 12, 26),
+    ),
 }
 
 RULES: dict[str, Rule] = {
@@ -345,9 +431,34 @@ RULES: dict[str, Rule] = {
     ),
     "spacing": Rule(
         does="Sessions are spread over the cycle as evenly as his days allow. Where they"
-        " fall on days running, the routine is one that does not train a muscle group"
-        " two days in a row.",
-        ours="All of it. It is common practice, and no source was read for it.",
+        " fall on days running the routine is the one he would have anyway, each day"
+        " led by another movement, and the plan says so.",
+        sources=("yang_2018", "zaroni_2019", "ramos_campo_2024"),
+        ours="Spreading the sessions evenly and leading each day with another movement"
+        " are ours. The studies of training on days running lasted eight to twelve"
+        " weeks, and none was of four days on and four off.",
+    ),
+    "balance": Rule(
+        does="No muscle group is left under its aim while another is over it: sets are"
+        " taken where they are least missed and given where they are most. A muscle"
+        " group counts as under its aim when it is more than half a set short.",
+        sources=("pelland_2024",),
+        ours="The source gives the counting, an indirect set as half a set. The"
+        " levelling, and the half set, are ours.",
+    ),
+    "focus": Rule(
+        does="A muscle group he asks to bring up is aimed at more sets a week than the"
+        " others, for as long as he asks, and gets them first when time is short.",
+        sources=("pelland_2024",),
+        ours="The source says that more weekly sets bring more growth, each one less"
+        " than the last. How many more, four, and two groups at most, are ours.",
+    ),
+    "trunk": Rule(
+        does="The trunk is trained in two ways in every cycle: moved against a load,"
+        " and held still against one that would bend it, tip it or turn it.",
+        sources=("saeterbakken_2022", "oliva_lozano_2020"),
+        ours="Which exercises, and their order, are ours. The trials were of athletes"
+        " and measured performance, not how the trunk looks.",
     ),
     "fits_the_person": Rule(
         does="The plan is fitted to his cycle and to the minutes he has, and what does"

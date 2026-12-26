@@ -15,7 +15,7 @@ from decimal import Decimal
 
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES
 from core.trainer.cycle import CycleDay, DayKind
-from core.trainer.exercises import Muscle, Pattern
+from core.trainer.exercises import Pattern
 from core.trainer.measures import UNITS, Measure, Measurement, Unit
 from core.trainer.models import (
     Area,
@@ -24,12 +24,21 @@ from core.trainer.models import (
     Experience,
     Goal,
     Limitation,
+    Muscle,
     Profile,
     Routine,
     Shifts,
     Side,
 )
-from core.trainer.plan import Kind, Note, NoteKind, Session, Split, StrengthPlan
+from core.trainer.plan import (
+    FOCUS_EXTRA_SETS,
+    Kind,
+    Note,
+    NoteKind,
+    Session,
+    Split,
+    StrengthPlan,
+)
 from core.trainer.planning import CyclePlan
 from core.trainer.profile import Said, Topic
 from core.trainer.reading import Unclear
@@ -96,6 +105,7 @@ TOPICS = {
     Topic.HEIGHT: "altura",
     Topic.TRAINING_DAYS: "días de entreno por ciclo",
     Topic.ROUTINE: "rutina",
+    Topic.FOCUS: "prioridad",
 }
 ROUTINES = {
     Routine.FULL_BODY: "cuerpo completo",
@@ -132,6 +142,7 @@ PATTERNS = {
     Pattern.HAMSTRING: "curl femoral",
     Pattern.CALF: "gemelo",
     Pattern.CORE: "abdomen",
+    Pattern.BRACE: "estabilidad del tronco",
 }
 MUSCLES = {
     Muscle.CHEST: "pecho",
@@ -227,7 +238,8 @@ HELP: tuple[str, ...] = (
     "- deshacer: quita las medidas de tu último mensaje",
     "- sí o no: responde a un cambio que te haya consultado",
     "También puedes contarme con tus palabras tu objetivo, tu material, tus minutos, tus"
-    " molestias y tus turnos, o que hoy solo tienes 20 minutos.",
+    " molestias y tus turnos, qué grupo muscular quieres mejorar, o que hoy solo tienes"
+    " 20 minutos.",
     "Si algo cambia, dímelo y el plan se ajusta solo.",
     "El registro de series llega en la próxima entrega.",
 )
@@ -295,6 +307,8 @@ def said(one: Said) -> str:
         text = shifts(value)
     elif isinstance(value, Routine):
         text = ROUTINES[value]
+    elif isinstance(value, Muscle):
+        text = MUSCLES[value]
     elif one.topic is Topic.HEIGHT:
         text = f"{value} cm"
     elif one.topic is Topic.TRAINING_DAYS:
@@ -321,10 +335,13 @@ def asking_lines(asking: Sequence[Said]) -> list[str]:
 
 
 def doubt_lines(doubtful: Sequence[Topic | Measure]) -> list[str]:
-    if not doubtful:
-        return []
-    names = [MEASURES[one] if isinstance(one, Measure) else TOPICS[one] for one in doubtful]
+    lines = [FOCUS_TWO] if Topic.FOCUS in doubtful else []
+    figures = [one for one in doubtful if one is not Topic.FOCUS]
+    if not figures:
+        return lines
+    names = [MEASURES[one] if isinstance(one, Measure) else TOPICS[one] for one in figures]
     return [
+        *lines,
         "No me cuadra el número que me das para: " + ", ".join(dict.fromkeys(names)) + ".",
         "No lo he apuntado. Dímelo otra vez si me he equivocado.",
     ]
@@ -365,6 +382,11 @@ def profile_lines(profile: Profile) -> list[str]:
             else []
         ),
         *([f"- Rutina: {ROUTINES[profile.routine]}"] if profile.routine else []),
+        *(
+            ["- Prioridad: " + ", ".join(MUSCLES[one] for one in profile.focus)]
+            if profile.focus
+            else []
+        ),
     ]
 
 
@@ -393,6 +415,12 @@ def today_lines(profile: Profile, today: date, where: CycleDay | None) -> list[s
 
 
 REST_DAY = "Hoy no toca entrenar: descansa."
+FOCUS_TWO = "Puedo dar prioridad a dos grupos musculares como mucho. Dime cuáles."
+# Rule `spacing`, as it is told: what the plan does about it and what that rests on.
+DAYS_RUNNING: tuple[str, ...] = (
+    "Entrenas todo el cuerpo en días seguidos, así que cada día manda un movimiento distinto.",
+    "En los estudios que he leído, entrenar en días seguidos dio los mismos resultados.",
+)
 PLAN_READY = "Con esto tengo lo que necesito. Escribe plan para ver tu plan."
 PLAN_ADJUSTED = "Tu plan ha cambiado con esto. Escribe plan para verlo."
 SKIPPED_TODAY = (
@@ -457,9 +485,7 @@ def note_lines(plan: StrengthPlan) -> list[str]:
     if _named(notes, NoteKind.NOT_ENOUGH_SESSIONS):
         lines.append("La rutina que pediste necesita más sesiones. Te pongo la que encaja.")
     if _named(notes, NoteKind.BACK_TO_BACK):
-        lines.append(
-            "Ojo: hay sesiones de cuerpo completo en días seguidos, sin un día entre medias."
-        )
+        lines += list(DAYS_RUNNING)
     left = [PATTERNS[note.pattern] for note in _named(notes, NoteKind.LEFT_OUT) if note.pattern]
     by_session = (
         (NoteKind.TRIMMED, "Recortadas para caber en tu tiempo: "),
@@ -467,7 +493,7 @@ def note_lines(plan: StrengthPlan) -> list[str]:
     )
     by_muscle = (
         (NoteKind.SELDOM, "Se trabajan una sola vez por ciclo: "),
-        (NoteKind.BELOW_AIM, f"Por debajo de las {plan.aim} series semanales que busco: "),
+        (NoteKind.BELOW_AIM, "Por debajo de las series semanales que busco: "),
     )
     listed = [("Sin ejercicio que encaje con tu material o tus molestias: ", left)]
     listed += [
@@ -494,11 +520,10 @@ def plan_lines(profile: Profile, plan: CyclePlan) -> list[str]:
     sessions = "1 sesión" if count == 1 else f"{count} sesiones"
     routine = SPLITS[strength.split]
     lines = [f"Tu plan para cada ciclo de {where.length} días: {routine}, {sessions}."]
-    if plan.chosen_for_him and where.back_to_back and strength.split is Split.UPPER_LOWER:
-        lines += [
-            "Hay sesiones en días seguidos, así que alterno torso y pierna.",
-            "Así todo se trabaja dos veces por ciclo y nada dos días seguidos.",
-        ]
+    if profile.focus:
+        groups = " y ".join(MUSCLES[one] for one in profile.focus)
+        more = strength.aim + FOCUS_EXTRA_SETS
+        lines.append(f"Prioridad: {groups}, con unas {more} series semanales.")
     for place, session in zip(where.days, strength.sessions, strict=True):
         label, kind = day_label(place, profile.cycle), KINDS[session.kind]
         lines.append(f"- {label}: {kind}, {session.minutes} min")

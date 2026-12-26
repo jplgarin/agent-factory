@@ -3,11 +3,15 @@ ours (docs/TRAINER.md). And the exercises it chooses from are a list that holds
 together."""
 
 from collections import Counter
+from datetime import date
 
 from core.trainer import plan, progression, schedule
 from core.trainer.evidence import READ_ON, RULES, SOURCES, ReadAs, rule
 from core.trainer.exercises import BY_ID, GYM, LIBRARY, MAIN, Muscle, Pattern, available, choices
 from core.trainer.models import Area, Equipment
+
+# The days on which sources were read. One read later is dated when it was read.
+READ_DAYS = {READ_ON, date(2026, 12, 26)}
 
 
 def test_every_rule_names_sources_that_are_here_or_says_it_is_ours() -> None:
@@ -31,7 +35,7 @@ def test_every_source_says_where_it_was_read_and_how_much_of_it() -> None:
         assert " " not in source.url, name
         assert source.citation.strip().endswith((".", ")")) or "doi.org" in source.citation, name
         assert source.says.strip(), name
-        assert source.read_on == READ_ON, name
+        assert source.read_on in READ_DAYS, name
         assert isinstance(source.read_as, ReadAs), name
     # What was read as somebody else's account of a publication is marked as that.
     summaries = {name for name, source in SOURCES.items() if source.read_as is ReadAs.SUMMARY}
@@ -64,7 +68,9 @@ def test_the_library_holds_together() -> None:
         assert Equipment.BODYWEIGHT not in one.needs, one.id
         assert one.main == (one.pattern in MAIN), one.id
         assert one.small != one.main, one.id
-    assert [one.id for one in LIBRARY if one.hold] == ["plank"]
+    assert [one.id for one in LIBRARY if one.hold] == ["side_plank", "plank", "suitcase_carry"]
+    # Every exercise that is held still is trunk work held against a load.
+    assert {one.pattern for one in LIBRARY if one.hold} == {Pattern.BRACE}
     # Every muscle group is trained directly by something.
     assert {muscle for one in LIBRARY for muscle in one.direct} == set(Muscle)
 
@@ -90,7 +96,9 @@ def test_only_what_he_has_and_nothing_that_loads_what_hurts() -> None:
     ]
     assert choices(Pattern.PULL_VERTICAL, home, []) == ()
     # With nothing at all there is still something for the legs, the chest and the trunk.
-    assert [one.id for one in choices(Pattern.CORE, [], [])] == ["plank", "dead_bug"]
+    # With nothing but his body the trunk can still be trained both ways.
+    assert [one.id for one in choices(Pattern.CORE, [], [])] == ["reverse_crunch"]
+    assert [one.id for one in choices(Pattern.BRACE, [], [])] == ["side_plank", "plank", "dead_bug"]
     assert choices(Pattern.SQUAT, [Equipment.GYM], [Area.KNEE]) == ()
     sore_shoulder = choices(Pattern.PUSH_HORIZONTAL, [Equipment.GYM], [Area.SHOULDER])
     assert sore_shoulder == ()

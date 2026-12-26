@@ -17,6 +17,7 @@ from core.trainer.models import (
     Equipment,
     Goal,
     Limitation,
+    Muscle,
     ProfilePatch,
     Routine,
     Shifts,
@@ -52,6 +53,8 @@ NOTHING_OF_HIM: dict[str, Any] = {
     "height_cm": None,
     "training_days": None,
     "routine": "unsaid",
+    "focus_add": [],
+    "focus_remove": [],
 }
 ASKS_NOTHING: dict[str, Any] = {
     "wants": "nothing",
@@ -190,6 +193,16 @@ def test_the_minutes_of_today_are_only_for_today_and_are_checked() -> None:
     for wrong in (-10, 3, 900):
         assert read(minutes_today=wrong).minutes_today is None
         assert read(minutes_today=wrong).unclear == (Unclear.MINUTES,)
+
+
+def test_a_muscle_group_to_bring_up_is_read_and_more_than_two_at_once_are_not() -> None:
+    got = read({"focus_add": ["chest", "chest"], "focus_remove": ["core"]})
+    assert got.patch == ProfilePatch(focus_add=(Muscle.CHEST,), focus_remove=(Muscle.CORE,))
+    many = read({"focus_add": ["chest", "back", "glutes"]})
+    assert many.patch is None
+    assert many.doubtful == (Topic.FOCUS,)
+    with pytest.raises(ValidationError):
+        TrainerRead.model_validate(form({"focus_add": ["forearms"]}))
 
 
 def test_what_a_sentence_left_unclear_is_carried_through_once() -> None:

@@ -424,13 +424,12 @@ async def test_his_plan_is_made_from_what_he_told_and_nothing_of_it_is_kept(
     he = Desk(engine, account, form(GYM_ON_DAYS_OFF))
     assert (await he.says("todo de una vez"))[-1] == words.PLAN_READY
     plan = await he.says("plan")
-    assert plan[0] == "Tu plan para cada ciclo de 8 días: torso y pierna, 4 sesiones."
+    assert plan[0] == "Tu plan para cada ciclo de 8 días: cuerpo completo, 4 sesiones."
     assert [line.split(",")[0] for line in plan if line.startswith("- ")] == [
-        "- Día libre 1: torso",
-        "- Día libre 2: pierna",
-        "- Día libre 3: torso",
-        "- Día libre 4: pierna",
+        f"- Día libre {number}: cuerpo completo" for number in (1, 2, 3, 4)
     ]
+    # His four days off are days running, and the plan says what it does about that.
+    assert set(words.DAYS_RUNNING) <= set(plan)
     assert await he.says("rutina") == plan
     # Asked for twice, it is the same plan. And it is worked out, not stored.
     assert await he.says("plan") == plan
@@ -466,12 +465,14 @@ async def test_today_is_the_session_of_the_day_or_a_day_of_rest(
     assert await he.says("hoy") == ["Hoy, 25 dic, es tu día de trabajo 2 de 4.", words.REST_DAY]
     session = await he.says("hoy", today=FIRST_DAY_OFF)
     assert session[0] == "Hoy, 28 dic, es tu día libre 1 de 4."
-    assert session[1].startswith("Sesión de hoy: torso, ")
-    assert session[2].startswith("1. Press de banca: ")
+    assert session[1].startswith("Sesión de hoy: cuerpo completo, ")
+    assert session[2].startswith("1. Sentadilla con barra: ")
     assert session[3].startswith("· ")
     assert session[-1] == words.LEGEND
-    lower = await he.says("hoy", today=FIRST_DAY_OFF + timedelta(days=1))
-    assert lower[1].startswith("Sesión de hoy: pierna, ")
+    # The day after is the whole body again, led by another movement.
+    after = await he.says("hoy", today=FIRST_DAY_OFF + timedelta(days=1))
+    assert after[1].startswith("Sesión de hoy: cuerpo completo, ")
+    assert after[2].startswith("1. Peso muerto rumano: ")
     # Eight days on it is the same day of his cycle and the same session.
     assert (await he.says("hoy", today=FIRST_DAY_OFF + timedelta(days=8)))[1:] == session[1:]
 
@@ -506,7 +507,7 @@ async def test_a_day_with_less_time_gets_a_shorter_session_and_nothing_of_it_is_
     usual = await he.says("hoy", today=FIRST_DAY_OFF)
     short = await he.says("hoy solo tengo media hora", today=FIRST_DAY_OFF)
     assert short[0] == usual[0]
-    assert short[1].startswith("Sesión de hoy, recortada: torso, ")
+    assert short[1].startswith("Sesión de hoy, recortada: cuerpo completo, ")
     assert int(short[1].split(", ")[-1].split()[0]) <= 30
     assert len(short) < len(usual)
     # A day he cannot train is said, and the plan is as it was.
@@ -580,7 +581,7 @@ async def test_another_job_is_one_sentence_one_yes_and_another_plan(
     ]
     after = await he.says("plan")
     assert after != before
-    assert after[0] == "Tu plan para cada ciclo de 7 días: torso y pierna, 4 sesiones."
+    assert after[0] == "Tu plan para cada ciclo de 7 días: cuerpo completo, 4 sesiones."
     assert [line[2:].split(":")[0] for line in after if line.startswith("- ")] == [
         "Martes",
         "Jueves",
@@ -646,24 +647,62 @@ async def test_the_routine_and_the_days_he_asks_for_change_the_plan_at_once(
         account,
         form(GYM_ON_DAYS_OFF),
         form({"routine": "full_body"}),
+        form({"routine": "upper_lower"}),
         form({"training_days": 3, "routine": "push_pull_legs"}),
         form({}, wants="plan"),
     )
     await he.says("todo de una vez")
+    # The routine the trainer chose, asked for by name: kept, and the plan is the same.
     assert await he.says("prefiero cuerpo completo") == [
         "Apuntado en tu perfil:",
         "- rutina: cuerpo completo",
+    ]
+    assert await he.says("mejor torso y pierna") == [
+        "Apuntado en tu perfil:",
+        "- rutina: torso y pierna",
         words.PLAN_ADJUSTED,
     ]
-    whole = await he.says("plan")
-    assert whole[0] == "Tu plan para cada ciclo de 8 días: cuerpo completo, 4 sesiones."
-    # Whole body on days running is what he asked for, and what it costs is said.
-    assert any(line.startswith("Ojo: ") for line in whole)
+    split = await he.says("plan")
+    assert split[0] == "Tu plan para cada ciclo de 8 días: torso y pierna, 4 sesiones."
+    assert not set(words.DAYS_RUNNING) & set(split)
     await he.says("mejor empuje, tirón y pierna, tres días")
     # Asked for in a sentence, it is the same plan as asked for with the word.
     asked = await he.says("enséñame mi rutina")
     assert asked[0] == "Tu plan para cada ciclo de 8 días: empuje, tirón y pierna, 3 sesiones."
     assert asked == await he.says("plan")
+
+
+async def test_a_muscle_group_he_wants_to_bring_up_changes_the_plan_until_he_says_to_stop(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        form(GYM_ON_DAYS_OFF),
+        form({"focus_add": ["chest"]}),
+        form({"focus_add": ["chest", "back", "glutes"]}),
+        form({"focus_remove": ["chest"]}),
+    )
+    await he.says("todo de una vez")
+    before = await he.says("plan")
+    assert await he.says("quiero mejorar el pecho") == [
+        "Apuntado en tu perfil:",
+        "- prioridad: pecho",
+        words.PLAN_ADJUSTED,
+    ]
+    focused = await he.says("plan")
+    assert "Prioridad: pecho, con unas 14 series semanales." in focused
+    assert "- Prioridad: pecho" in await he.says("perfil")
+    # Three at once is no priority: nothing is kept and he is told why.
+    assert await he.says("quiero mejorar pecho, espalda y glúteo") == [words.FOCUS_TWO]
+    assert await he.says("plan") == focused
+    assert await he.says("ya no hace falta priorizar el pecho") == [
+        "Apuntado en tu perfil:",
+        "- quitar prioridad: pecho",
+        words.PLAN_ADJUSTED,
+    ]
+    assert await he.says("plan") == before
+    assert await counts(worker, account) == {"profiles": 3, "measurements": 0, "pending": 0}
 
 
 # A message writes once

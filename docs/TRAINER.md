@@ -31,7 +31,7 @@ he tells the trainer may be written **in the trainer's own tables**, under one r
 | A question | `hoy`, `perfil` | It is answered. Nothing changes |
 | A fact of his diary | `peso 80,4` | It is kept at once and said back to him. `deshacer` takes it back |
 | Something the trainer did not know, or that makes it go more carefully | "me duele la rodilla", "tengo mancuernas" | It is kept at once and said back to him |
-| How long he has, or how he likes to train | "los días libres tengo 60 minutos", "prefiero cuerpo completo", "tres días por ciclo" | It is kept at once every time it changes, and said back to him. No limit of his hangs on it |
+| How long he has, or how he likes to train | "los días libres tengo 60 minutos", "prefiero cuerpo completo", "tres días por ciclo", "quiero mejorar el pecho" | It is kept at once every time it changes, and said back to him. No limit of his hangs on it |
 | Something that replaces what he said before, or takes a limit away | "la rodilla ya está bien", a new goal | It is shown to him and kept only if he answers `sí` within ten minutes |
 
 The rule is code ([core/trainer/profile.py](../core/trainer/profile.py)). A model reads
@@ -99,7 +99,7 @@ it. A range of minutes is taken as its lower figure.
 | `cintura 85, pecho 104` | Keeps both. Also `brazo`, `muslo`, `cadera`, `grasa`, `musculo`, `visceral` |
 | `deshacer` | Takes back the measures of his last message |
 | `sí`, `no` | Answers a change it asked him about |
-| A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a measure |
+| A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a muscle group to bring up, a measure |
 | "hoy solo tengo 20 minutos" | Today's session cut to that. Nothing of it is kept, and his days stay as they were |
 | "hoy no puedo entrenar" | Says so back. The session he misses is not moved to another day yet |
 
@@ -119,6 +119,7 @@ next `plan` and the next `hoy` are made from it.
 | "ahora trabajo cinco días y libro dos" | The shifts are kept beside the cycle he has, and he is asked which day a stretch of work starts. His plan stays as it was until he says the day and answers `sí` |
 | "me molesta el hombro" | Kept at once. The plan leaves out what loads it |
 | "prefiero empuje, tirón y pierna", "quiero entrenar tres días" | Kept at once |
+| "quiero mejorar el pecho" | Kept at once. The chest is aimed at four more sets a week than the others until he says to stop. Two muscle groups at most: a third takes the place of the first |
 
 The day his shifts are counted from is never guessed. Other shifts are not counted from
 the day the old ones were: a week of work that starts on the wrong day is a wrong plan
@@ -183,11 +184,17 @@ names a source that is not there, or if a source is listed that no rule uses.
 | Stretching | Up to 8 minutes a week for a muscle, 3 in a session | Ingram et al. 2025; Garber et al. 2011 |
 | Range of motion | Lifts through their full range | Alizadeh et al. 2023 |
 | Agility | Twice a cycle, rising slowly. The best dose is not known, and the rule says so | Garber et al. 2011 |
-| Where the sessions go | As far apart as his days allow. Four on days running take turns between upper and lower body | Ours, and the rule says so |
+| Where the sessions go | As far apart as his days allow. On days running the routine is the one he would have anyway, each day led by another movement, and the plan says so | Yang et al. 2018, Zaroni et al. 2019, Ramos-Campo et al. 2024. The spreading and the order of the movements are ours |
+| Balance | No muscle group is left under its aim while another is over it: sets are taken where they are least missed and given where they are most | Pelland et al. 2024 for the counting. The levelling is ours |
+| A muscle group to bring up | Four more sets a week than the others, for as long as he asks, and first in line when time is short | Pelland et al. 2024. How many more is ours |
+| The trunk | Trained two ways in every cycle: moved against a load, and held still against one that would bend it, tip it or turn it | Saeterbakken et al. 2022, Oliva-Lozano and Muyor 2020. Which exercises is ours |
 
-Three of the fourteen sources were read as somebody else's account of them and are marked
+Three of the nineteen sources were read as somebody else's account of them and are marked
 as that: the ACSM's own page about its 2026 position stand, a lecturer's summary of
-Garber et al., and a university's release about Ingram et al.
+Garber et al., and a university's release about Ingram et al. Of the five added on
+2026-12-26, two were read in full and three as their abstracts, each marked as it was
+read. The studies of training on days running lasted eight to twelve weeks, and none
+was of four days on and four off: the rule says so.
 
 ### How a plan is built
 
@@ -196,12 +203,17 @@ Garber et al., and a university's release about Ingram et al.
    left, as far apart as those days allow: four of them unless he asks for another
    number, and six at most.
 2. **The routine** follows from the first rule. Up to four sessions in a cycle: full
-   body, each day with other movements. Five: upper, lower, push, pull, legs. Six: push,
-   pull and legs, twice round. Four sessions that fall on days running, as four days off
-   in a row do, take turns between upper and lower body, so that everything is still
-   trained twice and nothing two days running. He can ask for a routine by name and gets
-   it. With too few sessions for it, the plan says so: push, pull and legs in three
-   sessions works most muscle groups once. Whole body on days running says what it costs.
+   body. Five: upper, lower, push, pull, legs. Six: push, pull and legs, twice round. He
+   can ask for a routine by name and gets it. With too few sessions for it, the plan
+   says so: push, pull and legs in three sessions works most muscle groups once.
+
+   The four days of a full body routine are each led by other movements. The legs bend
+   at the knee one day and at the hip the next, and the push and the pull go forward
+   one day and overhead the next. So when his days off come four in a row, the routine
+   stays full body and the plan says so. It used to change to upper and lower body
+   there, by a rule of ours with no source. The three sources read since found the same
+   gains with a day between sessions and without one, and the same from full body
+   routines as from split ones when the weekly sets are equal, so that rule is gone.
 3. **The exercises** come from a list a person can read and correct
    ([core/trainer/exercises.py](../core/trainer/exercises.py)): what each needs, what it
    trains directly and along the way, and which sore parts it is left out for. A movement
@@ -210,7 +222,22 @@ Garber et al., and a university's release about Ingram et al.
 5. **Each session is cut to the minutes he has**, the smaller exercises first and the
    main lifts last. A day he has less time is cut the same way.
 6. **Work is added** where a muscle group is under its aim, while a session has time: a
-   set, or one more exercise. What still falls short is a note on the plan.
+   set, or one more exercise, the one the cycle has used least.
+7. **The plan is levelled.** With every session full, a muscle group can still be under
+   its aim while another is well over it. Then a set is taken from the exercise whose
+   muscle groups can best spare it and the time is given to the group furthest under,
+   one exchange at a time, for as long as each leaves the plan more even. A smaller
+   exercise goes whole only if its movement is still trained elsewhere in the cycle, so
+   nothing a routine is made of leaves the plan. What still falls more than half a set
+   short is a note on the plan.
+8. **A muscle group he asked to bring up** is aimed at four more sets a week, so it is
+   served first by the two steps above. When time is short the others give to it, and
+   the plan names any that end under their aim.
+
+The trunk has two kinds of work, and every routine holds both in each cycle: moved
+(a crunch on the cable, the legs raised hanging) and held (a side plank, a press that
+resists a turn, a plank, a carry with one dumbbell). The heavy lifts load the trunk too
+and are not counted as trunk work.
 
 Which sore part rules out which exercise is a cautious list of ours.
 
