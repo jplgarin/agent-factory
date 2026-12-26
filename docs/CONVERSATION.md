@@ -50,7 +50,7 @@ One word, in English or Spanish, with or without a slash in front:
 | `spend` | `gasto`, `cost` | What the agents cost today and this month, and the dearest of them |
 | `status` | `estado` | What the schedules said today, and whether a mailbox needs him |
 | `jobs` | `candidaturas`, `excel`, `applications` | The Excel report of his job applications, as a file, made now from the record ([below](#a-file)) |
-| `trainer` | `entrenador`, and its own words: `hoy`, `perfil`, `deshacer`, `sí`, `no` | The owner's trainer, which answers in Spanish ([TRAINER.md](TRAINER.md)) |
+| `trainer` | `entrenador`, and its own words: `hoy`, `plan`, `rutina`, `perfil`, `deshacer`, `sí`, `no` | The owner's trainer, which answers in Spanish ([TRAINER.md](TRAINER.md)) |
 | `help` | `ayuda`, `/start` | This list |
 
 An answer holds what the channel carries already and nothing more

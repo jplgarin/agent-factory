@@ -30,8 +30,9 @@ from core.messaging.inbound import HELP_LINES, Command, Incoming
 from core.messaging.models import Channel, Message, Reply
 from core.trainer import words_es as words
 from core.trainer.measures import Measure
+from core.trainer.models import Shifts
 from core.trainer.profile import Topic
-from core.trainer.reading import TrainerRead
+from core.trainer.reading import TrainerRead, Unclear
 from db.engine import create_engine
 from db.trainer import rewrap_trainer
 from integrations.crypto.envelope import KeyRing, SecretError
@@ -43,7 +44,10 @@ STRANGER = "2000000002"
 TODAY = date(2026, 12, 25)
 NOW = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
 TELEGRAM = Channel.TELEGRAM
-CYCLE = {"work_days": 4, "off_days": 4, "first_work_day": "2026-12-24"}
+# Four days of work from the day before today, then four off.
+SHIFTS = {"work_days": 4, "off_days": 4}
+CYCLE = {"shifts": SHIFTS, "first_work_day": "2026-12-24"}
+FIRST_DAY_OFF = date(2026, 12, 28)
 WEIGHS_80 = {"measure": "weight", "value": 80, "side": "unsaid"}
 USERS = "SELECT count(*) FROM trainer_users WHERE account = $1"
 EVERYTHING = {
@@ -53,7 +57,17 @@ EVERYTHING = {
     "work_day_minutes": 20,
     "off_day_minutes": 60,
     "limitations_add": [{"area": "knee", "side": "left"}],
-    "cycle": CYCLE,
+    **CYCLE,
+}
+# Somebody with a gym who trains on his four days off.
+GYM_ON_DAYS_OFF = {
+    "goal": "recomposition",
+    "experience": "advanced",
+    "equipment_add": ["gym"],
+    "work_day_minutes": 0,
+    "off_day_minutes": 90,
+    "no_limitations": True,
+    **CYCLE,
 }
 
 
@@ -88,11 +102,14 @@ class Reader:
     def __init__(self, *answers: dict[str, Any] | Exception | None) -> None:
         self.answers = list(answers)
         self.shown: list[tuple[str, date, tuple[Topic, ...]]] = []
+        # The shifts on record that went with each sentence.
+        self.known: list[Shifts | None] = []
 
     async def read(
-        self, text: str, *, today: date, waiting_for: Sequence[Topic]
+        self, text: str, *, today: date, waiting_for: Sequence[Topic], shifts: Shifts | None
     ) -> TrainerRead | None:
         self.shown.append((text, today, tuple(waiting_for)))
+        self.known.append(shifts)
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -233,10 +250,7 @@ async def test_a_change_to_what_he_said_before_waits_for_his_yes(
 ) -> None:
     he = Desk(engine, account, form(EVERYTHING), form({"goal": "lose_fat"}))
     done = await he.says("todo de una vez")
-    assert done[-2:] == [
-        "Con esto tengo tu perfil completo.",
-        "El plan de entrenamiento llega en la siguiente entrega.",
-    ]
+    assert done[-1] == words.PLAN_READY
     asked = await he.says("ahora quiero perder grasa")
     assert asked == lines_of(
         ["Esto cambia algo que ya me habías dicho, así que te lo consulto:"],
@@ -245,6 +259,7 @@ async def test_a_change_to_what_he_said_before_waits_for_his_yes(
     )
     assert "- Objetivo: ganar músculo" in await he.says("perfil")
     assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 1}
+    # The sessions for both goals are the same ones, so nothing is said of his plan.
     assert await he.says("sí") == [words.ACCEPTED, "- objetivo: perder grasa"]
     assert "- Objetivo: perder grasa" in await he.says("perfil")
     assert await counts(worker, account) == {"profiles": 2, "measurements": 0, "pending": 1}
@@ -316,7 +331,7 @@ async def test_asking_again_closes_what_was_waiting_before(
         account,
     )
     assert [row["closed_as"] for row in how] == ["replaced", None]
-    assert await he.says("sí") == [words.ACCEPTED, "- objetivo: ganar fuerza"]
+    assert (await he.says("sí"))[:2] == [words.ACCEPTED, "- objetivo: ganar fuerza"]
 
 
 # What he measures
@@ -389,7 +404,7 @@ async def test_a_sentence_can_hold_a_measure_a_fact_about_him_and_a_question(
     engine: AsyncEngine, account: str
 ) -> None:
     said = form(
-        {"limitations_add": [{"area": "lower_back", "side": "unsaid"}], "cycle": CYCLE},
+        {"limitations_add": [{"area": "lower_back", "side": "unsaid"}], **CYCLE},
         measurements=[{"measure": "weight", "value": 80.4, "side": "unsaid"}],
         wants="today",
     )
@@ -398,6 +413,257 @@ async def test_a_sentence_can_hold_a_measure_a_fact_about_him_and_a_question(
     assert "- zona que cuidar: zona lumbar" in answer
     assert "Apuntado: peso 80,4 kg." in answer
     assert "Hoy, 25 dic, es tu día de trabajo 2 de 4." in answer
+
+
+# His plan
+
+
+async def test_his_plan_is_made_from_what_he_told_and_nothing_of_it_is_kept(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF))
+    assert (await he.says("todo de una vez"))[-1] == words.PLAN_READY
+    plan = await he.says("plan")
+    assert plan[0] == "Tu plan para cada ciclo de 8 días: torso y pierna, 4 sesiones."
+    assert [line.split(",")[0] for line in plan if line.startswith("- ")] == [
+        "- Día libre 1: torso",
+        "- Día libre 2: pierna",
+        "- Día libre 3: torso",
+        "- Día libre 4: pierna",
+    ]
+    assert await he.says("rutina") == plan
+    # Asked for twice, it is the same plan. And it is worked out, not stored.
+    assert await he.says("plan") == plan
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
+    assert he.reader.shown == [("todo de una vez", TODAY, ())]
+
+
+async def test_a_change_says_that_the_plan_changed_only_when_it_did(
+    engine: AsyncEngine, account: str
+) -> None:
+    shoulder = {"limitations_add": [{"area": "shoulder", "side": "right"}]}
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF), form({"height_cm": 180}), form(shoulder))
+    await he.says("todo de una vez")
+    before = await he.says("hoy", today=FIRST_DAY_OFF)
+    assert await he.says("mido 1,80") == ["Apuntado en tu perfil:", "- altura: 180 cm"]
+    assert await he.says("hoy", today=FIRST_DAY_OFF) == before
+    assert await he.says("me molesta el hombro derecho") == [
+        "Apuntado en tu perfil:",
+        "- zona que cuidar: hombro (lado derecho)",
+        words.PLAN_ADJUSTED,
+    ]
+    after = await he.says("hoy", today=FIRST_DAY_OFF)
+    assert after != before
+    assert not any("Press militar" in line for line in after)
+
+
+async def test_today_is_the_session_of_the_day_or_a_day_of_rest(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF))
+    await he.says("todo de una vez")
+    # Today is his second day of work, and he does not train on those.
+    assert await he.says("hoy") == ["Hoy, 25 dic, es tu día de trabajo 2 de 4.", words.REST_DAY]
+    session = await he.says("hoy", today=FIRST_DAY_OFF)
+    assert session[0] == "Hoy, 28 dic, es tu día libre 1 de 4."
+    assert session[1].startswith("Sesión de hoy: torso, ")
+    assert session[2].startswith("1. Press de banca: ")
+    assert session[3].startswith("· ")
+    assert session[-1] == words.LEGEND
+    lower = await he.says("hoy", today=FIRST_DAY_OFF + timedelta(days=1))
+    assert lower[1].startswith("Sesión de hoy: pierna, ")
+    # Eight days on it is the same day of his cycle and the same session.
+    assert (await he.says("hoy", today=FIRST_DAY_OFF + timedelta(days=8)))[1:] == session[1:]
+
+
+async def test_before_he_has_told_enough_the_plan_says_what_is_missing(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(engine, account, form({"goal": "fitness", **CYCLE}))
+    await he.says("quiero estar en forma, trabajo 4 y libro 4 desde ayer")
+    missing = [f"- {words.QUESTIONS[topic]}" for topic in (Topic.EXPERIENCE, Topic.EQUIPMENT)]
+    plan = await he.says("plan")
+    assert plan[0] == words.NO_PLAN_YET
+    assert lines_of(missing)[0] in plan
+    today = await he.says("hoy")
+    assert today[:2] == ["Hoy, 25 dic, es tu día de trabajo 2 de 4.", words.NO_PLAN_YET]
+    # Having asked, what he writes next may be the answer.
+    assert await he.claims("principiante") is Claim.ASKED
+
+
+async def test_a_day_with_less_time_gets_a_shorter_session_and_nothing_of_it_is_kept(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        form(GYM_ON_DAYS_OFF),
+        form(minutes_today=30),
+        form(minutes_today=0),
+        form(minutes_today=240),
+    )
+    await he.says("todo de una vez")
+    usual = await he.says("hoy", today=FIRST_DAY_OFF)
+    short = await he.says("hoy solo tengo media hora", today=FIRST_DAY_OFF)
+    assert short[0] == usual[0]
+    assert short[1].startswith("Sesión de hoy, recortada: torso, ")
+    assert int(short[1].split(", ")[-1].split()[0]) <= 30
+    assert len(short) < len(usual)
+    # A day he cannot train is said, and the plan is as it was.
+    assert (await he.says("hoy no puedo ir", today=FIRST_DAY_OFF))[1] == words.SKIPPED_TODAY
+    # More time than the session takes is the session as it is.
+    assert await he.says("hoy tengo cuatro horas", today=FIRST_DAY_OFF) == usual
+    assert await he.says("hoy", today=FIRST_DAY_OFF) == usual
+    assert "- Día de trabajo: no entrenas. Día libre: 90 minutos" in await he.says("perfil")
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
+
+
+async def test_what_a_sentence_left_unclear_is_said_and_never_passed_over(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    told = form({"experience": "advanced"}, unclear=["minutes", "shifts"])
+    he = Desk(engine, account, told, form(unclear=["minutes"]))
+    answer = await he.says("soy avanzado, entre 75 y 90 min cada 4 días")
+    assert answer[:2] == ["Apuntado en tu perfil:", "- experiencia: avanzado"]
+    # What it caught is kept, and what it did not is told with a way of saying it.
+    for one in (Unclear.MINUTES, Unclear.SHIFTS):
+        assert lines_of([words.UNCLEAR[one]])[0] in answer
+    assert await he.says("75 y 90") == lines_of([words.UNCLEAR[Unclear.MINUTES]])
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
+
+
+async def test_shifts_said_without_their_first_day_wait_for_it_and_only_it_is_asked(
+    engine: AsyncEngine, account: str
+) -> None:
+    rest = {key: value for key, value in GYM_ON_DAYS_OFF.items() if key != "first_work_day"}
+    he = Desk(engine, account, form(rest), form({"first_work_day": "2026-12-24"}))
+    first = await he.says("libro 4 y trabajo 4, gimnasio, avanzado, 90 minutos los libres")
+    assert "- turnos: 4 días de trabajo y 4 libres" in first
+    assert first[-2:] == lines_of(["Para seguir necesito saber:", f"- {words.QUESTION_START}"])[-2:]
+    assert (await he.says("plan"))[0] == words.NO_PLAN_YET
+    done = await he.says("empecé a trabajar ayer")
+    # The reader was given the shifts on record, to work the day out from them.
+    assert he.reader.known == [None, Shifts(work_days=4, off_days=4)]
+    assert done == lines_of(
+        ["Apuntado en tu perfil:"],
+        ["- turnos: 4 días de trabajo y 4 libres, contando desde el 24 dic"],
+        [words.PLAN_READY],
+    )
+    assert (await he.says("plan"))[0].startswith("Tu plan para cada ciclo de 8 días")
+
+
+async def test_another_job_is_one_sentence_one_yes_and_another_plan(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    """From four days on and four off to Monday to Friday, with an hour on those days."""
+    week = {
+        "shifts": {"work_days": 5, "off_days": 2},
+        "first_work_day": "2026-12-28",
+        "work_day_minutes": 60,
+    }
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF), form(week))
+    await he.says("todo de una vez")
+    before = await he.says("plan")
+    asked = await he.says("ahora trabajo de lunes a viernes y entre semana tengo una hora")
+    assert asked == lines_of(
+        ["Apuntado en tu perfil:", "- minutos en día de trabajo: 60 minutos"],
+        ["Esto cambia algo que ya me habías dicho, así que te lo consulto:"],
+        ["- turnos: 5 días de trabajo y 2 libres, contando desde el 28 dic"],
+        ["Contesta sí para aplicarlo o no para dejarlo como estaba. Espero diez minutos."],
+    )
+    # Until his yes his shifts are the ones he had.
+    assert (await he.says("plan"))[0].startswith("Tu plan para cada ciclo de 8 días")
+    assert await he.says("sí") == [
+        words.ACCEPTED,
+        "- turnos: 5 días de trabajo y 2 libres, contando desde el 28 dic",
+        words.PLAN_ADJUSTED,
+    ]
+    after = await he.says("plan")
+    assert after != before
+    assert after[0] == "Tu plan para cada ciclo de 7 días: torso y pierna, 4 sesiones."
+    assert [line[2:].split(":")[0] for line in after if line.startswith("- ")] == [
+        "Martes",
+        "Jueves",
+        "Sábado",
+        "Domingo",
+    ]
+    # A Tuesday is a session of an hour at most, and a Monday is rest.
+    tuesday = await he.says("hoy", today=date(2026, 12, 29))
+    assert tuesday[0] == "Hoy, 29 dic, es tu día de trabajo 2 de 5."
+    assert int(tuesday[1].split(", ")[-1].split()[0]) <= 60
+    assert (await he.says("hoy", today=date(2026, 12, 28)))[1] == words.REST_DAY
+    # Nothing else of him was touched, and nothing was set up again.
+    profile = await he.says("perfil")
+    assert "- Objetivo: perder grasa y ganar músculo a la vez" in profile
+    assert "- Material: gimnasio completo" in profile
+    assert await counts(worker, account) == {"profiles": 3, "measurements": 0, "pending": 1}
+
+
+async def test_other_shifts_without_a_day_leave_his_plan_alone_until_the_day_is_said(
+    engine: AsyncEngine, account: str
+) -> None:
+    week = {"shifts": {"work_days": 5, "off_days": 2}}
+    he = Desk(
+        engine,
+        account,
+        form(GYM_ON_DAYS_OFF),
+        form(week),
+        form({"first_work_day": "2026-12-28"}),
+        form(week),
+        form({"first_work_day": "2026-12-28"}),
+    )
+    await he.says("todo de una vez")
+    before = await he.says("plan")
+    told = await he.says("ahora trabajo cinco días y libro dos")
+    # Kept, and never counted from the day the old ones were: the day is asked for.
+    assert told == lines_of(
+        ["Apuntado en tu perfil:", "- turnos: 5 días de trabajo y 2 libres"],
+        ["Para seguir necesito saber:", f"- {words.QUESTION_START}"],
+    )
+    assert await he.says("plan") == before
+    assert "- Turnos nuevos, a falta de su primer día: 5 días de trabajo y 2 libres" in (
+        await he.says("perfil")
+    )
+    asked = await he.says("empiezo el lunes")
+    assert he.reader.known[-1] == Shifts(work_days=5, off_days=2)
+    assert "- turnos: 5 días de trabajo y 2 libres, contando desde el 28 dic" in asked
+    # His no leaves everything as it was, and the shifts that waited go with it.
+    assert await he.says("no") == list(words.REJECTED)
+    assert await he.says("plan") == before
+    assert not any("Turnos nuevos" in line for line in await he.says("perfil"))
+    # Said again and answered yes, it is his cycle.
+    await he.says("ahora trabajo cinco días y libro dos")
+    await he.says("empiezo el lunes")
+    assert (await he.says("sí"))[-1] == words.PLAN_ADJUSTED
+    assert (await he.says("plan"))[0].startswith("Tu plan para cada ciclo de 7 días")
+
+
+async def test_the_routine_and_the_days_he_asks_for_change_the_plan_at_once(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        form(GYM_ON_DAYS_OFF),
+        form({"routine": "full_body"}),
+        form({"training_days": 3, "routine": "push_pull_legs"}),
+        form({}, wants="plan"),
+    )
+    await he.says("todo de una vez")
+    assert await he.says("prefiero cuerpo completo") == [
+        "Apuntado en tu perfil:",
+        "- rutina: cuerpo completo",
+        words.PLAN_ADJUSTED,
+    ]
+    whole = await he.says("plan")
+    assert whole[0] == "Tu plan para cada ciclo de 8 días: cuerpo completo, 4 sesiones."
+    # Whole body on days running is what he asked for, and what it costs is said.
+    assert any(line.startswith("Ojo: ") for line in whole)
+    await he.says("mejor empuje, tirón y pierna, tres días")
+    # Asked for in a sentence, it is the same plan as asked for with the word.
+    asked = await he.says("enséñame mi rutina")
+    assert asked[0] == "Tu plan para cada ciclo de 8 días: empuje, tirón y pierna, 3 sesiones."
+    assert asked == await he.says("plan")
 
 
 # A message writes once
@@ -558,7 +824,7 @@ async def test_rotating_the_key_rewraps_what_the_trainer_keeps_and_it_still_open
         assert await rewrap_trainer(conn, both) == 0
     only_new = Desk(engine, account, keys=KeyRing(OWN, {2: new_key}))
     assert "- Objetivo: ganar músculo" in await only_new.says("perfil")
-    assert await only_new.says("sí") == [words.ACCEPTED, "- objetivo: perder grasa"]
+    assert (await only_new.says("sí"))[:2] == [words.ACCEPTED, "- objetivo: perder grasa"]
     assert await only_new.says("deshacer") == lines_of(
         ["Quitado: peso 80,4 kg."], ["Sigue guardado como retirado: no se borra y ya no cuenta."]
     )

@@ -20,6 +20,7 @@ from core.trainer.plan import (
     Split,
     aim_of,
     routine,
+    shortened,
     strength_plan,
     weekly_sets,
 )
@@ -125,6 +126,45 @@ def test_a_routine_he_asks_for_by_name_is_made_and_what_it_costs_is_said() -> No
     assert seldom >= {Muscle.CHEST, Muscle.QUADS, Muscle.BICEPS}
     assert routine(Split.FULL_BODY, 6) == (Split.FULL_BODY, (Kind.FULL,) * 6, True)
     assert routine(Split.UPPER_LOWER, 4)[1] == (Kind.UPPER, Kind.LOWER) * 2
+
+
+def test_four_sessions_on_days_running_take_turns_and_whole_body_says_what_it_costs() -> None:
+    assert routine(Split.AUTO, 4, back_to_back=True) == (
+        Split.UPPER_LOWER,
+        (Kind.UPPER, Kind.LOWER) * 2,
+        True,
+    )
+    # Days apart, or another number of sessions: as it was.
+    assert routine(Split.AUTO, 4)[1] == (Kind.FULL,) * 4
+    assert routine(Split.AUTO, 3, back_to_back=True)[1] == (Kind.FULL,) * 3
+    # What he asks for by name is what he gets, days running or not.
+    assert routine(Split.FULL_BODY, 4, back_to_back=True)[1] == (Kind.FULL,) * 4
+    turns = strength_plan(brief(back_to_back=True))
+    assert turns.split is Split.UPPER_LOWER
+    assert all(times_trained(turns.sessions, muscle) >= 2 for muscle in LARGE)
+    assert NoteKind.BACK_TO_BACK not in [note.kind for note in turns.notes]
+    whole = strength_plan(brief(back_to_back=True, split=Split.FULL_BODY))
+    assert [note.kind for note in whole.notes].count(NoteKind.BACK_TO_BACK) == 1
+    assert NoteKind.BACK_TO_BACK not in [note.kind for note in strength_plan(brief()).notes]
+
+
+def test_no_session_at_all_is_an_empty_plan() -> None:
+    plan = strength_plan(brief(()))
+    assert plan.sessions == ()
+    assert plan.notes == ()
+    assert set(plan.weekly_sets.values()) == {Decimal(0)}
+
+
+def test_a_session_is_shortened_for_a_day_with_less_time_the_same_way_a_plan_is() -> None:
+    session = strength_plan(brief()).sessions[0]
+    assert shortened(session, session.minutes) == session
+    short = shortened(session, 30)
+    assert short.minutes <= 30
+    assert short.kind is session.kind
+    # What is left is the start of what there was, in its order.
+    kept = [slot.exercise.id for slot in short.slots]
+    assert kept == [slot.exercise.id for slot in session.slots][: len(kept)]
+    assert all(slot.sets >= MIN_SETS for slot in short.slots)
 
 
 def test_a_routine_that_needs_more_sessions_than_he_has_gives_way_and_says_so() -> None:

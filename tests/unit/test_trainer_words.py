@@ -4,10 +4,13 @@ for everything code can put in them (docs/TRAINER.md)."""
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from core.messaging.inbound import Command, understand
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES, Reply
 from core.trainer import words_es as words
 from core.trainer.cycle import day_of
+from core.trainer.exercises import Muscle, Pattern
 from core.trainer.intent import WORDS, Word
 from core.trainer.measures import Measure, measurement
 from core.trainer.models import (
@@ -18,9 +21,14 @@ from core.trainer.models import (
     Goal,
     Limitation,
     Profile,
+    Routine,
+    Shifts,
     Side,
 )
+from core.trainer.plan import Kind, Split, shortened
+from core.trainer.planning import CyclePlan, cycle_plan
 from core.trainer.profile import ASKED_IN_ORDER, Said, Topic, missing
+from core.trainer.reading import Unclear
 
 TODAY = date(2026, 12, 25)
 CYCLE = Cycle(work_days=4, off_days=4, first_work_day=date(2026, 12, 24))
@@ -35,6 +43,23 @@ EVERYTHING = Profile(
     cycle=CYCLE,
     height_cm=180,
 )
+# Somebody with four days off in eight and a gym: the plan has a session on each.
+OFF_DAYS = Profile(
+    goal=Goal.RECOMPOSITION,
+    experience=Experience.ADVANCED,
+    equipment=(Equipment.GYM,),
+    work_day_minutes=0,
+    off_day_minutes=90,
+    limitations_known=True,
+    cycle=CYCLE,
+)
+WEEK = Cycle(work_days=5, off_days=2, first_work_day=date(2026, 12, 28))
+
+
+def planned(profile: Profile) -> CyclePlan:
+    plan = cycle_plan(profile)
+    assert plan is not None
+    return plan
 
 
 def test_there_is_a_word_for_everything_code_can_put_in_a_sentence() -> None:
@@ -45,6 +70,12 @@ def test_there_is_a_word_for_everything_code_can_put_in_a_sentence() -> None:
     assert set(words.MEASURES) == set(Measure)
     assert set(words.TOPICS) == set(Topic)
     assert set(words.QUESTIONS) == set(ASKED_IN_ORDER)
+    assert set(words.ROUTINES) == set(Routine)
+    assert set(words.SPLITS) == set(Split) - {Split.AUTO}
+    assert set(words.KINDS) == set(Kind)
+    assert set(words.PATTERNS) == set(Pattern)
+    assert set(words.MUSCLES) == set(Muscle)
+    assert set(words.UNCLEAR) == set(Unclear)
 
 
 def test_every_answer_fits_what_a_reply_can_carry() -> None:
@@ -75,7 +106,15 @@ def test_every_answer_fits_what_a_reply_can_carry() -> None:
         words.today_lines(Profile(), TODAY, None),
         words.measure_lines([weight, arm], (Decimal("80.4"), 1)),
         words.undone_lines([weight, arm]),
-        words.doubt_lines([Topic.CYCLE, Measure.WEIGHT, Measure.WEIGHT]),
+        words.doubt_lines([Topic.CYCLE, Topic.SHIFTS, Topic.TRAINING_DAYS, Measure.WEIGHT]),
+        words.unclear_lines(list(Unclear)),
+        words.question_lines([Topic.CYCLE], awaits_day=True),
+        [words.PLAN_READY, words.PLAN_ADJUSTED],
+        words.plan_lines(OFF_DAYS, planned(OFF_DAYS)),
+        words.NO_DAYS,
+        [words.NO_PLAN_YET, words.REST_DAY, words.SKIPPED_TODAY],
+        *(words.session_lines(one) for one in planned(OFF_DAYS).strength.sessions),
+        words.session_lines(shortened(planned(OFF_DAYS).strength.sessions[0], 10), cut_to=10),
     ]
     for lines in answers:
         fitted = words.fitted(lines)
@@ -103,9 +142,18 @@ def test_what_is_said_back_holds_what_code_chose_and_in_his_language() -> None:
         "- turnos: 4 días de trabajo y 4 libres, contando desde el 24 dic"
     )
     assert words.said(Said(Topic.OFF_MINUTES, 0)) == "- minutos en día libre: no entrenas"
-    assert words.today_lines(EVERYTHING, TODAY, day_of(CYCLE, TODAY))[:2] == [
-        "Hoy, 25 dic, es tu día de trabajo 2 de 4.",
-        "Tienes 20 minutos para entrenar.",
+    assert words.said(Said(Topic.SHIFTS, Shifts(work_days=5, off_days=2))) == (
+        "- turnos: 5 días de trabajo y 2 libres"
+    )
+    assert words.said(Said(Topic.SHIFTS, Shifts(work_days=1, off_days=1))) == (
+        "- turnos: 1 día de trabajo y 1 libre"
+    )
+    assert words.said(Said(Topic.TRAINING_DAYS, 3)) == "- días de entreno por ciclo: 3"
+    assert words.said(Said(Topic.ROUTINE, Routine.PUSH_PULL_LEGS)) == (
+        "- rutina: empuje, tirón y pierna"
+    )
+    assert words.today_lines(EVERYTHING, TODAY, day_of(CYCLE, TODAY)) == [
+        "Hoy, 25 dic, es tu día de trabajo 2 de 4."
     ]
     assert words.profile_lines(Profile())[1] == "- Objetivo: sin decir"
     # Nothing is known is not the same as nothing hurts.
@@ -114,10 +162,106 @@ def test_what_is_said_back_holds_what_code_chose_and_in_his_language() -> None:
     assert words.profile_lines(known)[5] == "- Zonas que cuidar: ninguna"
 
 
+def test_the_plan_is_told_with_the_day_each_session_falls_on() -> None:
+    lines = words.plan_lines(OFF_DAYS, planned(OFF_DAYS))
+    assert lines[0] == "Tu plan para cada ciclo de 8 días: torso y pierna, 4 sesiones."
+    # Why this routine and not another is said, when the trainer chose it.
+    assert lines[1] == "Hay sesiones en días seguidos, así que alterno torso y pierna."
+    assert [line.split(",")[0] for line in lines[3:7]] == [
+        "- Día libre 1: torso",
+        "- Día libre 2: pierna",
+        "- Día libre 3: torso",
+        "- Día libre 4: pierna",
+    ]
+    assert lines[-2] == "Escribe hoy para ver la sesión de hoy."
+    # A routine he asked for by name is not explained to him.
+    asked = OFF_DAYS.model_copy(update={"routine": Routine.UPPER_LOWER})
+    assert "alterno" not in " ".join(words.plan_lines(asked, planned(asked)))
+
+
+def test_a_cycle_of_a_week_names_its_days_as_the_week_does() -> None:
+    weekly = OFF_DAYS.model_copy(update={"cycle": WEEK, "work_day_minutes": 60})
+    lines = words.plan_lines(weekly, planned(weekly))
+    assert lines[0] == "Tu plan para cada ciclo de 7 días: torso y pierna, 4 sesiones."
+    days = [line[2:].split(":")[0] for line in lines if line.startswith("- ")]
+    assert days == ["Martes", "Jueves", "Sábado", "Domingo"]
+    # Counted from the day his week of work starts, whichever day that is.
+    midweek = Cycle(work_days=5, off_days=2, first_work_day=date(2026, 12, 30))
+    assert words.day_label(0, midweek) == "Miércoles"
+    assert words.day_label(6, midweek) == "Martes"
+    assert words.day_label(5, CYCLE) == "Día libre 2"
+    assert words.day_label(0, CYCLE) == "Día de trabajo 1"
+
+
+def test_a_session_is_an_exercise_to_a_line_with_what_to_keep_in_mind_under_it() -> None:
+    session = planned(OFF_DAYS).strength.sessions[0]
+    lines = words.session_lines(session)
+    assert lines[0] == f"Sesión de hoy: torso, {session.minutes} minutos."
+    first = session.slots[0]
+    assert lines[1] == (
+        f"1. {first.exercise.name}: {first.sets} x {first.low}-{first.high},"
+        f" {first.in_reserve} en reserva, descanso {words.rest(first.rest_s)}"
+    )
+    assert lines[2] == f"· {first.exercise.cue}"
+    assert len(lines) == 2 * len(session.slots) + 2
+    assert lines[-1] == words.LEGEND
+    assert words.rest(150) == "2:30"
+    assert words.rest(60) == "1:00"
+
+
+def test_a_session_cut_for_today_says_so_and_never_claims_minutes_it_does_not_fit() -> None:
+    session = planned(OFF_DAYS).strength.sessions[0]
+    half = shortened(session, 30)
+    assert half.minutes <= 30
+    assert words.session_lines(half, cut_to=30)[0] == (
+        f"Sesión de hoy, recortada: torso, {half.minutes} minutos."
+    )
+    # The shortest that makes sense is longer than ten minutes, and that is said.
+    least = shortened(session, 10)
+    assert least.minutes > 10
+    lines = words.session_lines(least, cut_to=10)
+    assert lines[0] == f"Sesión de hoy, recortada: torso, {least.minutes} minutos."
+    assert lines[1] == "Menos que esto no merece la pena: haz lo que te dé tiempo, por orden."
+
+
+def test_no_day_to_train_on_is_said_and_no_session_is_made_up() -> None:
+    never = OFF_DAYS.model_copy(update={"off_day_minutes": 0})
+    assert planned(never).strength.sessions == ()
+    assert words.plan_lines(never, planned(never)) == list(words.NO_DAYS)
+
+
+@pytest.mark.parametrize("unclear", list(Unclear))
+def test_what_was_not_clear_is_said_with_a_way_of_saying_it(unclear: Unclear) -> None:
+    assert words.unclear_lines([unclear, unclear]) == [words.UNCLEAR[unclear]]
+    assert "Dímel" in words.UNCLEAR[unclear]
+
+
+def test_what_is_asked_next_fits_what_is_already_known() -> None:
+    # His shifts are known, so only the day they start is asked.
+    assert words.question_lines([Topic.CYCLE], awaits_day=True) == [
+        "Para seguir necesito saber:",
+        f"- {words.QUESTION_START}",
+    ]
+    assert words.question_lines([Topic.CYCLE])[1] == f"- {words.QUESTIONS[Topic.CYCLE]}"
+    assert words.question_lines([]) == []
+    waiting = Profile(shifts=Shifts(work_days=4, off_days=4))
+    assert words.profile_lines(waiting)[6] == (
+        "- Turnos: 4 días de trabajo y 4 libres. Falta el día en que empieza un bloque de trabajo"
+    )
+    assert words.today_lines(waiting, TODAY, None)[1] == words.QUESTION_START
+    chosen = EVERYTHING.model_copy(update={"training_days": 3, "routine": Routine.FULL_BODY})
+    assert words.profile_lines(chosen)[-2:] == [
+        "- Días de entreno por ciclo: 3",
+        "- Rutina: cuerpo completo",
+    ]
+
+
 def test_the_trainers_words_are_words_of_the_bots_list() -> None:
     assert set(WORDS.values()) == set(Word)
     for word in WORDS:
         assert understand(word) is Command.TRAINER
+    assert understand("plan") is Command.TRAINER
+    assert understand("Rutina") is Command.TRAINER
     # However they are typed.
     assert understand("¡Sí!") is Command.TRAINER
     assert understand("  Deshacer. ") is Command.TRAINER

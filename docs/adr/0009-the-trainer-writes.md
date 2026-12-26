@@ -30,7 +30,10 @@ So the condition has to be loosened, and the question is by how little.
    careful, is kept at once. What replaces something he said, or takes a limit away, is
    shown to him and waits ten minutes for a `sí`. A misreading that makes the trainer
    more careful costs a correction. One that makes it less careful could cost an injury,
-   so that one needs him.
+   so that one needs him. How long he has on a day, and how he likes to train (a routine
+   by its name, on how many days), are kept at once every time they change: no limit of
+   his hangs on them, and the plan he is shown is made from them the moment they do
+   (added 2026-12-25, when the plan reached the bot).
 4. **Nothing is removed.** Versions, not updates. A measure taken back is marked. The
    worker's database role has no delete on these tables and no update of what a row says.
 5. **Every write names the message that caused it,** and that message's own row is the
@@ -69,7 +72,8 @@ Everything else of ADR 0008 stands. Every other command still reads and changes 
 
 - An attacker with the owner's Telegram account can now do something: add a false measure
   or change the trainer's profile. Both are visible and undone. He still cannot read or
-  send mail, and cannot read what the trainer keeps except what `perfil` says.
+  send mail, and cannot read what the trainer keeps except what `perfil` says and the
+  plan that is made from it.
 - Losing `AF_KEK_PERSONAL` now loses data. The runbook says so.
 - Rotating that key has one more step: `db.trainer.rewrap_trainer`.
 - The reader's form may hold few optional fields and few that may be empty: the provider

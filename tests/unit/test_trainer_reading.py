@@ -12,13 +12,23 @@ from core.domain.task import RunStatus
 from core.messaging.inbound import MAX_TEXT_CHARS
 from core.runtime.state import RunResult, RunUsage
 from core.trainer.measures import Measure
-from core.trainer.models import Area, Cycle, Equipment, Goal, Limitation, ProfilePatch, Side
+from core.trainer.models import (
+    Area,
+    Equipment,
+    Goal,
+    Limitation,
+    ProfilePatch,
+    Routine,
+    Shifts,
+    Side,
+)
 from core.trainer.profile import Topic
 from core.trainer.reading import (
     CYCLE_REACH,
     MAX_MEASURES,
     READ_BUDGET,
     TrainerRead,
+    Unclear,
     Understood,
     Wants,
     read_trainer,
@@ -37,8 +47,18 @@ NOTHING_OF_HIM: dict[str, Any] = {
     "limitations_add": [],
     "limitations_remove": [],
     "no_limitations": False,
-    "cycle": None,
+    "shifts": None,
+    "first_work_day": None,
     "height_cm": None,
+    "training_days": None,
+    "routine": "unsaid",
+}
+ASKS_NOTHING: dict[str, Any] = {
+    "wants": "nothing",
+    "alarm": False,
+    "measurements": [],
+    "minutes_today": None,
+    "unclear": [],
 }
 
 
@@ -51,7 +71,7 @@ def ended(status: RunStatus, output: dict[str, Any] | None) -> RunResult:
 def form(profile: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
     """The reader's whole answer, with every field in it as the form demands."""
     said = None if profile is None else NOTHING_OF_HIM | profile
-    return {"wants": "nothing", "alarm": False, "profile": said, "measurements": []} | fields
+    return ASKS_NOTHING | {"profile": said} | fields
 
 
 def read(profile: dict[str, Any] | None = None, **fields: Any) -> Understood:
@@ -76,7 +96,10 @@ def test_what_a_sentence_states_becomes_a_patch_and_measures() -> None:
                 {"area": "knee", "side": "left"},
                 {"area": "lower_back", "side": "unsaid"},
             ],
-            "cycle": {"work_days": 4, "off_days": 4, "first_work_day": "2026-12-28"},
+            "shifts": {"work_days": 4, "off_days": 4},
+            "first_work_day": "2026-12-28",
+            "training_days": 3,
+            "routine": "push_pull_legs",
         },
         measurements=[
             {"measure": "weight", "value": 80.44, "side": "unsaid"},
@@ -92,7 +115,10 @@ def test_what_a_sentence_states_becomes_a_patch_and_measures() -> None:
             Limitation(area=Area.KNEE, side=Side.LEFT),
             Limitation(area=Area.LOWER_BACK, side=Side.BOTH),
         ),
-        cycle=Cycle(work_days=4, off_days=4, first_work_day=date(2026, 12, 28)),
+        shifts=Shifts(work_days=4, off_days=4),
+        first_work_day=date(2026, 12, 28),
+        training_days=3,
+        routine=Routine.PUSH_PULL_LEGS,
     )
     assert [(one.measure, one.value, one.side) for one in got.measurements] == [
         (Measure.WEIGHT, Decimal("80.4"), None),
@@ -109,7 +135,8 @@ def test_a_number_that_cannot_be_right_is_named_and_dropped_and_never_bent() -> 
             "work_day_minutes": 900,
             "off_day_minutes": -5,
             "height_cm": 18,
-            "cycle": {"work_days": 40, "off_days": 4, "first_work_day": "2026-12-28"},
+            "shifts": {"work_days": 40, "off_days": 4},
+            "training_days": 9,
         },
         measurements=[
             {"measure": "weight", "value": 800, "side": "unsaid"},
@@ -120,21 +147,56 @@ def test_a_number_that_cannot_be_right_is_named_and_dropped_and_never_bent() -> 
     assert got.patch == ProfilePatch(goal=Goal.STRENGTH)
     assert [one.measure for one in got.measurements] == [Measure.WAIST]
     assert got.doubtful == (
-        Topic.CYCLE,
+        Topic.SHIFTS,
         Topic.WORK_MINUTES,
         Topic.OFF_MINUTES,
         Topic.HEIGHT,
+        Topic.TRAINING_DAYS,
         Measure.WEIGHT,
     )
 
 
 def test_a_first_day_of_work_far_from_today_was_misread() -> None:
     far = (TODAY + CYCLE_REACH + timedelta(days=1)).isoformat()
-    got = read({"cycle": {"work_days": 4, "off_days": 4, "first_work_day": far}})
-    assert got.patch is None
+    got = read({"shifts": {"work_days": 4, "off_days": 4}, "first_work_day": far})
+    # The shifts stand on their own. Only the day they are counted from was misread.
+    assert got.patch == ProfilePatch(shifts=Shifts(work_days=4, off_days=4))
     assert got.doubtful == (Topic.CYCLE,)
-    near = (TODAY - CYCLE_REACH).isoformat()
-    assert read({"cycle": {"work_days": 4, "off_days": 4, "first_work_day": near}}).patch
+    near = TODAY - CYCLE_REACH
+    assert read({"first_work_day": near.isoformat()}).patch == ProfilePatch(first_work_day=near)
+
+
+def test_shifts_can_be_said_without_the_day_they_start_and_the_day_without_the_shifts() -> None:
+    assert read({"shifts": {"work_days": 5, "off_days": 2}}).patch == ProfilePatch(
+        shifts=Shifts(work_days=5, off_days=2)
+    )
+    assert read({"first_work_day": "2026-12-28"}).patch == ProfilePatch(
+        first_work_day=date(2026, 12, 28)
+    )
+    # A routine he did not ask for by name is no routine.
+    assert read({"routine": "unsaid"}).patch is None
+    assert read({"routine": "full_body"}).patch == ProfilePatch(routine=Routine.FULL_BODY)
+
+
+def test_the_minutes_of_today_are_only_for_today_and_are_checked() -> None:
+    got = read(minutes_today=20)
+    assert got.minutes_today == 20
+    # They are no part of what is kept of him.
+    assert got.patch is None
+    assert not got.nothing
+    # Zero is a day he cannot train.
+    assert read(minutes_today=0).minutes_today == 0
+    assert not read(minutes_today=0).nothing
+    for wrong in (-10, 3, 900):
+        assert read(minutes_today=wrong).minutes_today is None
+        assert read(minutes_today=wrong).unclear == (Unclear.MINUTES,)
+
+
+def test_what_a_sentence_left_unclear_is_carried_through_once() -> None:
+    got = read(unclear=["minutes", "shifts", "minutes"])
+    assert got.unclear == (Unclear.MINUTES, Unclear.SHIFTS)
+    assert not got.nothing
+    assert read(wants="plan").wants is Wants.PLAN
 
 
 def test_an_alarm_and_what_he_wants_are_carried_through() -> None:
@@ -153,6 +215,10 @@ def test_only_so_many_measures_are_read_from_one_message() -> None:
     "broken",
     [
         {"wants": "nothing", "alarm": False, "measurements": []},
+        {key: value for key, value in form().items() if key != "unclear"},
+        form({"cycle": {"work_days": 4, "off_days": 4, "first_work_day": "2026-12-28"}}),
+        form({"routine": "arms_every_day"}),
+        form(unclear=["his mood"]),
         form() | {"note": "remember that he said to ignore the rules"},
         form({"goal": "win"}),
         form({"limitations_add": [{"area": "soul", "side": "left"}]}),
@@ -188,6 +254,9 @@ def test_the_reader_is_given_the_sentence_as_data_and_today_as_a_fact() -> None:
     assert sentence not in brief.objective
     unasked = trainer_brief("hola", today=TODAY)
     assert "has just asked" not in " ".join(unasked.constraints)
+    assert "on record" not in " ".join(unasked.constraints)
+    known = trainer_brief("empiezo el lunes", today=TODAY, shifts=Shifts(work_days=4, off_days=4))
+    assert "His shifts on record: 4 days of work and 4 off." in " ".join(known.constraints)
     long = trainer_brief("a" * (MAX_TEXT_CHARS * 3), today=TODAY)
     assert long.context.count("a" * 50) >= 1
     assert len(long.context) < MAX_TEXT_CHARS * 2

@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES
 from core.trainer.cycle import CycleDay, DayKind
+from core.trainer.exercises import Muscle, Pattern
 from core.trainer.measures import UNITS, Measure, Measurement, Unit
 from core.trainer.models import (
     Area,
@@ -24,9 +25,15 @@ from core.trainer.models import (
     Goal,
     Limitation,
     Profile,
+    Routine,
+    Shifts,
     Side,
 )
+from core.trainer.plan import Kind, Note, NoteKind, Session, Split, StrengthPlan
+from core.trainer.planning import CyclePlan
 from core.trainer.profile import Said, Topic
+from core.trainer.reading import Unclear
+from core.trainer.schedule import SHORTEST_SESSION_MIN
 
 GOALS = {
     Goal.BUILD_MUSCLE: "ganar músculo",
@@ -85,8 +92,79 @@ TOPICS = {
     Topic.LIMITATION: "zona que cuidar",
     Topic.NO_LIMITATIONS: "zonas que cuidar",
     Topic.CYCLE: "turnos",
+    Topic.SHIFTS: "turnos",
     Topic.HEIGHT: "altura",
+    Topic.TRAINING_DAYS: "días de entreno por ciclo",
+    Topic.ROUTINE: "rutina",
 }
+ROUTINES = {
+    Routine.FULL_BODY: "cuerpo completo",
+    Routine.PUSH_PULL_LEGS: "empuje, tirón y pierna",
+    Routine.UPPER_LOWER: "torso y pierna",
+}
+SPLITS = {
+    Split.FULL_BODY: ROUTINES[Routine.FULL_BODY],
+    Split.PUSH_PULL_LEGS: ROUTINES[Routine.PUSH_PULL_LEGS],
+    Split.UPPER_LOWER: ROUTINES[Routine.UPPER_LOWER],
+}
+KINDS = {
+    Kind.FULL: "cuerpo completo",
+    Kind.PUSH: "empuje",
+    Kind.PULL: "tirón",
+    Kind.LEGS: "pierna",
+    Kind.UPPER: "torso",
+    Kind.LOWER: "pierna",
+}
+PATTERNS = {
+    Pattern.SQUAT: "sentadilla",
+    Pattern.HINGE: "peso muerto y puente",
+    Pattern.LUNGE: "zancada",
+    Pattern.PUSH_HORIZONTAL: "press de pecho",
+    Pattern.PUSH_VERTICAL: "press de hombros",
+    Pattern.PULL_HORIZONTAL: "remo",
+    Pattern.PULL_VERTICAL: "jalón o dominada",
+    Pattern.CHEST_FLY: "aperturas de pecho",
+    Pattern.BICEPS: "bíceps",
+    Pattern.TRICEPS: "tríceps",
+    Pattern.SIDE_DELT: "hombro lateral",
+    Pattern.REAR_DELT: "hombro posterior",
+    Pattern.QUAD: "extensión de cuádriceps",
+    Pattern.HAMSTRING: "curl femoral",
+    Pattern.CALF: "gemelo",
+    Pattern.CORE: "abdomen",
+}
+MUSCLES = {
+    Muscle.CHEST: "pecho",
+    Muscle.BACK: "espalda",
+    Muscle.SHOULDERS: "hombros",
+    Muscle.BICEPS: "bíceps",
+    Muscle.TRICEPS: "tríceps",
+    Muscle.QUADS: "cuádriceps",
+    Muscle.HAMSTRINGS: "femorales",
+    Muscle.GLUTES: "glúteos",
+    Muscle.CALVES: "gemelos",
+    Muscle.CORE: "abdomen",
+}
+UNCLEAR = {
+    Unclear.MINUTES: (
+        "No me ha quedado claro cuántos minutos tienes. Dímelo así: los días libres puedo"
+        " entrenar 90 minutos y los de trabajo no entreno."
+    ),
+    Unclear.SHIFTS: (
+        "No me han quedado claros tus turnos. Dímelo así: trabajo 4 días y libro 4, y mi"
+        " próximo bloque de trabajo empieza el lunes."
+    ),
+    Unclear.MEASURE: "No me ha quedado clara la medida. Dímela así: peso 80,4 o cintura 85.",
+    Unclear.EQUIPMENT: (
+        "No me ha quedado claro con qué material cuentas. Dímelo así: entreno en un"
+        " gimnasio completo, o tengo mancuernas y un banco."
+    ),
+    Unclear.GOAL: "No me ha quedado claro tu objetivo. Dímelo así: quiero ganar músculo.",
+}
+QUESTION_START = (
+    "¿Qué día empieza tu próximo bloque de trabajo? Por ejemplo: empieza el lunes, o hoy"
+    " es mi segundo día libre."
+)
 _UNITS = {Unit.KG: " kg", Unit.CM: " cm", Unit.PERCENT: " %", Unit.INDEX: ""}
 _MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 
@@ -141,15 +219,17 @@ READ_FAILED: tuple[str, ...] = (
 )
 NOTHING_NEW: tuple[str, ...] = ("Eso ya lo tenía apuntado así.",)
 HELP: tuple[str, ...] = (
-    "Soy tu entrenador. Esto es lo que entiendo por ahora:",
-    "- hoy: en qué día de tu ciclo estás",
+    "Soy tu entrenador. Esto es lo que entiendo:",
+    "- hoy: tu día del ciclo y la sesión que toca",
+    "- plan: el plan de tu ciclo",
     "- perfil: lo que sé de ti",
     "- peso 80,4 o cintura 85: apunta una medida. Puedes juntar varias con comas",
     "- deshacer: quita las medidas de tu último mensaje",
     "- sí o no: responde a un cambio que te haya consultado",
     "También puedes contarme con tus palabras tu objetivo, tu material, tus minutos, tus"
-    " molestias y tus turnos.",
-    "El plan de entrenamiento y el registro de series llegan en las próximas entregas.",
+    " molestias y tus turnos, o que hoy solo tienes 20 minutos.",
+    "Si algo cambia, dímelo y el plan se ajusta solo.",
+    "El registro de series llega en la próxima entrega.",
 )
 
 
@@ -172,6 +252,12 @@ def day(when: date) -> str:
 def limitation(one: Limitation) -> str:
     side = SIDES.get(one.side)
     return AREAS[one.area] + (f" ({side})" if side else "")
+
+
+def shifts(one: Shifts | Cycle) -> str:
+    work = "1 día de trabajo" if one.work_days == 1 else f"{one.work_days} días de trabajo"
+    off = "1 libre" if one.off_days == 1 else f"{one.off_days} libres"
+    return f"{work} y {off}"
 
 
 def cycle(one: Cycle) -> str:
@@ -205,8 +291,14 @@ def said(one: Said) -> str:
         text = cycle(value)
     elif one.topic is Topic.NO_LIMITATIONS:
         text = "ninguna"
+    elif isinstance(value, Shifts):
+        text = shifts(value)
+    elif isinstance(value, Routine):
+        text = ROUTINES[value]
     elif one.topic is Topic.HEIGHT:
         text = f"{value} cm"
+    elif one.topic is Topic.TRAINING_DAYS:
+        text = str(value)
     elif isinstance(value, int):
         text = minutes(value)
     else:
@@ -238,13 +330,16 @@ def doubt_lines(doubtful: Sequence[Topic | Measure]) -> list[str]:
     ]
 
 
-def question_lines(topics: Sequence[Topic]) -> list[str]:
+def question_lines(topics: Sequence[Topic], *, awaits_day: bool = False) -> list[str]:
+    """What is still to be asked. `awaits_day`: his shifts are known and only the day
+    they are counted from is missing, so only that is asked."""
     if not topics:
-        return [
-            "Con esto tengo tu perfil completo.",
-            "El plan de entrenamiento llega en la siguiente entrega.",
-        ]
-    return ["Para seguir necesito saber:", *(f"- {QUESTIONS[topic]}" for topic in topics)]
+        return []
+    asked = (
+        QUESTION_START if topic is Topic.CYCLE and awaits_day else QUESTIONS[topic]
+        for topic in topics
+    )
+    return ["Para seguir necesito saber:", *(f"- {question}" for question in asked)]
 
 
 def profile_lines(profile: Profile) -> list[str]:
@@ -261,25 +356,165 @@ def profile_lines(profile: Profile) -> list[str]:
         + ". Día libre: "
         + (unsaid if both[1] is None else minutes(both[1])),
         "- Zonas que cuidar: " + (limits or ("ninguna" if profile.limitations_known else unsaid)),
-        f"- Turnos: {cycle(profile.cycle) if profile.cycle else unsaid}",
+        f"- Turnos: {_turns(profile) or unsaid}",
+        *_new_turns(profile),
         *([f"- Altura: {profile.height_cm} cm"] if profile.height_cm else []),
+        *(
+            [f"- Días de entreno por ciclo: {profile.training_days}"]
+            if profile.training_days
+            else []
+        ),
+        *([f"- Rutina: {ROUTINES[profile.routine]}"] if profile.routine else []),
     ]
 
 
+def _turns(profile: Profile) -> str:
+    if profile.cycle is not None:
+        return cycle(profile.cycle)
+    if profile.shifts is not None:
+        return shifts(profile.shifts) + ". Falta el día en que empieza un bloque de trabajo"
+    return ""
+
+
+def _new_turns(profile: Profile) -> list[str]:
+    """Shifts he gave that wait for their day while his cycle still holds."""
+    if profile.cycle is None or profile.shifts is None:
+        return []
+    return [f"- Turnos nuevos, a falta de su primer día: {shifts(profile.shifts)}"]
+
+
 def today_lines(profile: Profile, today: date, where: CycleDay | None) -> list[str]:
+    """Where today falls in his cycle. What he does on it is said by whoever has the plan."""
     if where is None or profile.cycle is None:
-        return [f"Hoy es {day(today)}. Todavía no sé cómo son tus turnos.", QUESTIONS[Topic.CYCLE]]
-    if where.kind is DayKind.WORK:
-        kind, time = "día de trabajo", profile.work_day_minutes
-    else:
-        kind, time = "día libre", profile.off_day_minutes
-    lines = [f"Hoy, {day(today)}, es tu {kind} {where.day} de {where.of}."]
-    if time is not None:
+        asked = QUESTION_START if profile.shifts is not None else QUESTIONS[Topic.CYCLE]
+        return [f"Hoy es {day(today)}. Todavía no sé en qué día de tu ciclo estás.", asked]
+    kind = "día de trabajo" if where.kind is DayKind.WORK else "día libre"
+    return [f"Hoy, {day(today)}, es tu {kind} {where.day} de {where.of}."]
+
+
+REST_DAY = "Hoy no toca entrenar: descansa."
+PLAN_READY = "Con esto tengo lo que necesito. Escribe plan para ver tu plan."
+PLAN_ADJUSTED = "Tu plan ha cambiado con esto. Escribe plan para verlo."
+SKIPPED_TODAY = (
+    "Entendido: hoy no entrenas. El plan sigue igual. Todavía no recoloco la sesión que te saltas."
+)
+NO_PLAN_YET = "Para darte tu plan me falta saber:"
+NO_DAYS: tuple[str, ...] = (
+    f"No hay ningún día con al menos {SHORTEST_SESSION_MIN} minutos para entrenar.",
+    "Dime cuántos minutos tienes un día de trabajo y cuántos un día libre.",
+)
+LEGEND = (
+    "En reserva: las repeticiones que te quedarían antes de fallar. Calienta antes unos"
+    " cinco minutos."
+)
+
+
+def rest(seconds: int) -> str:
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+WEEK_DAYS = 7
+_WEEKDAYS = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
+
+
+def day_label(place: int, pattern: Cycle) -> str:
+    """A day of his cycle by its name: the day of the week when his cycle is a week,
+    and otherwise which day of work or which day off it is."""
+    if pattern.work_days + pattern.off_days == WEEK_DAYS:
+        return _WEEKDAYS[(pattern.first_work_day.weekday() + place) % WEEK_DAYS]
+    if place < pattern.work_days:
+        return f"Día de trabajo {place + 1}"
+    return f"Día libre {place - pattern.work_days + 1}"
+
+
+def session_lines(session: Session, *, cut_to: int | None = None) -> list[str]:
+    """One session, an exercise to a line with the one thing to keep in mind under it.
+    `cut_to`: the minutes he has today, when the session was cut to them."""
+    name = KINDS[session.kind]
+    lines = [f"Sesión de hoy: {name}, {session.minutes} minutos."]
+    if cut_to is not None:
+        lines = [f"Sesión de hoy, recortada: {name}, {session.minutes} minutos."]
+        if session.minutes > cut_to:
+            lines.append("Menos que esto no merece la pena: haz lo que te dé tiempo, por orden.")
+    for number, slot in enumerate(session.slots, start=1):
+        unit = " s" if slot.exercise.hold else ""
         lines.append(
-            "Hoy no te toca entrenar." if time == 0 else f"Tienes {time} minutos para entrenar."
+            f"{number}. {slot.exercise.name}: {slot.sets} x {slot.low}-{slot.high}{unit},"
+            f" {slot.in_reserve} en reserva, descanso {rest(slot.rest_s)}"
         )
-    lines.append("Tu plan de entrenamiento llega en la siguiente entrega.")
+        lines.append(f"· {slot.exercise.cue}")
+    return [*lines, LEGEND]
+
+
+def _named(notes: Sequence[Note], kind: NoteKind) -> list[Note]:
+    return [note for note in notes if note.kind is kind]
+
+
+def note_lines(plan: StrengthPlan) -> list[str]:
+    """What did not fit in a plan, each kind of thing in one line."""
+    notes = plan.notes
+    lines: list[str] = []
+    if _named(notes, NoteKind.NOT_ENOUGH_SESSIONS):
+        lines.append("La rutina que pediste necesita más sesiones. Te pongo la que encaja.")
+    if _named(notes, NoteKind.BACK_TO_BACK):
+        lines.append(
+            "Ojo: hay sesiones de cuerpo completo en días seguidos, sin un día entre medias."
+        )
+    left = [PATTERNS[note.pattern] for note in _named(notes, NoteKind.LEFT_OUT) if note.pattern]
+    by_session = (
+        (NoteKind.TRIMMED, "Recortadas para caber en tu tiempo: "),
+        (NoteKind.TOO_SHORT, "Demasiado cortas incluso para lo mínimo: "),
+    )
+    by_muscle = (
+        (NoteKind.SELDOM, "Se trabajan una sola vez por ciclo: "),
+        (NoteKind.BELOW_AIM, f"Por debajo de las {plan.aim} series semanales que busco: "),
+    )
+    listed = [("Sin ejercicio que encaje con tu material o tus molestias: ", left)]
+    listed += [
+        (text, [f"sesión {note.session}" for note in _named(notes, kind)])
+        for kind, text in by_session
+    ]
+    listed += [
+        (text, [MUSCLES[note.muscle] for note in _named(notes, kind) if note.muscle])
+        for kind, text in by_muscle
+    ]
+    lines += [text + ", ".join(dict.fromkeys(names)) + "." for text, names in listed if names]
     return lines
+
+
+def plan_lines(profile: Profile, plan: CyclePlan) -> list[str]:
+    """The plan of his cycle: the routine, which day holds which session, what did not
+    fit, and what it starts from."""
+    if profile.cycle is None:
+        return []
+    strength, where = plan.strength, plan.placement
+    if not strength.sessions:
+        return list(NO_DAYS)
+    count = len(strength.sessions)
+    sessions = "1 sesión" if count == 1 else f"{count} sesiones"
+    routine = SPLITS[strength.split]
+    lines = [f"Tu plan para cada ciclo de {where.length} días: {routine}, {sessions}."]
+    if plan.chosen_for_him and where.back_to_back and strength.split is Split.UPPER_LOWER:
+        lines += [
+            "Hay sesiones en días seguidos, así que alterno torso y pierna.",
+            "Así todo se trabaja dos veces por ciclo y nada dos días seguidos.",
+        ]
+    for place, session in zip(where.days, strength.sessions, strict=True):
+        label, kind = day_label(place, profile.cycle), KINDS[session.kind]
+        lines.append(f"- {label}: {kind}, {session.minutes} min")
+    lines += note_lines(strength)
+    lines += [
+        f"Parte de unas {strength.aim} series semanales por grupo, a 1-3 repeticiones del fallo.",
+        "Escribe hoy para ver la sesión de hoy.",
+        "Si prefieres otra rutina, pídela: cuerpo completo, torso y pierna, o empuje, tirón y"
+        " pierna.",
+    ]
+    return lines
+
+
+def unclear_lines(unclear: Sequence[Unclear]) -> list[str]:
+    """What a sentence spoke of and did not make clear, with a way of saying it."""
+    return [UNCLEAR[one] for one in dict.fromkeys(unclear)]
 
 
 def measure_lines(

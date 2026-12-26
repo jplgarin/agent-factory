@@ -192,6 +192,9 @@ def test_the_message_reader_can_only_answer_with_one_word_of_a_list() -> None:
     assert reader.spaces == (Space.PERSONAL,)
 
 
+NULLABLE_CAP = 12
+
+
 def test_the_trainers_reader_can_only_fill_in_a_form_that_has_no_room_for_words() -> None:
     """It reads a sentence that arrived over a channel, and what it reads is kept. So it
     has no tool and nobody to hand work to, and no field of its answer takes free text:
@@ -217,10 +220,11 @@ def test_the_trainers_reader_can_only_fill_in_a_form_that_has_no_room_for_words(
     schema = load_output_models((reader,))[reader.output_schema].model_json_schema()
     assert free_text(schema) == []
     # The provider that holds a model to a form allows few fields that may be left out
-    # and few that may be empty. None may be left out here.
+    # and at most sixteen that may be empty. None may be left out here, and the ones
+    # that may be empty stay well under what it allows.
     forms = [schema, *schema["$defs"].values()]
     assert all(set(form.get("required", ())) == set(form.get("properties", ())) for form in forms)
-    assert str(schema).count("'null'") <= 8
+    assert str(schema).count("'null'") <= NULLABLE_CAP
 
 
 def test_the_news_grouper_can_only_answer_with_numbers() -> None:
