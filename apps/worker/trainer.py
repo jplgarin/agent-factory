@@ -38,8 +38,19 @@ from core.trainer import words_es as words
 from core.trainer.cycle import CycleDay, day_of
 from core.trainer.intent import WORDS, Word
 from core.trainer.measures import WEEK, Measure, Measurement, quick, week_mean
-from core.trainer.models import Profile, ProfilePatch
-from core.trainer.profile import MAX_QUESTIONS, Topic, asked_about, change, confirmed, missing
+from core.trainer.models import Profile, ProfilePatch, Shifts
+from core.trainer.plan import shortened
+from core.trainer.planning import cycle_plan, day_in_cycle
+from core.trainer.profile import (
+    MAX_QUESTIONS,
+    Topic,
+    asked_about,
+    awaits_a_day,
+    change,
+    confirmed,
+    to_ask,
+    turned_down,
+)
 from core.trainer.reading import (
     READ_BUDGET,
     TRAINER_ACTOR,
@@ -79,9 +90,10 @@ class Claim(StrEnum):
 
 class Reading(Protocol):
     async def read(
-        self, text: str, *, today: date, waiting_for: Sequence[Topic]
+        self, text: str, *, today: date, waiting_for: Sequence[Topic], shifts: Shifts | None
     ) -> TrainerRead | None:
-        """What a sentence states, as the reader's form, or None if it could not be read."""
+        """What a sentence states, as the reader's form, or None if it could not be read.
+        `shifts` are the ones on record, for a sentence that only says when they start."""
         ...
 
 
@@ -95,14 +107,14 @@ class ModelTrainerReading:
         self._client = client
 
     async def read(
-        self, text: str, *, today: date, waiting_for: Sequence[Topic]
+        self, text: str, *, today: date, waiting_for: Sequence[Topic], shifts: Shifts | None
     ) -> TrainerRead | None:
         task_id = uuid4()
         run = RunRequest(
             space=self._space,
             task_id=task_id,
             agent_id=instance_id(TRAINER_AGENT, self._space),
-            brief=trainer_brief(text, today=today, waiting_for=waiting_for),
+            brief=trainer_brief(text, today=today, waiting_for=waiting_for, shifts=shifts),
             budget=READ_BUDGET,
             origin=TaskOrigin.API,
             requested_by=TRAINER_ACTOR,
@@ -150,6 +162,64 @@ def _waiting(user: store.User | None, now: datetime) -> tuple[Topic, ...]:
 
 def _where(profile: Profile, today: date) -> CycleDay | None:
     return None if profile.cycle is None else day_of(profile.cycle, today)
+
+
+def _shifts(profile: Profile) -> Shifts | None:
+    """His shifts as they are on record, with or without the day they are counted from."""
+    # The ones that wait for their day are the newest he gave.
+    if profile.shifts is not None or profile.cycle is None:
+        return profile.shifts
+    return Shifts(work_days=profile.cycle.work_days, off_days=profile.cycle.off_days)
+
+
+def _asking(
+    profile: Profile, *, before: Profile | None = None
+) -> tuple[tuple[Topic, ...], list[str]]:
+    """What is still to be asked of him, and the lines that ask it. `before`: what was
+    known of him until this message, when the message changed something. With nothing
+    left to ask, the lines say what the change did to his plan, if it did anything."""
+    ask = to_ask(profile)[:MAX_QUESTIONS]
+    if ask:
+        return ask, words.question_lines(ask, awaits_day=awaits_a_day(profile))
+    if before is None:
+        return ask, []
+    was, now = cycle_plan(before), cycle_plan(profile)
+    if was is None:
+        return ask, [words.PLAN_READY]
+    # His height, say, changes nothing of it, and then nothing is claimed.
+    return ask, [words.PLAN_ADJUSTED] if now != was else []
+
+
+def _still_missing(profile: Profile) -> list[str]:
+    """Why there is no plan yet: what he has still to say."""
+    return [words.NO_PLAN_YET, *_asking(profile)[1][1:]]
+
+
+def _today(profile: Profile, today: date, *, minutes: int | None = None) -> list[str]:
+    """Where today falls in his cycle and what he does on it. `minutes`: what he has
+    today, when it is not what his days usually give."""
+    lines = words.today_lines(profile, today, _where(profile, today))
+    place = day_in_cycle(profile, today)
+    if place is None:
+        return lines
+    plan = cycle_plan(profile)
+    if plan is None:
+        return [*lines, *_still_missing(profile)]
+    if not plan.strength.sessions:
+        return [*lines, *words.NO_DAYS]
+    session = plan.session_at(place)
+    if session is None:
+        return [*lines, words.REST_DAY]
+    if minutes is None or minutes >= session.minutes:
+        return [*lines, *words.session_lines(session)]
+    if minutes == 0:
+        return [*lines, words.SKIPPED_TODAY]
+    return [*lines, *words.session_lines(shortened(session, minutes), cut_to=minutes)]
+
+
+def _plan(profile: Profile) -> list[str]:
+    plan = cycle_plan(profile)
+    return _still_missing(profile) if plan is None else words.plan_lines(profile, plan)
 
 
 class TrainerDesk:
@@ -322,16 +392,19 @@ class TrainerDesk:
 
     async def _word(self, word: Word, turn: _Turn) -> Sequence[str]:
         async with self._engine.begin() as conn:
-            asks_him = word in (Word.HELP, Word.PROFILE)
+            asks_him = word in (Word.HELP, Word.PROFILE, Word.PLAN)
             user = await self._user(conn, turn, create=asks_him)
             profile, version = await self._profile(conn, turn, user)
+            lines: list[str]
             if word is Word.TODAY:
-                lines = words.today_lines(profile, turn.today, _where(profile, turn.today))
+                lines = _today(profile, turn.today)
             elif asks_him:
-                lines = list(words.HELP) if word is Word.HELP else words.profile_lines(profile)
-                ask = missing(profile)[:MAX_QUESTIONS]
-                if ask:
-                    lines += words.question_lines(ask)
+                ask, questions = _asking(profile)
+                if word is Word.PLAN:
+                    lines = _plan(profile)
+                else:
+                    lines = list(words.HELP) if word is Word.HELP else words.profile_lines(profile)
+                    lines += questions
                 await self._asked(conn, turn, user, ask)
             elif word is Word.UNDO:
                 lines = await self._undo(conn, turn, user)
@@ -357,6 +430,12 @@ class TrainerDesk:
         lines = words.undone_lines([self._measure(turn, one) for one in last])
         return [*lines, words.SHADOW] if turn.shadow else lines
 
+    def _asks(self, turn: _Turn, pending: store.StoredPending) -> ProfilePatch:
+        opened = turn.keys.open(
+            pending.envelope, table=store.PENDING_TABLE, record_id=str(pending.id)
+        )
+        return ProfilePatch.model_validate_json(opened)
+
     async def _answered(
         self,
         conn: AsyncConnection,
@@ -375,17 +454,17 @@ class TrainerDesk:
             how, lines = store.EXPIRED, list(words.EXPIRED)
         elif not yes:
             how, lines = store.NO, list(words.REJECTED)
+            left = turned_down(profile, self._asks(turn, pending))
+            if left != profile:
+                await self._keep_profile(conn, turn, user, left, version + 1)
         else:
-            opened = turn.keys.open(
-                pending.envelope, table=store.PENDING_TABLE, record_id=str(pending.id)
-            )
-            asks = ProfilePatch.model_validate_json(opened)
-            profile = confirmed(profile, asks)
+            asks = self._asks(turn, pending)
+            before, profile = profile, confirmed(profile, asks)
             await self._keep_profile(conn, turn, user, profile, version + 1)
-            ask = missing(profile)[:MAX_QUESTIONS]
+            ask, questions = _asking(profile, before=before)
             how = store.YES
             lines = [words.ACCEPTED, *(words.said(one) for one in asked_about(asks))]
-            lines += words.question_lines(ask) if ask else []
+            lines += questions
             await self._asked(conn, turn, user, ask)
         if turn.shadow:
             return [*lines, words.SHADOW]
@@ -401,10 +480,16 @@ class TrainerDesk:
             user = await store.user_of(
                 conn, self._space, channel=turn.channel, account=turn.account
             )
+            profile, _ = await self._profile(conn, turn, user)
         try:
             async with asyncio.timeout(READ_TIMEOUT_S + 5):
+                # His shifts go with the sentence, so that one which only says when a
+                # block of work starts can be read. They are two small numbers.
                 read = await self._reader.read(
-                    text, today=turn.today, waiting_for=_waiting(user, turn.now)
+                    text,
+                    today=turn.today,
+                    waiting_for=_waiting(user, turn.now),
+                    shifts=_shifts(profile),
                 )
         except Exception as error:
             # Only the kind of error. Its text may be a provider's.
@@ -437,17 +522,20 @@ class TrainerDesk:
             ask: tuple[Topic, ...] = ()
             if got.patch is not None:
                 result = change(profile, got.patch)
-                if result.took:
+                before = profile
+                if result.now != profile:
+                    # Also when nothing is told back: shifts that waited and were dropped.
                     profile, kept = result.now, True
                     await self._keep_profile(conn, turn, user, profile, version + 1)
+                if result.took:
                     lines += words.took_lines(result.took)
                 if result.asks is not None:
                     kept = True
                     await self._keep_pending(conn, turn, user, result.asks)
                     lines += words.asking_lines(result.asking)
                 elif result.took:
-                    ask = missing(profile)[:MAX_QUESTIONS]
-                    lines += words.question_lines(ask)
+                    ask, questions = _asking(profile, before=before)
+                    lines += questions
                 if result.nothing:
                     lines += words.NOTHING_NEW
             if got.measurements:
@@ -455,8 +543,15 @@ class TrainerDesk:
                 mean = await self._keep_measures(conn, turn, user, got.measurements)
                 lines += words.measure_lines(got.measurements, mean)
             lines += words.doubt_lines(got.doubtful)
-            if got.wants is Wants.TODAY:
-                lines += words.today_lines(profile, turn.today, _where(profile, turn.today))
+            # What he spoke of and did not make clear is said, never passed over.
+            lines += words.unclear_lines(got.unclear)
+            if got.minutes_today is not None:
+                # Only for today, and nothing of it is kept: his days stay as they were.
+                lines += _today(profile, turn.today, minutes=got.minutes_today)
+            elif got.wants is Wants.TODAY:
+                lines += _today(profile, turn.today)
+            elif got.wants is Wants.PLAN:
+                lines += _plan(profile)
             elif got.wants is Wants.PROFILE:
                 lines += words.profile_lines(profile)
             elif got.wants is Wants.HELP:

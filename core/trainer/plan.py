@@ -117,6 +117,8 @@ _AUTO: dict[int, tuple[Kind, ...]] = {
     5: (*_UL, *_PPL),
     6: (*_PPL, *_PPL),
 }
+# The same, where the sessions fall on days running.
+_DAYS_RUNNING: dict[int, tuple[Kind, ...]] = {4: (*_UL, *_UL)}
 # What he gets when he asks for a routine by name.
 _ASKED: dict[Split, dict[int, tuple[Kind, ...]]] = {
     Split.FULL_BODY: {n: (Kind.FULL,) * n for n in range(1, MAX_SESSIONS + 1)},
@@ -149,6 +151,8 @@ class NoteKind(StrEnum):
     BELOW_AIM = "below_aim"
     # The routine he asked for cannot be made with so few sessions.
     NOT_ENOUGH_SESSIONS = "not_enough_sessions"
+    # Sessions that train the same muscle groups fall on days running.
+    BACK_TO_BACK = "back_to_back"
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +178,8 @@ class Brief:
     split: Split = Split.AUTO
     # How many cycles of this plan he has done. The work rises with it.
     cycles_done: int = 0
+    # Some of the sessions fall on days running.
+    back_to_back: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,13 +230,20 @@ def aim_of(experience: Experience, cycles_done: int) -> int:
     return min(START_SETS[experience] + risen, CEILING_SETS)
 
 
-def routine(split: Split, sessions: int) -> tuple[Split, tuple[Kind, ...], bool]:
+def routine(
+    split: Split, sessions: int, *, back_to_back: bool = False
+) -> tuple[Split, tuple[Kind, ...], bool]:
     """The sessions of a cycle, the routine they make, and whether what he asked for
     could be made. Too few sessions for the routine he named gives the one for that
-    number of sessions."""
+    number of sessions.
+
+    Rule `spacing`: where he left the choice to the trainer and his four sessions fall
+    on days running, upper and lower body take turns, so that everything is still
+    trained twice and nothing two days in a row.
+    """
     count = max(1, min(sessions, MAX_SESSIONS))
     asked = _ASKED.get(split, {}).get(count)
-    kinds = asked or _AUTO[count]
+    kinds = asked or (_DAYS_RUNNING.get(count) if back_to_back else None) or _AUTO[count]
     made = split if asked else _named(kinds)
     return made, kinds, asked is not None or split is Split.AUTO
 
@@ -271,6 +284,11 @@ def weekly_sets(sessions: Sequence[Session], cycle_days: int) -> dict[Muscle, De
 
 def _aim_for(muscle: Muscle, aim: int) -> Decimal:
     return Decimal(aim) / 2 if muscle in HALF_SHARE else Decimal(aim)
+
+
+def shortened(session: Session, minutes: int) -> Session:
+    """A session as it is done on a day he has less time than the plan counted on."""
+    return _trimmed(session, minutes)[0]
 
 
 def _trimmed(session: Session, minutes: int) -> tuple[Session, NoteKind | None]:
@@ -379,8 +397,17 @@ def _trains(session: Session, muscle: Muscle) -> bool:
 def strength_plan(brief: Brief) -> StrengthPlan:
     """The strength sessions of one cycle for one person."""
     minutes = brief.minutes[:MAX_SESSIONS]
-    split, kinds, as_asked = routine(brief.split, len(minutes))
+    if not minutes:
+        # No day to train on is no plan, and not a session invented for him.
+        aim = aim_of(brief.experience, brief.cycles_done)
+        nothing = dict.fromkeys(Muscle, Decimal(0))
+        return StrengthPlan(
+            split=Split.FULL_BODY, sessions=(), aim=aim, weekly_sets=nothing, notes=()
+        )
+    split, kinds, as_asked = routine(brief.split, len(minutes), back_to_back=brief.back_to_back)
     notes: list[Note] = [] if as_asked else [Note(NoteKind.NOT_ENOUGH_SESSIONS)]
+    if brief.back_to_back and kinds.count(Kind.FULL) >= TIMES_A_CYCLE:
+        notes.append(Note(NoteKind.BACK_TO_BACK))
     used: Counter[Pattern] = Counter()
     full_days = 0
     sessions: list[Session] = []

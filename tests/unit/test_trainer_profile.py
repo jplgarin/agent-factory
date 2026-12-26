@@ -14,6 +14,8 @@ from core.trainer.models import (
     Limitation,
     Profile,
     ProfilePatch,
+    Routine,
+    Shifts,
     Side,
 )
 from core.trainer.profile import (
@@ -21,9 +23,12 @@ from core.trainer.profile import (
     Said,
     Topic,
     asked_about,
+    awaits_a_day,
     change,
     confirmed,
     missing,
+    to_ask,
+    turned_down,
 )
 
 KNEE = Limitation(area=Area.KNEE, side=Side.LEFT)
@@ -192,3 +197,82 @@ def test_a_day_has_its_place_in_a_cycle_of_work_and_days_off() -> None:
     assert (later.kind, later.day) == (DayKind.OFF, 2)
     week = Cycle(work_days=5, off_days=2, first_work_day=date(2026, 1, 5))
     assert day_of(week, date(2026, 12, 26)).kind is DayKind.OFF  # a Saturday
+
+
+def test_shifts_and_the_day_they_start_may_come_in_one_message_or_in_two() -> None:
+    shifts = Shifts(work_days=4, off_days=4)
+    start = date(2026, 12, 28)
+    made = Cycle(work_days=4, off_days=4, first_work_day=start)
+    at_once = change(Profile(), ProfilePatch(shifts=shifts, first_work_day=start))
+    assert at_once.now.cycle == made
+    assert at_once.now.shifts is None
+    assert [one.topic for one in at_once.took] == [Topic.CYCLE]
+    # In two: the shifts are kept and wait for their day, and nothing is counted yet.
+    first = change(Profile(), ProfilePatch(shifts=shifts))
+    assert first.took == (Said(Topic.SHIFTS, shifts),)
+    assert (first.now.shifts, first.now.cycle) == (shifts, None)
+    assert awaits_a_day(first.now)
+    assert Topic.CYCLE in missing(first.now)
+    second = change(first.now, ProfilePatch(first_work_day=start))
+    assert second.took == (Said(Topic.CYCLE, made),)
+    assert (second.now.shifts, second.now.cycle) == (None, made)
+    assert not awaits_a_day(second.now)
+    # A day with no shifts to count from says nothing.
+    assert change(Profile(), ProfilePatch(first_work_day=start)).nothing
+    assert change(first.now, ProfilePatch(shifts=shifts)).nothing
+
+
+def test_other_shifts_are_never_counted_from_the_day_the_old_ones_were() -> None:
+    week = Shifts(work_days=5, off_days=2)
+    told = change(FULL, ProfilePatch(shifts=week))
+    # They are kept beside the cycle he has, which holds until they have their day.
+    assert told.took == (Said(Topic.SHIFTS, week),)
+    assert told.asks is None
+    assert (told.now.cycle, told.now.shifts) == (FOUR_ON_FOUR_OFF, week)
+    assert missing(told.now) == ()
+    assert to_ask(told.now) == (Topic.CYCLE,)
+    assert to_ask(FULL) == ()
+    monday = date(2026, 12, 28)
+    dated = change(told.now, ProfilePatch(first_work_day=monday))
+    new = Cycle(work_days=5, off_days=2, first_work_day=monday)
+    # The day makes them a cycle, and a cycle that replaces his waits for his yes.
+    assert dated.took == ()
+    assert dated.asks is not None
+    assert dated.asks == ProfilePatch(cycle=new)
+    done = confirmed(dated.now, dated.asks)
+    assert (done.cycle, done.shifts) == (new, None)
+    # His no leaves the cycle he had, and the shifts that waited go with it.
+    left = turned_down(dated.now, dated.asks)
+    assert (left.cycle, left.shifts) == (FOUR_ON_FOUR_OFF, None)
+    assert turned_down(FULL, ProfilePatch(goal=Goal.STRENGTH)) == FULL
+
+
+def test_the_cycle_he_has_said_another_way_is_nothing_new() -> None:
+    same = Shifts(work_days=4, off_days=4)
+    later = date.fromordinal(FOUR_ON_FOUR_OFF.first_work_day.toordinal() + 16)
+    # The same shifts, counted from another first day of the same cycle.
+    assert change(FULL, ProfilePatch(shifts=same, first_work_day=later)).nothing
+    assert change(FULL, ProfilePatch(first_work_day=later)).nothing
+    assert change(FULL, ProfilePatch(shifts=same)).nothing
+    # One day off that count is another cycle, and it waits for his yes.
+    shifted = date.fromordinal(later.toordinal() + 1)
+    moved = change(FULL, ProfilePatch(first_work_day=shifted))
+    assert moved.asks == ProfilePatch(cycle=Cycle(work_days=4, off_days=4, first_work_day=shifted))
+    # Saying the shifts he has drops any others that waited for a day.
+    waiting = FULL.model_copy(update={"shifts": Shifts(work_days=5, off_days=2)})
+    back = change(waiting, ProfilePatch(shifts=same))
+    assert back.now.shifts is None
+    assert back.now.cycle == FOUR_ON_FOUR_OFF
+
+
+def test_how_he_likes_to_train_is_taken_at_once_every_time() -> None:
+    first = change(FULL, ProfilePatch(training_days=3, routine=Routine.PUSH_PULL_LEGS))
+    assert first.asks is None
+    assert first.took == (
+        Said(Topic.TRAINING_DAYS, 3),
+        Said(Topic.ROUTINE, Routine.PUSH_PULL_LEGS),
+    )
+    again = change(first.now, ProfilePatch(training_days=4, routine=Routine.FULL_BODY))
+    assert again.asks is None
+    assert (again.now.training_days, again.now.routine) == (4, Routine.FULL_BODY)
+    assert change(again.now, ProfilePatch(training_days=4, routine=Routine.FULL_BODY)).nothing

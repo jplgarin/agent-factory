@@ -24,9 +24,27 @@ How to fill it in:
   When you are not sure which of the two he means, add it: the cautious reading.
 - `alarm` is true only for chest pain or pressure, fainting, or not being able to
   breathe. Sore muscles after training are not an alarm.
-- For his shifts, work out the date of a first day of a stretch of work from today's
-  date, which you are given. If he does not say when a stretch starts, leave the cycle
-  empty: he will be asked.
+- His shifts are how many days of work and how many days off follow each other. Fill
+  them in whenever he says them, with or without the day they start. A normal week of
+  work, Monday to Friday, is five days of work and two off.
+- `first_work_day` is the date of a first day of a stretch of work. Work it out from
+  today's date, which you are given, and only when he says when a stretch starts or
+  which day of his stretch today is. If he does not say, leave it empty: he will be
+  asked. When you are told the shifts on record and the sentence only says when a
+  stretch starts, fill in `first_work_day` alone.
+- When he gives a range of minutes, fill in the lower figure. When he gives minutes and
+  it is not clear whether they are for a day of work or a day off, fill in neither and
+  put `minutes` in `unclear`.
+- `unclear` is for what the sentence speaks of and does not say clearly enough to fill
+  in. He is told what was not caught, so never fill in a guess instead. Leave it empty
+  when everything the sentence says was filled in.
+- `minutes_today` is only for what he says about today: "hoy solo tengo 20 minutos" is
+  20, and "hoy no puedo entrenar" is 0. How long he can train on his days in general
+  goes in the profile.
+- `routine` is filled in only when he asks for one by name: whole body every day,
+  upper and lower body, or push, pull and legs. Otherwise it is `unsaid`.
+- What he wants is `plan` when he asks for his training plan or his routine, and `today`
+  when he asks what is on today.
 - If the trainer has just asked him something, a short answer is the answer to it.
   "Intermedio" after a question about experience is his experience.
 

@@ -4,7 +4,7 @@ together."""
 
 from collections import Counter
 
-from core.trainer import plan, progression
+from core.trainer import plan, progression, schedule
 from core.trainer.evidence import READ_ON, RULES, SOURCES, ReadAs, rule
 from core.trainer.exercises import BY_ID, GYM, LIBRARY, MAIN, Muscle, Pattern, available, choices
 from core.trainer.models import Area, Equipment
@@ -39,7 +39,7 @@ def test_every_source_says_where_it_was_read_and_how_much_of_it() -> None:
 
 
 def test_the_code_applies_every_rule_and_no_rule_that_is_not_written_down() -> None:
-    applied = [*plan.USES, *progression.USES]
+    applied = [*plan.USES, *progression.USES, *schedule.USES]
     assert set(applied) == set(RULES)
     assert Counter(applied).most_common(1)[0][1] == 1
 

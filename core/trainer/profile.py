@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from core.trainer.models import Profile, ProfilePatch
+from core.trainer.models import Cycle, Profile, ProfilePatch, Shifts
 
 
 class Topic(StrEnum):
@@ -31,7 +31,11 @@ class Topic(StrEnum):
     LIMITATION = "limitation"
     NO_LIMITATIONS = "no_limitations"
     CYCLE = "cycle"
+    # His shifts, with no day to count them from yet.
+    SHIFTS = "shifts"
     HEIGHT = "height_cm"
+    TRAINING_DAYS = "training_days"
+    ROUTINE = "routine"
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,17 +64,61 @@ class Change:
 
 
 # What is said once and replaced only with his yes.
-_SAID_ONCE = (("goal", Topic.GOAL), ("experience", Topic.EXPERIENCE), ("cycle", Topic.CYCLE))
+_SAID_ONCE = (
+    ("goal", Topic.GOAL),
+    ("experience", Topic.EXPERIENCE),
+    ("cycle", Topic.CYCLE),
+)
 # What is taken at once whenever it changes.
 _FIGURES = (
     ("work_day_minutes", Topic.WORK_MINUTES),
     ("off_day_minutes", Topic.OFF_MINUTES),
     ("height_cm", Topic.HEIGHT),
+    # How he likes to train. No limit of his hangs on either, and the plan he is shown
+    # is made from them the moment they change.
+    ("training_days", Topic.TRAINING_DAYS),
+    ("routine", Topic.ROUTINE),
 )
+
+
+def _shifts_of(cycle: Cycle | None) -> Shifts | None:
+    return None if cycle is None else Shifts(work_days=cycle.work_days, off_days=cycle.off_days)
+
+
+def _same_days(one: Cycle, other: Cycle | None) -> bool:
+    """Whether two cycles put the same days of work on the same dates."""
+    if other is None or _shifts_of(one) != _shifts_of(other):
+        return False
+    return (one.first_work_day - other.first_work_day).days % (one.work_days + one.off_days) == 0
+
+
+def with_cycle(profile: Profile, patch: ProfilePatch) -> ProfilePatch:
+    """What a message says about his shifts, put together with what is known.
+
+    He may give his shifts and the day they are counted from in one message, or in two.
+    The two halves make a cycle as soon as both are there. A half with nothing to go
+    with is kept as it is: shifts wait for their day, and a day with no shifts says
+    nothing. The day is never guessed: other shifts are not counted from the day the
+    old ones were, because a week of work that starts on the wrong day is a wrong plan
+    that looks right.
+    """
+    if patch.cycle is not None:
+        return patch.model_copy(update={"shifts": None, "first_work_day": None})
+    # The shifts that wait for their day are the newest he gave.
+    shifts = patch.shifts or profile.shifts or _shifts_of(profile.cycle)
+    start = patch.first_work_day
+    if shifts is None or start is None:
+        return patch.model_copy(update={"first_work_day": None})
+    made = Cycle(work_days=shifts.work_days, off_days=shifts.off_days, first_work_day=start)
+    if _same_days(made, profile.cycle):
+        # The cycle he already has, said with another of its first days.
+        return patch.model_copy(update={"shifts": None, "first_work_day": None})
+    return patch.model_copy(update={"cycle": made, "shifts": None, "first_work_day": None})
 
 
 def change(profile: Profile, patch: ProfilePatch) -> Change:
     """Apply what one message says to what is known, by the rule above."""
+    patch = with_cycle(profile, patch)
     fields: dict[str, Any] = {}
     took: list[Said] = []
     waits: dict[str, Any] = {}
@@ -84,6 +132,15 @@ def change(profile: Profile, patch: ProfilePatch) -> Change:
             took.append(Said(topic, value))
         else:
             waits[name] = value
+
+    if patch.shifts is not None:
+        if patch.shifts == _shifts_of(profile.cycle):
+            # The shifts he has, said again. Any others that waited for a day go.
+            fields["shifts"] = None
+        elif patch.shifts != profile.shifts:
+            # Kept beside the cycle he has, which holds until these have their day.
+            fields["shifts"] = patch.shifts
+            took.append(Said(Topic.SHIFTS, patch.shifts))
 
     for name, topic in _FIGURES:
         value = getattr(patch, name)
@@ -119,8 +176,10 @@ def change(profile: Profile, patch: ProfilePatch) -> Change:
             took.append(Said(Topic.NO_LIMITATIONS, True))
     if gone:
         waits["limitations_remove"] = tuple(gone)
+    if fields.get("cycle") is not None:
+        # The day arrived: the shifts that waited for it are part of the cycle now.
+        fields["shifts"] = None
     asks = ProfilePatch.model_validate(waits) if waits else None
-
     return Change(
         now=profile.model_copy(update=fields),
         took=tuple(took),
@@ -145,6 +204,8 @@ def confirmed(profile: Profile, asks: ProfilePatch) -> Profile:
     fields: dict[str, Any] = {
         name: getattr(asks, name) for name, _ in _SAID_ONCE if getattr(asks, name) is not None
     }
+    if fields.get("cycle") is not None:
+        fields["shifts"] = None
     if asks.limitations_remove:
         fields["limitations"] = tuple(
             one for one in profile.limitations if one not in asks.limitations_remove
@@ -177,3 +238,22 @@ def missing(profile: Profile) -> tuple[Topic, ...]:
         Topic.CYCLE: profile.cycle is None,
     }
     return tuple(topic for topic in ASKED_IN_ORDER if unknown[topic])
+
+
+def awaits_a_day(profile: Profile) -> bool:
+    """Whether he gave shifts that still wait for the day they are counted from."""
+    return profile.shifts is not None
+
+
+def to_ask(profile: Profile) -> tuple[Topic, ...]:
+    """What to ask him next: what a plan still needs, and then the day his new shifts
+    start, if he gave shifts and no day."""
+    return missing(profile) or ((Topic.CYCLE,) if awaits_a_day(profile) else ())
+
+
+def turned_down(profile: Profile, asks: ProfilePatch) -> Profile:
+    """His profile once he has said no to what was waiting. Shifts that waited for the
+    cycle he turned down go with it, so that he is not asked for their day again."""
+    if asks.cycle is not None and profile.shifts is not None:
+        return profile.model_copy(update={"shifts": None})
+    return profile

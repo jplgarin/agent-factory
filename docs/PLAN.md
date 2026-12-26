@@ -309,8 +309,12 @@ What M8 leaves for later, each its own decision and not a to-do:
   off, and the measurements, kept sealed. It is the one part of the conversation that
   writes, in its own tables and under a rule that code applies. The rules that build a
   plan are built too, each resting on a named source or said to be ours
-  ([TRAINER.md](TRAINER.md#the-plan)), and are not reachable from the bot yet. Then the
-  record of what was done, which the progression goes by.
+  ([TRAINER.md](TRAINER.md#the-plan)). **The strength plan of his cycle and the session
+  of the day reach the bot.** The plan is not kept: it is worked out from his profile
+  each time, so another job or a sore shoulder is one sentence
+  ([TRAINER.md](TRAINER.md#when-his-life-changes)). Next, the record of what was done,
+  which the progression goes by. Until then the plan does not rise, and the aerobic work,
+  the stretching and the agility have rules and no place in his days.
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):
   the worker asks by long polling, so it takes no public endpoint. Only the owner's own

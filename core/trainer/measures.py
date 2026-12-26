@@ -143,7 +143,7 @@ _SIDES = {
 }
 _ONE = re.compile(
     r"^([a-z]+)(?: (izquierd[oa]|derech[oa]|left|right))?"
-    r" ?:? ?(\d{1,3}(?:[.,]\d{1,2})?) ?(kg|cm|%)?$"
+    r" ?:? ?(\d{1,3}(?:[.,]\d{1,2})?) ?(kg|kilos|cm|%)?$"
 )
 # Between two measures: a comma or a semicolon before a word, or `y`, or `and`.
 _BETWEEN = re.compile(r" ?[;,] ?(?=[a-z])| y | and ")
@@ -158,12 +158,13 @@ def quick(text: str) -> Stated | None:
     """
     found: list[Measurement] = []
     doubtful: list[Measure] = []
-    for part in _BETWEEN.split(fold(text)):
+    # A full stop at the end is how a telephone ends a sentence, and says nothing.
+    for part in _BETWEEN.split(fold(text).rstrip(" .!")):
         match = _ONE.match(part)
         measure = _NAMES.get(match.group(1)) if match else None
         if match is None or measure is None:
             return None
-        unit = match.group(4)
+        unit = "kg" if match.group(4) == "kilos" else match.group(4)
         if unit is not None and unit != UNITS[measure].value:
             return None
         taken = measurement(measure, match.group(3).replace(",", "."), _SIDES.get(match.group(2)))

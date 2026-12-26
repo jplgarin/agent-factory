@@ -29,14 +29,16 @@ from core.trainer.models import (
     MAX_HEIGHT_CM,
     MAX_LIMITATIONS,
     MAX_MINUTES,
+    MAX_TRAINING_DAYS,
     MIN_HEIGHT_CM,
     Area,
-    Cycle,
     Equipment,
     Experience,
     Goal,
     Limitation,
     ProfilePatch,
+    Routine,
+    Shifts,
     Side,
 )
 from core.trainer.profile import Topic
@@ -62,7 +64,27 @@ class Wants(StrEnum):
     NOTHING = "nothing"
     TODAY = "today"
     PROFILE = "profile"
+    PLAN = "plan"
     HELP = "help"
+
+
+class Unclear(StrEnum):
+    """Something a sentence speaks of without saying it clearly enough to fill in. It is
+    told back to him, so that what was not caught is never passed over in silence."""
+
+    MINUTES = "minutes"
+    SHIFTS = "shifts"
+    MEASURE = "measure"
+    EQUIPMENT = "equipment"
+    GOAL = "goal"
+
+
+class RoutineRead(StrEnum):
+    FULL_BODY = "full_body"
+    PUSH_PULL_LEGS = "push_pull_legs"
+    UPPER_LOWER = "upper_lower"
+    # He asked for none by name.
+    UNSAID = "unsaid"
 
 
 class SideRead(StrEnum):
@@ -84,10 +106,9 @@ class LimitationRead(_Read):
     side: SideRead
 
 
-class CycleRead(_Read):
+class ShiftsRead(_Read):
     work_days: int
     off_days: int
-    first_work_day: date
 
 
 class ProfileRead(_Read):
@@ -100,8 +121,11 @@ class ProfileRead(_Read):
     limitations_add: tuple[LimitationRead, ...]
     limitations_remove: tuple[LimitationRead, ...]
     no_limitations: bool
-    cycle: CycleRead | None
+    shifts: ShiftsRead | None
+    first_work_day: date | None
     height_cm: int | None
+    training_days: int | None
+    routine: RoutineRead
 
 
 class TrainerRead(_Read):
@@ -116,9 +140,19 @@ class TrainerRead(_Read):
     alarm: bool
     profile: ProfileRead | None
     measurements: tuple[MeasureRead, ...]
+    # Only for today: the minutes he has, when he says he has less than usual.
+    minutes_today: int | None
+    unclear: tuple[Unclear, ...]
 
 
 _SIDES = {SideRead.LEFT: Side.LEFT, SideRead.RIGHT: Side.RIGHT, SideRead.BOTH: Side.BOTH}
+_ROUTINES = {
+    RoutineRead.FULL_BODY: Routine.FULL_BODY,
+    RoutineRead.PUSH_PULL_LEGS: Routine.PUSH_PULL_LEGS,
+    RoutineRead.UPPER_LOWER: Routine.UPPER_LOWER,
+}
+# The fewest minutes that are worth cutting a session to.
+SHORTEST_TODAY_MIN = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +165,8 @@ class Understood:
     measurements: tuple[Measurement, ...] = ()
     # What he stated with a number that cannot be right. Told back to him, not stored.
     doubtful: tuple[Topic | Measure, ...] = ()
+    minutes_today: int | None = None
+    unclear: tuple[Unclear, ...] = ()
 
     @property
     def nothing(self) -> bool:
@@ -140,6 +176,8 @@ class Understood:
             and self.patch is None
             and not self.measurements
             and not self.doubtful
+            and self.minutes_today is None
+            and not self.unclear
         )
 
 
@@ -157,18 +195,18 @@ def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[To
         doubtful.append(topic)
         return None
 
-    cycle = None
-    if read.cycle is not None:
-        stretches = (read.cycle.work_days, read.cycle.off_days)
-        near = abs(read.cycle.first_work_day - today) <= CYCLE_REACH
-        if all(1 <= days <= MAX_BLOCK_DAYS for days in stretches) and near:
-            cycle = Cycle(
-                work_days=read.cycle.work_days,
-                off_days=read.cycle.off_days,
-                first_work_day=read.cycle.first_work_day,
-            )
+    shifts = None
+    if read.shifts is not None:
+        stretches = (read.shifts.work_days, read.shifts.off_days)
+        if all(1 <= days <= MAX_BLOCK_DAYS for days in stretches):
+            shifts = Shifts(work_days=read.shifts.work_days, off_days=read.shifts.off_days)
         else:
-            doubtful.append(Topic.CYCLE)
+            doubtful.append(Topic.SHIFTS)
+    start = read.first_work_day
+    if start is not None and abs(start - today) > CYCLE_REACH:
+        # A first day of work that far from today was misread.
+        doubtful.append(Topic.CYCLE)
+        start = None
     patch = ProfilePatch(
         goal=read.goal,
         experience=read.experience,
@@ -179,8 +217,11 @@ def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[To
         limitations_add=_limits(read.limitations_add),
         limitations_remove=_limits(read.limitations_remove),
         no_limitations=read.no_limitations,
-        cycle=cycle,
+        shifts=shifts,
+        first_work_day=start,
         height_cm=within(read.height_cm, MIN_HEIGHT_CM, MAX_HEIGHT_CM, Topic.HEIGHT),
+        training_days=within(read.training_days, 1, MAX_TRAINING_DAYS, Topic.TRAINING_DAYS),
+        routine=_ROUTINES.get(read.routine),
     )
     return (None if patch == ProfilePatch() else patch), doubtful
 
@@ -197,20 +238,44 @@ def understood(read: TrainerRead, *, today: date) -> Understood:
             unlikely.append(one.measure)
         else:
             measures.append(taken)
+    unclear = list(dict.fromkeys(read.unclear))
+    minutes_today = read.minutes_today
+    # Zero is a day he cannot train. Any other figure has to be worth a session.
+    if minutes_today and not SHORTEST_TODAY_MIN <= minutes_today <= MAX_MINUTES:
+        minutes_today = None
+        unclear.append(Unclear.MINUTES)
     return Understood(
         wants=read.wants,
         alarm=read.alarm,
         patch=patch,
         measurements=tuple(measures),
         doubtful=(*doubtful, *unlikely),
+        minutes_today=minutes_today,
+        unclear=tuple(dict.fromkeys(unclear)),
     )
 
 
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
-def trainer_brief(text: str, *, today: date, waiting_for: Sequence[Topic] = ()) -> TaskBrief:
-    """What the reader is asked about one sentence of his."""
+def trainer_brief(
+    text: str,
+    *,
+    today: date,
+    waiting_for: Sequence[Topic] = (),
+    shifts: Shifts | None = None,
+) -> TaskBrief:
+    """What the reader is asked about one sentence of his. `shifts` are the ones on
+    record, so that a sentence that only says when a stretch of work starts can be read."""
+    on_record = (
+        (
+            f"His shifts on record: {shifts.work_days} days of work and {shifts.off_days} off."
+            " If the sentence only says when a stretch of work starts, fill in"
+            " first_work_day alone.",
+        )
+        if shifts is not None
+        else ()
+    )
     waiting = (
         ("The trainer has just asked him about: " + ", ".join(t.value for t in waiting_for) + ".",)
         if waiting_for
@@ -226,10 +291,12 @@ def trainer_brief(text: str, *, today: date, waiting_for: Sequence[Topic] = ()) 
             NOTICE,
             f"Today is {_WEEKDAYS[today.weekday()]}, {today.isoformat()}.",
             *waiting,
+            *on_record,
             "Fill in only what the sentence itself states. Leave everything else empty."
             " Never guess a number and never change one to make it look right.",
-            "wants: today if he asks what is on today, profile if he asks what the trainer"
-            " knows of him, help if he asks what the trainer can do. Otherwise nothing.",
+            "wants: today if he asks what is on today, plan if he asks for his training"
+            " plan or routine, profile if he asks what the trainer knows of him, help if"
+            " he asks what the trainer can do. Otherwise nothing.",
             "alarm: true only if he reports chest pain or pressure, fainting, or not being"
             " able to breathe.",
             "profile.goal: what he wants from training. recomposition is losing fat and"
@@ -242,9 +309,21 @@ def trainer_brief(text: str, *, today: date, waiting_for: Sequence[Topic] = ()) 
             "profile.limitations_add: a part of the body that hurts or that he has to look"
             " after. limitations_remove: only if he says a part is fine again."
             " no_limitations: true only if he says that nothing hurts.",
-            "profile.cycle: his pattern of days of work and days off, with the date of a"
-            " first day of a stretch of work, worked out from today's date. A normal week"
-            " of work is 5 and 2 from a Monday.",
+            "profile.work_day_minutes and off_day_minutes: if he gives a range, the lower"
+            " figure. If he gives minutes and does not say for which kind of day, fill in"
+            " neither and put minutes in unclear.",
+            "profile.shifts: how many days of work and how many off follow each other."
+            " profile.first_work_day: the date of a first day of a stretch of work, worked"
+            " out from today's date, and only if he says when one starts or which day of"
+            " his stretch today is. A normal week of work is 5 and 2, from a Monday.",
+            "profile.training_days: on how many days of a cycle he wants to train."
+            " profile.routine: only if he asks for one by name: full_body (every day the"
+            " whole body), push_pull_legs, or upper_lower. Otherwise unsaid.",
+            "minutes_today: only if he says how many minutes he has today, as something"
+            " about today and not about his days in general. Zero if he says he cannot"
+            " train today.",
+            "unclear: what the sentence speaks of without saying it clearly enough to"
+            " fill in. Empty when everything it says was filled in.",
             "measurements: a measure of his body that he states with its number. weight and"
             " muscle_mass in kg, waist, chest, arm, thigh and hips in cm, body_fat in"
             " percent, visceral_fat as the number a scale shows. Convert nothing.",

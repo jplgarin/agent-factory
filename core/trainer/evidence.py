@@ -343,6 +343,12 @@ RULES: dict[str, Rule] = {
         ours="All of the dose. The source says the best one is not known, and the"
         " evidence in adults who do not compete is thin.",
     ),
+    "spacing": Rule(
+        does="Sessions are spread over the cycle as evenly as his days allow. Where they"
+        " fall on days running, the routine is one that does not train a muscle group"
+        " two days in a row.",
+        ours="All of it. It is common practice, and no source was read for it.",
+    ),
     "fits_the_person": Rule(
         does="The plan is fitted to his cycle and to the minutes he has, and what does"
         " not fit is left out and said, not squeezed in.",

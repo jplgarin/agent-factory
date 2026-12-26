@@ -76,6 +76,26 @@ class Limitation(_Model):
     side: Side = Side.BOTH
 
 
+class Shifts(_Model):
+    """How many days of work and how many off follow each other. Without a day to count
+    from it says how his time is shaped and not where today falls in it."""
+
+    work_days: int = Field(ge=1, le=MAX_BLOCK_DAYS)
+    off_days: int = Field(ge=1, le=MAX_BLOCK_DAYS)
+
+
+class Routine(StrEnum):
+    """A way of sharing the work between sessions that he can ask for by name."""
+
+    FULL_BODY = "full_body"
+    PUSH_PULL_LEGS = "push_pull_legs"
+    UPPER_LOWER = "upper_lower"
+
+
+# How many days of a cycle he can ask to train on.
+MAX_TRAINING_DAYS = 6
+
+
 class Cycle(_Model):
     """How his days of work and his days off follow each other, and where the count
     starts. A week of five and two is one of these, and so is four and four."""
@@ -100,7 +120,13 @@ class Profile(_Model):
     # list would read as a body with no limits, which nobody said.
     limitations_known: bool = False
     cycle: Cycle | None = None
+    # His shifts as he gave them, while the day they are counted from is still to come.
+    shifts: Shifts | None = None
     height_cm: int | None = Field(default=None, ge=MIN_HEIGHT_CM, le=MAX_HEIGHT_CM)
+    # On how many days of a cycle he wants to train, and the routine he asked for. Empty
+    # means he left both to the trainer.
+    training_days: int | None = Field(default=None, ge=1, le=MAX_TRAINING_DAYS)
+    routine: Routine | None = None
 
     @field_validator("equipment")
     @classmethod
@@ -122,4 +148,9 @@ class ProfilePatch(_Model):
     # He said that nothing hurts.
     no_limitations: bool = False
     cycle: Cycle | None = None
+    shifts: Shifts | None = None
+    # A first day of a stretch of work, given on its own.
+    first_work_day: date | None = None
     height_cm: int | None = Field(default=None, ge=MIN_HEIGHT_CM, le=MAX_HEIGHT_CM)
+    training_days: int | None = Field(default=None, ge=1, le=MAX_TRAINING_DAYS)
+    routine: Routine | None = None
