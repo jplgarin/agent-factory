@@ -25,16 +25,20 @@ from core.trainer.models import (
     Shifts,
     Side,
 )
-from core.trainer.profile import Topic
+from core.trainer.plan import MOST_SLOTS
+from core.trainer.profile import MAX_QUESTIONS, Topic
 from core.trainer.reading import (
     CYCLE_REACH,
     MAX_MEASURES,
     READ_BUDGET,
+    SESSION_GOES_ON,
+    SESSION_TOLD,
     TrainerRead,
     Unclear,
     Understood,
     Wants,
     read_trainer,
+    session_told,
     trainer_brief,
     understood,
 )
@@ -235,6 +239,27 @@ def test_a_reader_can_name_no_exercise_that_is_not_on_the_list() -> None:
         )
     listed = TrainerRead.model_json_schema()["$defs"]["SetsRead"]["properties"]["exercise"]
     assert listed["enum"] == [one.id for one in LIBRARY]
+
+
+def test_the_brief_holds_whatever_is_known_of_him_at_once() -> None:
+    """A brief takes twenty statements of five hundred characters. With a question just
+    asked, his shifts on record and the longest session there could be, it still does."""
+    longest = sorted(LIBRARY, key=lambda one: len(one.id) + len(one.name))[-MOST_SLOTS:]
+    brief = trainer_brief(
+        "hice banca",
+        today=TODAY,
+        waiting_for=tuple(Topic)[:MAX_QUESTIONS],
+        shifts=Shifts(work_days=14, off_days=14),
+        session=longest,
+    )
+    told = " ".join(brief.constraints)
+    # Every exercise of his day is there, in its order, over as many lines as it takes.
+    places = [told.index(f"{place} {one.id} ({one.name})") for place, one in enumerate(longest, 1)]
+    assert places == sorted(places)
+    assert sum(SESSION_TOLD in line or SESSION_GOES_ON in line for line in brief.constraints) > 1
+    # With nothing known of him there are that many lines fewer, and no more.
+    bare = trainer_brief("hice banca", today=TODAY)
+    assert len(brief.constraints) - len(bare.constraints) == 2 + len(session_told(longest))
 
 
 def test_the_reader_is_told_the_exercises_of_his_day_from_code() -> None:
