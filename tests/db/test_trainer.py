@@ -959,6 +959,45 @@ async def test_sets_said_in_a_sentence_are_read_with_the_exercises_of_his_day(
     assert await sets_kept(worker, account) == (2, 0)
 
 
+async def test_his_progress_is_what_he_reported_set_side_by_side_and_nothing_is_written(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF))
+    # Before there is anything of his, and before there is anything to compare.
+    assert await he.says("progreso") == [words.NO_PROGRESS]
+    await he.says("todo de una vez")
+    assert await he.says("progreso", today=FIRST_DAY_OFF) == [words.NO_PROGRESS]
+    await he.says("peso 84, cintura 92", today=FIRST_DAY_OFF)
+    await he.says("1 80 10 10 10 10", today=FIRST_DAY_OFF)
+    await he.says("2 60 8 8 7", today=FIRST_DAY_OFF)
+    again = FIRST_DAY_OFF + timedelta(days=8)
+    await he.says("peso 83,4", today=again - timedelta(days=1))
+    await he.says("1 80 10 10 10 10", today=again)
+    # Something he takes back is no part of it.
+    await he.says("peso 99", today=again)
+    await he.says("deshacer", today=again)
+    last = again + timedelta(days=8)
+    await he.says("peso 82,8, cintura 90,5", today=last)
+    await he.says("1 85 9 8 8", today=last)
+    before = (await counts(worker, account), await sets_kept(worker, account))
+    assert await he.says("progreso", today=last) == [
+        "Tu progreso de las últimas 12 semanas:",
+        "Peso: 82,8 kg de media esta semana, con 1 día.",
+        "2 semanas antes era 84,0 kg: -1,2 kg, unos -0,6 kg por semana.",
+        "Cintura: 90,5 cm el 13 ene. Era 92,0 cm el 28 dic: -1,5 cm.",
+        "Cargas, de la primera sesión a la última, con la mejor serie de cada día:",
+        "- Sentadilla con barra: de 80 kg x 10 a 85 kg x 9, en 3 sesiones",
+        "Hechos un solo día, todavía sin comparación: 1.",
+        "Series apuntadas en 3 días de los últimos 28. Llevas 0 ciclos entrenados.",
+    ]
+    # Asking is free: no model, and nothing kept, changed or taken back.
+    assert [shown[0] for shown in he.reader.shown] == ["todo de una vez"]
+    assert (await counts(worker, account), await sets_kept(worker, account)) == before
+    # What is older than the weeks it looks at is no longer part of it.
+    late = await he.says("progreso", today=last + timedelta(days=100))
+    assert late == [words.NO_PROGRESS]
+
+
 async def test_undo_takes_back_the_last_thing_he_reported_whatever_it_was(
     engine: AsyncEngine, worker: asyncpg.Connection, account: str
 ) -> None:

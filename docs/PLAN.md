@@ -315,9 +315,9 @@ What M8 leaves for later, each its own decision and not a to-do:
   ([TRAINER.md](TRAINER.md#when-his-life-changes)). **He reports the sets he does, and
   the load of each exercise and the weekly sets rise by that record.** **Aerobic work
   and stretching follow the lifting in every session**, in a quarter of its minutes,
-  rising with the cycles he trains in. Next: a summary of his progress, moving a session
-  he misses, and aerobic work on other days, since his sessions hold about half of what
-  is recommended.
+  rising with the cycles he trains in, and he can say how much of it he wants. **A
+  summary sets his weight, his measures and his loads side by side over twelve weeks.**
+  Next: moving a session he misses, and aerobic work on other days.
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):
   the worker asks by long polling, so it takes no public endpoint. Only the owner's own

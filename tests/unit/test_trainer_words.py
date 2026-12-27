@@ -508,6 +508,7 @@ def test_the_trainers_words_are_words_of_the_bots_list() -> None:
         assert understand(word) is Command.TRAINER
     assert understand("plan") is Command.TRAINER
     assert understand("Rutina") is Command.TRAINER
+    assert understand("Progreso") is Command.TRAINER
     # However they are typed.
     assert understand("¡Sí!") is Command.TRAINER
     assert understand("  Deshacer. ") is Command.TRAINER

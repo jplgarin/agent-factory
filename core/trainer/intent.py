@@ -12,6 +12,7 @@ class Word(StrEnum):
     TODAY = "today"
     PROFILE = "profile"
     PLAN = "plan"
+    PROGRESS = "progress"
     UNDO = "undo"
     YES = "yes"
     NO = "no"
@@ -28,6 +29,8 @@ WORDS: dict[str, Word] = {
     "profile": Word.PROFILE,
     "plan": Word.PLAN,
     "rutina": Word.PLAN,
+    "progreso": Word.PROGRESS,
+    "progress": Word.PROGRESS,
     "deshacer": Word.UNDO,
     "undo": Word.UNDO,
     "si": Word.YES,

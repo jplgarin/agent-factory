@@ -63,6 +63,7 @@ from core.trainer.profile import (
     to_ask,
     turned_down,
 )
+from core.trainer.progress import WINDOW, progress
 from core.trainer.reading import (
     READ_BUDGET,
     TRAINER_ACTOR,
@@ -537,6 +538,23 @@ class TrainerDesk:
             return words.unclear_lines([Unclear.SETS])
         return await self._apply(Understood(done=(reported,)), turn, how="short")
 
+    async def _progress(
+        self, conn: AsyncConnection, turn: _Turn, user: store.User | None, profile: Profile
+    ) -> list[str]:
+        """What he reported in the last weeks, set side by side. Nothing is written."""
+        if user is None:
+            return [words.NO_PROGRESS]
+        rows = await store.measurements_since(
+            conn, self._space, user.id, since=turn.today - WINDOW + DAY
+        )
+        record = await self._record(conn, turn, user, profile)
+        found = progress(
+            measured=[(row.day, self._measure(turn, row)) for row in rows],
+            entries=record.entries,
+            today=turn.today,
+        )
+        return words.progress_lines(found, cycles_done=record.cycles_done)
+
     # A word
 
     async def _word(self, word: Word, turn: _Turn) -> Sequence[str]:
@@ -548,6 +566,8 @@ class TrainerDesk:
             if word is Word.TODAY:
                 record = await self._record(conn, turn, user, profile)
                 lines = _today(profile, turn.today, record=record)
+            elif word is Word.PROGRESS:
+                lines = await self._progress(conn, turn, user, profile)
             elif asks_him:
                 ask, questions = _asking(profile)
                 if word is Word.PLAN:
