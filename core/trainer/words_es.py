@@ -17,7 +17,7 @@ from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES
 from core.trainer.conditioning import MODERATE, Conditioning, Follows
 from core.trainer.cycle import CycleDay, DayKind
 from core.trainer.exercises import BY_ID, Exercise, Pattern
-from core.trainer.log import Done, Proposal
+from core.trainer.log import Day, Done, Proposal
 from core.trainer.measures import UNITS, Measure, Measurement, Unit
 from core.trainer.models import (
     Area,
@@ -44,6 +44,7 @@ from core.trainer.plan import (
 )
 from core.trainer.planning import CyclePlan
 from core.trainer.profile import Said, Topic
+from core.trainer.progress import RECENT_DAYS, WEEKS, Change, Lift, Progress, WeekOf, Weight
 from core.trainer.progression import CARDIO_AIM_MIN, STRETCH_HOLD_S
 from core.trainer.reading import Unclear
 from core.trainer.schedule import SHORTEST_SESSION_MIN
@@ -256,6 +257,7 @@ HELP: tuple[str, ...] = (
     "- hoy: tu día del ciclo y la sesión que toca",
     "- plan: el plan de tu ciclo",
     "- perfil: lo que sé de ti",
+    "- progreso: cómo han cambiado tu peso, tus medidas y tus cargas",
     "- peso 80,4 o cintura 85: apunta una medida. Puedes juntar varias con comas",
     "- 1 80 8 8 8 7: apunta el ejercicio 1 de hoy, con 80 kg y las repeticiones de cada"
     " serie. Sin peso, pon 0",
@@ -794,6 +796,93 @@ def measure_lines(
             f"Tu media de peso de los últimos siete días: {number(mean)} kg, con {made_of}."
         )
     lines.append("Escribe deshacer para quitar lo último.")
+    return lines
+
+
+NO_PROGRESS = (
+    "Aún no hay nada que comparar. Apunta tu peso, tus medidas o tus series y aquí verás"
+    " cómo cambian."
+)
+
+
+def signed(value: Decimal) -> str:
+    """A change with its sign, as it is read: +1,2 or -0,5."""
+    return ("+" if value > 0 else "") + number(value)
+
+
+def _when(week: WeekOf) -> str:
+    if week.weeks_ago == 0:
+        return "esta semana"
+    return "la semana pasada" if week.weeks_ago == 1 else f"hace {week.weeks_ago} semanas"
+
+
+def weight_lines(weight: Weight) -> list[str]:
+    """His weight in means of a week, the latest and the oldest there is."""
+    latest, days = weight.latest, weight.latest.days
+    made_of = "1 día" if days == 1 else f"{days} días"
+    lines = [f"Peso: {number(latest.mean)} kg de media {_when(latest)}, con {made_of}."]
+    first, change, a_week = weight.first, weight.change, weight.a_week
+    if first is None or change is None or a_week is None:
+        return [*lines, "Aún no hay otra semana con peso para comparar."]
+    apart = first.weeks_ago - latest.weeks_ago
+    before = "La semana anterior" if apart == 1 else f"{apart} semanas antes"
+    if not change:
+        return [*lines, f"{before} era lo mismo."]
+    pace = "" if apart == 1 else f", unos {signed(a_week)} kg por semana"
+    return [*lines, f"{before} era {number(first.mean)} kg: {signed(change)} kg{pace}."]
+
+
+def change_line(one: Change) -> str:
+    """A measure of his body, the last time and what it was the first."""
+    side = SIDES.get(one.side) if one.side else None
+    name = (MEASURES[one.measure] + (f" ({side})" if side else "")).capitalize()
+    unit = _UNITS[UNITS[one.measure]]
+    (first_day, first), (last_day, last) = one.first, one.last
+    now = f"{name}: {number(last)}{unit} el {day(last_day)}."
+    if one.by is None:
+        return now
+    if not one.by:
+        return f"{now} Igual que el {day(first_day)}."
+    return f"{now} Era {number(first)}{unit} el {day(first_day)}: {signed(one.by)}{unit}."
+
+
+def _best(exercise: Exercise, on: Day) -> str:
+    """The best set of a day at the load he used, as he would say it."""
+    most = max(on.reps)
+    if exercise.hold:
+        return f"{most} s" + (f" con {load(on.load_kg)}" if on.load_kg else "")
+    return f"{load(on.load_kg)} x {most}" if on.load_kg else f"{most} repeticiones"
+
+
+def lift_line(one: Lift) -> str:
+    exercise = BY_ID[one.exercise]
+    first, last = _best(exercise, one.first), _best(exercise, one.last)
+    return f"- {exercise.name}: de {first} a {last}, en {one.days} sesiones"
+
+
+def progress_lines(found: Progress, *, cycles_done: int = 0) -> list[str]:
+    """What his weight, his measures and his loads have done. It describes, and calls
+    nothing good or bad."""
+    if found.empty:
+        return [NO_PROGRESS]
+    lines = [f"Tu progreso de las últimas {WEEKS} semanas:"]
+    if found.weight is not None:
+        lines += weight_lines(found.weight)
+    lines += [change_line(one) for one in found.measures]
+    if found.lifts:
+        lines.append("Cargas, de la primera sesión a la última, con la mejor serie de cada día:")
+        lines += [lift_line(one) for one in found.lifts]
+    if found.more_lifts:
+        lines.append(f"No caben en la lista otros {found.more_lifts} que has repetido.")
+    if found.done_once and found.lifts:
+        lines.append(f"Hechos un solo día, todavía sin comparación: {found.done_once}.")
+    elif found.done_once:
+        lines.append(
+            "Cargas: aún no has repetido ningún ejercicio, así que no hay con qué comparar."
+        )
+    trained = "1 día" if found.trained_days == 1 else f"{found.trained_days} días"
+    cycles = "1 ciclo entrenado" if cycles_done == 1 else f"{cycles_done} ciclos entrenados"
+    lines.append(f"Series apuntadas en {trained} de los últimos {RECENT_DAYS}. Llevas {cycles}.")
     return lines
 
 

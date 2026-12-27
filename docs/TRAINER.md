@@ -6,8 +6,9 @@ measures. It keeps that, tells him what it understood, makes the plan of his cyc
 it, and gives him the session of the day.
 
 What the owner can use today through the bot: the profile, the cycle, the measurements,
-the plan of his cycle, the session of each day, and the record of the sets he does, from
-which the load of each exercise and the weekly sets rise. A session is lifting, then
+the plan of his cycle, the session of each day, the record of the sets he does, from
+which the load of each exercise and the weekly sets rise, and a summary of how his
+weight, his measures and his loads have changed. A session is lifting, then
 aerobic work, then stretching for the muscles he says are tight. Two things are **not
 reachable from the bot yet**, and [the plan](#the-plan) says so where it describes them:
 agility, intervals and the rule for the longest run are written and tested and have no
@@ -29,7 +30,7 @@ he tells the trainer may be written **in the trainer's own tables**, under one r
 
 | What he says | Example | What happens |
 |---|---|---|
-| A question | `hoy`, `perfil` | It is answered. Nothing changes |
+| A question | `hoy`, `perfil`, `progreso` | It is answered. Nothing changes |
 | A fact of his diary | `peso 80,4`, `1 80 8 8 8 7` | It is kept at once and said back to him. `deshacer` takes it back |
 | Something the trainer did not know, or that makes it go more carefully | "me duele la rodilla", "tengo mancuernas" | It is kept at once and said back to him |
 | How long he has, or how he likes to train | "los días libres tengo 60 minutos", "prefiero cuerpo completo", "tres días por ciclo", "quiero mejorar el pecho", "tengo los isquios acortados", "corro una hora a la semana" | It is kept at once every time it changes, and said back to him. No limit of his hangs on it |
@@ -64,7 +65,7 @@ Four things hold for every write:
    fixed words: stop, and get urgent care. No session is offered, nothing is kept, and it
    is answered even where the trainer is switched off.
 3. **A word is taken by code.** `entrenador`, `hoy`, `plan` (or `rutina`), `perfil`,
-   `deshacer`, `sí`, `no`.
+   `progreso`, `deshacer`, `sí`, `no`.
 4. **A measure in the short form is taken by code.** `peso 80,4`, or several joined by
    commas. No model, no cost, and nothing to read wrong. So are the sets of an exercise
    reported with numbers alone: `1 80 8 8 8 7`.
@@ -100,6 +101,7 @@ it. A range of minutes is taken as its lower figure.
 | `hoy` | Where today falls in his cycle, and the session of the day or that it is a day of rest |
 | `plan`, `rutina` | The plan of his cycle: the routine, which day holds which session, and what did not fit |
 | `perfil` | What it knows of him |
+| `progreso` | What he reported in the last twelve weeks, set side by side: his weight as the mean of a week, each measure the first time and the last, and each exercise he has repeated from its first day to its last |
 | `peso 80,4` | Keeps the measure and says the week's mean weight |
 | `cintura 85, pecho 104` | Keeps both. Also `brazo`, `muslo`, `cadera`, `grasa`, `musculo`, `visceral` |
 | `1 80 8 8 8 7` | Keeps the sets of the first exercise of today's session: 80 kg, and the repetitions of each set. With no added weight the kilos are 0. Says the load for next time |
@@ -321,6 +323,25 @@ Jumps, intervals and the longest run have their rules written and tested in
 [core/trainer/progression.py](../core/trainer/progression.py), and no place in his days
 yet.
 
+### What he is shown of it
+
+`progreso` reads what he reported in the last twelve weeks and sets it side by side
+([core/trainer/progress.py](../core/trainer/progress.py)). No model is asked and nothing
+is written.
+
+- **Weight** is the mean of a week, each day counted once, because a body's weight moves
+  from one day to the next for reasons that are neither fat nor muscle. He is shown the
+  latest week with a weigh-in and the oldest, counted back from today, with the change
+  and what that is for each week between them.
+- **Each other measure** is the last time he gave it and the first, a side at a time.
+- **Each exercise he did on more than one day** is the best set of its first day and of
+  its last, at the heaviest load of that day. The eight he did on most days are shown.
+  The rest, and the ones he did on one day only, are counted.
+- On how many of the last 28 days he reported sets, and the cycles he has trained in.
+
+What is missing is said to be missing: a week with no weigh-in is not filled in, and a
+measure given once is shown alone.
+
 ## What is kept, and how
 
 | Table | Holds | Sealed |
@@ -406,8 +427,10 @@ other (`af spend`). Words and short measures cost nothing.
   muscle he has not named. A part that hurts is a limitation and is not stretched for it.
 - **A session he misses is not moved.** The session of a day is the one his cycle puts
   on that day, and a number he reports is an exercise of that day's session.
-- **No summary of his progress yet.** What he did and what he measured are kept, and
-  nothing shows them to him over weeks.
+- **His progress is described and not judged.** `progreso` sets what he reported side
+  by side over twelve weeks. It calls nothing good or bad and sets nothing against an
+  aim: there is no aim for his weight or his measures until the nutrition is built. It
+  shows eight exercises, the ones he did on most days, and counts the rest.
 - **The record is not checked against the plan.** He can report an exercise his session
   does not have, and fewer or more sets than it asks for. The load goes by what he
   reports.
@@ -441,6 +464,9 @@ other (`af spend`). Words and short measures cost nothing.
   that loads what hurts, and the same plan every time.
 - [tests/unit/test_trainer_progression.py](../tests/unit/test_trainer_progression.py): the
   load after two sessions at the top, and each ceiling.
+- [tests/unit/test_trainer_progress.py](../tests/unit/test_trainer_progress.py): weight
+  in means of a week, each measure and each exercise from its first time to its last,
+  what is missing said to be missing, and the fullest summary inside a reply.
 - [tests/unit/test_trainer_conditioning.py](../tests/unit/test_trainer_conditioning.py):
   the quarter of a session, aerobic work that rises and stops where his sessions are
   full, stretching only for the muscles he names, the minutes he asks for in place of
