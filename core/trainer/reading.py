@@ -27,11 +27,13 @@ from core.trainer.exercises import LIBRARY, Exercise
 from core.trainer.log import MAX_EXERCISES_REPORTED, Done, done
 from core.trainer.measures import Measure, Measurement, measurement
 from core.trainer.models import (
+    MAX_AEROBIC_WEEK_MIN,
     MAX_BLOCK_DAYS,
     MAX_FOCUS,
     MAX_HEIGHT_CM,
     MAX_LIMITATIONS,
     MAX_MINUTES,
+    MAX_TIGHT,
     MAX_TRAINING_DAYS,
     MIN_HEIGHT_CM,
     Area,
@@ -44,6 +46,7 @@ from core.trainer.models import (
     Routine,
     Shifts,
     Side,
+    Tight,
 )
 from core.trainer.profile import Topic
 from core.untrusted import NOTICE, wrap_untrusted
@@ -134,6 +137,9 @@ class ProfileRead(_Read):
     routine: RoutineRead
     focus_add: tuple[Muscle, ...]
     focus_remove: tuple[Muscle, ...]
+    aerobic_week_minutes: int | None
+    tight_add: tuple[Tight, ...]
+    tight_remove: tuple[Tight, ...]
 
 
 # Every exercise of the list, by its name in code. A reader can name no other: the form
@@ -242,6 +248,10 @@ def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[To
         # More than he can have at once, and which ones he wants most was not said.
         doubtful.append(Topic.FOCUS)
         focus = ()
+    tight = tuple(dict.fromkeys(read.tight_add))
+    if len(tight) > MAX_TIGHT:
+        doubtful.append(Topic.TIGHT)
+        tight = ()
     start = read.first_work_day
     if start is not None and abs(start - today) > CYCLE_REACH:
         # A first day of work that far from today was misread.
@@ -264,6 +274,11 @@ def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[To
         routine=_ROUTINES.get(read.routine),
         focus_add=focus,
         focus_remove=tuple(dict.fromkeys(read.focus_remove)),
+        aerobic_week_minutes=within(
+            read.aerobic_week_minutes, 0, MAX_AEROBIC_WEEK_MIN, Topic.AEROBIC
+        ),
+        tight_add=tight,
+        tight_remove=tuple(dict.fromkeys(read.tight_remove)),
     )
     return (None if patch == ProfilePatch() else patch), doubtful
 
@@ -394,10 +409,16 @@ def trainer_brief(
             " his stretch today is. A normal week of work is 5 and 2, from a Monday.",
             "profile.focus_add: a muscle group he wants to bring up, improve or give"
             " priority to. profile.focus_remove: one he no longer wants given priority."
-            " The trunk, the abdominals and the core are `core`.",
+            " The trunk, the abdominals and the core are `core`."
+            " profile.tight_add: a muscle he says is tight, short or stiff, or that he"
+            " asks to stretch. A part that hurts is a limitation and not this."
+            " profile.tight_remove: one he no longer wants stretched.",
             "profile.training_days: on how many days of a cycle he wants to train."
             " profile.routine: only if he asks for one by name: full_body (every day the"
-            " whole body), push_pull_legs, or upper_lower. Otherwise unsaid.",
+            " whole body), push_pull_legs, or upper_lower. Otherwise unsaid."
+            " profile.aerobic_week_minutes: the minutes of aerobic work (running, cycling,"
+            " swimming, brisk walking) he does in a week now, and only if he gives the"
+            " figure. Zero if he says he does none.",
             "minutes_today: only if he says how many minutes he has today, as something"
             " about today and not about his days in general. Zero if he says he cannot"
             " train today.",

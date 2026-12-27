@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # How long one stretch of days of work, or of days off, may be.
 MAX_BLOCK_DAYS = 14
+DAYS_IN_A_WEEK = 7
 MAX_MINUTES = 240
 MIN_HEIGHT_CM, MAX_HEIGHT_CM = 120, 230
 MAX_LIMITATIONS = 9
@@ -93,9 +94,27 @@ class Routine(StrEnum):
 
 
 # How many days of a cycle he can ask to train on.
+class Tight(StrEnum):
+    """A muscle he can say is tight, and that is stretched for it."""
+
+    HAMSTRINGS = "hamstrings"
+    HIP_FLEXORS = "hip_flexors"
+    QUADS = "quads"
+    CALVES = "calves"
+    GLUTES = "glutes"
+    ADDUCTORS = "adductors"
+    CHEST = "chest"
+    SHOULDERS = "shoulders"
+    LATS = "lats"
+
+
 MAX_TRAINING_DAYS = 6
 # How many muscle groups he can ask to bring up at once. More than two is no priority.
 MAX_FOCUS = 2
+# How many muscles he can have stretched at once. The time for it is short.
+MAX_TIGHT = 3
+# More aerobic minutes in a week than this was misread.
+MAX_AEROBIC_WEEK_MIN = 1200
 
 
 class Muscle(StrEnum):
@@ -144,6 +163,11 @@ class Profile(_Model):
     routine: Routine | None = None
     # The muscle groups he asked to bring up, the one he asked for last at the end.
     focus: tuple[Muscle, ...] = Field(default=(), max_length=MAX_FOCUS)
+    # The aerobic minutes a week he did before the plan. Zero is an answer, and empty
+    # means he has not said.
+    aerobic_week_minutes: int | None = Field(default=None, ge=0, le=MAX_AEROBIC_WEEK_MIN)
+    # The muscles he says are tight, the one he named last at the end.
+    tight: tuple[Tight, ...] = Field(default=(), max_length=MAX_TIGHT)
 
     @field_validator("equipment")
     @classmethod
@@ -173,3 +197,6 @@ class ProfilePatch(_Model):
     routine: Routine | None = None
     focus_add: tuple[Muscle, ...] = Field(default=(), max_length=len(Muscle))
     focus_remove: tuple[Muscle, ...] = Field(default=(), max_length=len(Muscle))
+    aerobic_week_minutes: int | None = Field(default=None, ge=0, le=MAX_AEROBIC_WEEK_MIN)
+    tight_add: tuple[Tight, ...] = Field(default=(), max_length=len(Tight))
+    tight_remove: tuple[Tight, ...] = Field(default=(), max_length=len(Tight))

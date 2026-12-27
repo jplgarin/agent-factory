@@ -17,7 +17,7 @@ from enum import StrEnum
 from functools import lru_cache
 
 from core.trainer.exercises import MAIN, Exercise, Muscle, Pattern, choices
-from core.trainer.models import Area, Equipment, Experience, Goal
+from core.trainer.models import DAYS_IN_A_WEEK, Area, Equipment, Experience, Goal
 
 # The rules this module applies, by their names in core/trainer/evidence.py.
 USES = (
@@ -33,7 +33,6 @@ USES = (
     "trunk",
 )
 
-DAYS_IN_A_WEEK = 7
 MAX_SESSIONS = 6
 # Sets of one exercise in one session.
 MIN_SETS, MAX_SETS = 2, 4

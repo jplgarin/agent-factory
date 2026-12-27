@@ -24,6 +24,7 @@ from core.trainer.models import (
     Routine,
     Shifts,
     Side,
+    Tight,
 )
 from core.trainer.plan import MOST_SLOTS
 from core.trainer.profile import MAX_QUESTIONS, Topic
@@ -61,6 +62,9 @@ NOTHING_OF_HIM: dict[str, Any] = {
     "routine": "unsaid",
     "focus_add": [],
     "focus_remove": [],
+    "aerobic_week_minutes": None,
+    "tight_add": [],
+    "tight_remove": [],
 }
 ASKS_NOTHING: dict[str, Any] = {
     "wants": "nothing",
@@ -212,6 +216,28 @@ def test_a_muscle_group_to_bring_up_is_read_and_more_than_two_at_once_are_not() 
         TrainerRead.model_validate(form({"focus_add": ["forearms"]}))
 
 
+def test_a_tight_muscle_is_read_and_more_than_three_at_once_are_not() -> None:
+    got = read({"tight_add": ["hamstrings", "hamstrings"], "tight_remove": ["calves"]})
+    assert got.patch == ProfilePatch(tight_add=(Tight.HAMSTRINGS,), tight_remove=(Tight.CALVES,))
+    many = read({"tight_add": ["hamstrings", "calves", "chest", "lats"]})
+    assert many.patch is None
+    assert many.doubtful == (Topic.TIGHT,)
+    # A part of the body that is no muscle of the list cannot be named.
+    with pytest.raises(ValidationError):
+        TrainerRead.model_validate(form({"tight_add": ["lower_back"]}))
+
+
+def test_the_aerobic_work_he_does_now_is_read_and_zero_is_an_answer() -> None:
+    assert read({"aerobic_week_minutes": 90}).patch == ProfilePatch(aerobic_week_minutes=90)
+    none = read({"aerobic_week_minutes": 0})
+    assert none.patch == ProfilePatch(aerobic_week_minutes=0)
+    assert not none.nothing
+    for wrong in (-5, 5000):
+        got = read({"aerobic_week_minutes": wrong})
+        assert got.patch is None
+        assert got.doubtful == (Topic.AEROBIC,)
+
+
 def test_sets_he_did_are_read_an_exercise_at_a_time_and_every_number_is_checked() -> None:
     bench = {"exercise": "bench_press", "load_kg": 62.5, "reps": [8, 8, 7]}
     held = {"exercise": "plank", "load_kg": 0, "reps": [45, 40]}
@@ -260,6 +286,11 @@ def test_the_brief_holds_whatever_is_known_of_him_at_once() -> None:
     # With nothing known of him there are that many lines fewer, and no more.
     bare = trainer_brief("hice banca", today=TODAY)
     assert len(brief.constraints) - len(bare.constraints) == 2 + len(session_told(longest))
+    # What he can say of aerobic work and of a tight muscle is told in the lines that
+    # were there, so the fullest brief is no longer than it was.
+    assert len(bare.constraints) == 15
+    assert "profile.tight_add" in told
+    assert "profile.aerobic_week_minutes" in told
 
 
 def test_the_reader_is_told_the_exercises_of_his_day_from_code() -> None:

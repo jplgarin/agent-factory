@@ -18,6 +18,7 @@ from core.trainer.models import (
     Routine,
     Shifts,
     Side,
+    Tight,
 )
 from core.trainer.profile import (
     ASKED_IN_ORDER,
@@ -302,3 +303,42 @@ def test_a_muscle_group_to_bring_up_is_taken_at_once_and_two_at_most_are_kept() 
     # Asked for and taken away in one message, it is asked for.
     both = ProfilePatch(focus_add=(Muscle.CORE,), focus_remove=(Muscle.CORE,))
     assert change(FULL, both).now.focus == (Muscle.CORE,)
+
+
+def test_a_tight_muscle_is_taken_at_once_and_three_at_most_are_kept() -> None:
+    first = change(FULL, ProfilePatch(tight_add=(Tight.HAMSTRINGS, Tight.CALVES)))
+    assert first.asks is None
+    assert first.took == (Said(Topic.TIGHT, Tight.HAMSTRINGS), Said(Topic.TIGHT, Tight.CALVES))
+    assert first.now.tight == (Tight.HAMSTRINGS, Tight.CALVES)
+    assert change(first.now, ProfilePatch(tight_add=(Tight.CALVES,))).nothing
+    third = change(first.now, ProfilePatch(tight_add=(Tight.CHEST,)))
+    assert third.now.tight == (Tight.HAMSTRINGS, Tight.CALVES, Tight.CHEST)
+    # One more takes the place of the one he named longest ago, and that is said.
+    fourth = change(third.now, ProfilePatch(tight_add=(Tight.LATS,)))
+    assert fourth.now.tight == (Tight.CALVES, Tight.CHEST, Tight.LATS)
+    assert fourth.took == (
+        Said(Topic.TIGHT, Tight.LATS),
+        Said(Topic.TIGHT, Tight.HAMSTRINGS, removed=True),
+    )
+    # One that is no longer tight goes at once: stretching less takes no limit away.
+    done = change(fourth.now, ProfilePatch(tight_remove=(Tight.CHEST, Tight.GLUTES)))
+    assert done.asks is None
+    assert done.now.tight == (Tight.CALVES, Tight.LATS)
+    assert done.took == (Said(Topic.TIGHT, Tight.CHEST, removed=True),)
+    # It has nothing to do with the muscle groups he wants brought up.
+    assert done.now.focus == FULL.focus
+
+
+def test_the_aerobic_work_he_does_now_is_taken_at_once_every_time() -> None:
+    first = change(FULL, ProfilePatch(aerobic_week_minutes=0))
+    assert first.asks is None
+    assert first.took == (Said(Topic.AEROBIC, 0),)
+    assert first.now.aerobic_week_minutes == 0
+    assert change(first.now, ProfilePatch(aerobic_week_minutes=0)).nothing
+    more = change(first.now, ProfilePatch(aerobic_week_minutes=120))
+    assert more.asks is None
+    assert more.now.aerobic_week_minutes == 120
+    # Neither is something the plan waits for: it is made without them.
+    assert missing(FULL) == missing(more.now) == ()
+    assert Topic.AEROBIC not in ASKED_IN_ORDER
+    assert Topic.TIGHT not in ASKED_IN_ORDER

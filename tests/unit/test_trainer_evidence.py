@@ -5,13 +5,14 @@ together."""
 from collections import Counter
 from datetime import date
 
-from core.trainer import log, plan, progression, schedule
+from core.trainer import conditioning, log, plan, progression, schedule
 from core.trainer.evidence import READ_ON, RULES, SOURCES, ReadAs, rule
 from core.trainer.exercises import BY_ID, GYM, LIBRARY, MAIN, Muscle, Pattern, available, choices
 from core.trainer.models import Area, Equipment
 
-# The days on which sources were read. One read later is dated when it was read.
-READ_DAYS = {READ_ON, date(2026, 12, 26)}
+# The days on which sources were read. One read later, or read again for something
+# more, is dated when it was last read.
+READ_DAYS = {READ_ON, date(2026, 12, 26), date(2026, 12, 27)}
 
 
 def test_every_rule_names_sources_that_are_here_or_says_it_is_ours() -> None:
@@ -43,7 +44,13 @@ def test_every_source_says_where_it_was_read_and_how_much_of_it() -> None:
 
 
 def test_the_code_applies_every_rule_and_no_rule_that_is_not_written_down() -> None:
-    applied = [*plan.USES, *progression.USES, *schedule.USES, *log.USES]
+    applied = [
+        *plan.USES,
+        *progression.USES,
+        *schedule.USES,
+        *log.USES,
+        *conditioning.USES,
+    ]
     assert set(applied) == set(RULES)
     assert Counter(applied).most_common(1)[0][1] == 1
 
@@ -52,9 +59,23 @@ def test_the_weakest_ground_is_said_in_the_rule_itself() -> None:
     # Agility is the rule with the least under it, and it says so.
     assert "not known" in RULES["agility"].ours
     # A rule whose every figure is a source's has nothing of ours to declare.
-    for name in ("rest", "cardio_target", "longest_run", "full_range", "fits_the_person"):
+    for name in (
+        "rest",
+        "cardio_target",
+        "longest_run",
+        "full_range",
+        "fits_the_person",
+        "aerobic_effort",
+    ):
         assert RULES[name].ours == ""
         assert RULES[name].sources
+    # How a session is divided is nobody's but ours, and the rule says that and no more.
+    assert RULES["session_share"].sources == ()
+    assert RULES["session_share"].ours.startswith("All of it.")
+    # The source of how hard was read again for it, in full.
+    assert SOURCES["who_2020"].read_on == date(2026, 12, 27)
+    assert SOURCES["who_2020"].read_as is ReadAs.FULL_TEXT
+    assert "5 or 6" in SOURCES["who_2020"].says
 
 
 def test_the_library_holds_together() -> None:

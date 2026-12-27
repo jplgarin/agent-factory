@@ -2,16 +2,17 @@
 
 A personal trainer inside the bot. The owner tells it what he wants from training, what
 he has to train with, how his shifts run and what hurts, and gives it his weight and his
-measures. It keeps that, tells him what it understood, makes the strength plan of his
-cycle from it, and gives him the session of the day.
+measures. It keeps that, tells him what it understood, makes the plan of his cycle from
+it, and gives him the session of the day.
 
 What the owner can use today through the bot: the profile, the cycle, the measurements,
-the strength plan of his cycle, the session of each day, and the record of the sets he
-does, from which the load of each exercise and the weekly sets rise. Two things are
-**not reachable from the bot yet**, and [the plan](#the-plan) says so where it describes
-them: the aerobic work, the stretching and the agility have rules that are written and
-tested and no place in his days yet, and a session he misses is not moved to another
-day. Nothing below describes something that is not built.
+the plan of his cycle, the session of each day, and the record of the sets he does, from
+which the load of each exercise and the weekly sets rise. A session is lifting, then
+aerobic work, then stretching for the muscles he says are tight. Two things are **not
+reachable from the bot yet**, and [the plan](#the-plan) says so where it describes them:
+agility, intervals and the rule for the longest run are written and tested and have no
+place in his days, and a session he misses is not moved to another day. Nothing below
+describes something that is not built.
 
 It speaks Spanish. The rest of the bot speaks English. What the trainer says lives in one
 module ([core/trainer/words_es.py](../core/trainer/words_es.py)), so another language is
@@ -31,7 +32,7 @@ he tells the trainer may be written **in the trainer's own tables**, under one r
 | A question | `hoy`, `perfil` | It is answered. Nothing changes |
 | A fact of his diary | `peso 80,4`, `1 80 8 8 8 7` | It is kept at once and said back to him. `deshacer` takes it back |
 | Something the trainer did not know, or that makes it go more carefully | "me duele la rodilla", "tengo mancuernas" | It is kept at once and said back to him |
-| How long he has, or how he likes to train | "los días libres tengo 60 minutos", "prefiero cuerpo completo", "tres días por ciclo", "quiero mejorar el pecho" | It is kept at once every time it changes, and said back to him. No limit of his hangs on it |
+| How long he has, or how he likes to train | "los días libres tengo 60 minutos", "prefiero cuerpo completo", "tres días por ciclo", "quiero mejorar el pecho", "tengo los isquios acortados", "corro una hora a la semana" | It is kept at once every time it changes, and said back to him. No limit of his hangs on it |
 | Something that replaces what he said before, or takes a limit away | "la rodilla ya está bien", a new goal | It is shown to him and kept only if he answers `sí` within ten minutes |
 
 The rule is code ([core/trainer/profile.py](../core/trainer/profile.py)). A model reads
@@ -104,7 +105,7 @@ it. A range of minutes is taken as its lower figure.
 | `1 80 8 8 8 7` | Keeps the sets of the first exercise of today's session: 80 kg, and the repetitions of each set. With no added weight the kilos are 0. Says the load for next time |
 | `deshacer` | Takes back the last thing he reported, the measures of a message or its sets, whichever came later |
 | `sí`, `no` | Answers a change it asked him about |
-| A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a muscle group to bring up, a measure |
+| A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a muscle group to bring up, a muscle that is tight, how much aerobic work he does in a week, a measure |
 | "hoy solo tengo 20 minutos" | Today's session cut to that. Nothing of it is kept, and his days stay as they were |
 | "hoy no puedo entrenar" | Says so back. The session he misses is not moved to another day yet |
 | "press de banca 60 kg 8 8 7" | The sets of an exercise by its name, read by the reader. It names the exercise from the list in code and can name no other |
@@ -126,6 +127,9 @@ next `plan` and the next `hoy` are made from it.
 | "me molesta el hombro" | Kept at once. The plan leaves out what loads it |
 | "prefiero empuje, tirón y pierna", "quiero entrenar tres días" | Kept at once |
 | "quiero mejorar el pecho" | Kept at once. The chest is aimed at four more sets a week than the others until he says to stop. Two muscle groups at most: a third takes the place of the first |
+| "tengo los isquios acortados" | Kept at once. The hamstrings are stretched at the end of every session until he says they are fine. Three muscles at most: a fourth takes the place of the first |
+| "corro una hora a la semana", "no hago nada de cardio" | Kept at once. It is where his aerobic work starts from. Until he says, it starts as for somebody who does none, and the plan says so |
+| "los días libres tengo 90 minutos" | Kept at once. Three quarters of it is lifting and a quarter is what follows |
 
 The day his shifts are counted from is never guessed. Other shifts are not counted from
 the day the old ones were: a week of work that starts on the wrong day is a wrong plan
@@ -152,9 +156,10 @@ useful measure of that at home.
 
 ## The plan
 
-The strength plan of his cycle is reachable from the bot: `plan` and `hoy`, and so is how
-it rises. The aerobic work, the stretching and the agility are built and tested and
-**not reachable yet**.
+The plan of his cycle is reachable from the bot: `plan` and `hoy`, and so is how it
+rises. It holds the lifting, the aerobic work that follows it and the stretching that
+ends a session. Agility, intervals and the rule for the longest run are built and tested
+and **not reachable yet**.
 
 A plan is made by code and never by a model ([core/trainer/plan.py](../core/trainer/plan.py)).
 The same person, with the same list of exercises, gets the same plan, and every choice in
@@ -186,8 +191,10 @@ names a source that is not there, or if a source is listed that no rule uses.
 | Aerobic work | Toward 150 minutes of moderate effort a week, a tenth more each cycle | WHO 2020; Garber et al. 2011 |
 | The longest run | At most 10% longer than the longest of the last 30 days | Frandsen et al. 2025 |
 | Intervals | One session, once there is a base | Milanovic et al. 2015 |
-| Aerobic work and jumps | Not in the same session | Schumann et al. 2022 |
-| Stretching | Up to 8 minutes a week for a muscle, 3 in a session | Ingram et al. 2025; Garber et al. 2011 |
+| How hard the aerobic work is | Moderate, told to him as 5 or 6 out of 10 of how hard it feels. A block of any length counts | WHO 2020 |
+| Aerobic work, lifting and jumps | With lifting it may share a session, after the lifting. Never in a session with jumps | Schumann et al. 2022. Lifting first is ours |
+| How a session is divided | A quarter of its minutes is kept for what follows the lifting. Stretching takes at most a quarter of that and aerobic work has the rest. No aerobic block is shorter than 5 minutes, and what follows gives way where the lifting cannot be cut to its share | Ours. No source says how a session should be divided |
+| Stretching | Up to 8 minutes a week for a muscle that needs it, 3 in a session, in holds of 30 seconds. A muscle needs it when he says it is tight | Ingram et al. 2025; Garber et al. 2011. The start, the rise, and that he is the one who says are ours |
 | Range of motion | Lifts through their full range | Alizadeh et al. 2023 |
 | Agility | Twice a cycle, rising slowly. The best dose is not known, and the rule says so | Garber et al. 2011 |
 | Where the sessions go | As far apart as his days allow. On days running the routine is the one he would have anyway, each day led by another movement, and the plan says so | Yang et al. 2018, Zaroni et al. 2019, Ramos-Campo et al. 2024. The spreading and the order of the movements are ours |
@@ -202,7 +209,8 @@ as that: the ACSM's own page about its 2026 position stand, a lecturer's summary
 Garber et al., and a university's release about Ingram et al. Of the five added on
 2026-12-26, two were read in full and three as their abstracts, each marked as it was
 read. The studies of training on days running lasted eight to twelve weeks, and none
-was of four days on and four off: the rule says so.
+was of four days on and four off: the rule says so. The WHO guidelines were read again
+on 2026-12-27, in full, for how moderate effort is told and for the length of a bout.
 
 ### How a plan is built
 
@@ -227,8 +235,9 @@ was of four days on and four off: the rule says so.
    trains directly and along the way, and which sore parts it is left out for. A movement
    with nothing that suits what he has or what hurts is left out and named.
 4. **Sets, repetitions, effort and rest** follow from his goal and his experience.
-5. **Each session is cut to the minutes he has**, the smaller exercises first and the
-   main lifts last. A day he has less time is cut the same way.
+5. **Each session is cut to the minutes it has for lifting**, the smaller exercises first
+   and the main lifts last. Those are three quarters of the minutes he has: see step 9.
+   A day he has less time is cut the same way.
 6. **Work is added** where a muscle group is under its aim, while a session has time: a
    set, or one more exercise, the one the cycle has used least.
 7. **The plan is levelled.** With every session full, a muscle group can still be under
@@ -241,6 +250,23 @@ was of four days on and four off: the rule says so.
 8. **A muscle group he asked to bring up** is aimed at four more sets a week, so it is
    served first by the two steps above. When time is short the others give to it, and
    the plan names any that end under their aim.
+9. **What follows the lifting** ([core/trainer/conditioning.py](../core/trainer/conditioning.py)).
+   A quarter of a session's minutes is kept for it, so of 90 minutes 68 are lifting and
+   22 are not. A session too short to give a quarter up, under 26 minutes, is all
+   lifting. Where the least there is to lift does not fit its three quarters, what
+   follows gives way to it, on the plan and on a day he has less time.
+
+   Stretching comes out of that quarter first, and takes at most a quarter of it. Only
+   the muscles he says are tight are stretched, each side in holds of 30 seconds, the
+   same for each. Where a short session cannot hold one hold of each, as many as fit are
+   stretched and the sessions take turns at which.
+
+   Aerobic work has the rest. The week's minutes are spread over his sessions, the same
+   in each as far as its room goes, and what a short session cannot hold goes to the
+   longer ones. When no session has room for more, the plan says so, with how much a
+   week his sessions hold and that the WHO recommends 150. His four sessions of 90
+   minutes in eight days hold 77 minutes a week. The rest would be aerobic work on other
+   days, which the trainer does not plan.
 
 The trunk has two kinds of work, and every routine holds both in each cycle: moved
 (a crunch on the cable, the legs raised hanging) and held (a side plank, a press that
@@ -274,9 +300,16 @@ he reports less, the next proposal goes by what he reported.
 cycles, to sixteen. A cycle counts when he reported sets on at least two of its days,
 so a fortnight away does not make the plan harder.
 
-Aerobic minutes, stretching and jumps have their rules written and tested in
-[core/trainer/progression.py](../core/trainer/progression.py), a little more every
-cycle, each to its ceiling, and no place in his days yet.
+**The aerobic minutes** start from what he says he does in a week now, or from 40 if he
+does none or has not said, and rise by a tenth for every cycle he trained in, toward 150
+a week or until his sessions are full. **The stretching** starts at 2 minutes a week
+for a muscle and rises by one a cycle to 8, given in whole holds, so a session's holds
+go up every cycle or two. Both go by the same count of cycles as the weekly sets. What
+he does of either is not recorded: only sets are.
+
+Jumps, intervals and the longest run have their rules written and tested in
+[core/trainer/progression.py](../core/trainer/progression.py), and no place in his days
+yet.
 
 ## What is kept, and how
 
@@ -350,7 +383,16 @@ other (`af spend`). Words and short measures cost nothing.
   verification is the lock on that door.
 - **A reading is not measured yet.** There is no labelled set to say how often the reader
   gets a sentence right.
-- **The plan is strength work only.** See [the plan](#the-plan).
+- **Aerobic work is planned only after the lifting.** His sessions hold about half of
+  the 150 minutes a week the WHO recommends, and the plan says so. Aerobic work on other
+  days, intervals and agility are not planned.
+- **What follows the lifting is not recorded.** He reports sets and nothing else, so the
+  aerobic minutes and the stretching rise with the cycles he lifted in, whether he did
+  them or not.
+- **He cannot turn the aerobic work off.** A quarter of every session that is long
+  enough is kept for it, and nothing he can say gives that time back to the lifting.
+- **Which muscle is tight is his word.** The trainer tests nothing and stretches no
+  muscle he has not named. A part that hurts is a limitation and is not stretched for it.
 - **A session he misses is not moved.** The session of a day is the one his cycle puts
   on that day, and a number he reports is an exercise of that day's session.
 - **No summary of his progress yet.** What he did and what he measured are kept, and
@@ -388,10 +430,15 @@ other (`af spend`). Words and short measures cost nothing.
   that loads what hurts, and the same plan every time.
 - [tests/unit/test_trainer_progression.py](../tests/unit/test_trainer_progression.py): the
   load after two sessions at the top, and each ceiling.
+- [tests/unit/test_trainer_conditioning.py](../tests/unit/test_trainer_conditioning.py):
+  the quarter of a session, aerobic work that rises and stops where his sessions are
+  full, stretching only for the muscles he names, and that no session runs past the
+  minutes he has, as planned or on a day he has fewer.
 - [tests/db/test_trainer.py](../tests/db/test_trainer.py): with a real database. What is
   kept and what waits, once and only once, sealed and bound to its place, key rotation,
   shadow mode, and that neither his words nor the answer's are left in the record. The
   plan and the session of the day, a day with less time, what a sentence left unclear,
-  and another job from the first sentence to the new plan.
+  another job from the first sentence to the new plan, and what follows the lifting from
+  the sentence that names a tight muscle to the session that stretches it.
 - [tests/db/workflows/test_trainer_reading.py](../tests/db/workflows/test_trainer_reading.py):
   a real run of the reader.

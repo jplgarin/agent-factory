@@ -9,6 +9,8 @@ and where it does not the figure is ours and the rule says so.
 from collections.abc import Sequence
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
+from core.trainer.models import DAYS_IN_A_WEEK
+
 # The rules this module applies, by their names in core/trainer/evidence.py.
 USES = (
     "progression",
@@ -17,7 +19,6 @@ USES = (
     "cardio_progression",
     "longest_run",
     "intervals",
-    "concurrent",
     "stretching",
     "agility",
 )
@@ -45,6 +46,8 @@ LONGEST_RUN_RISE = Decimal("1.10")
 # Rule `stretching`: minutes a week for a muscle, and in one session. The ceilings are
 # the source's. The start and the rise are ours.
 STRETCH_START_MIN, STRETCH_WEEK_MAX_MIN, STRETCH_SESSION_MAX_MIN = 2, 8, 3
+# One hold of a stretch. The longest the source gives for one.
+STRETCH_HOLD_S = 30
 # Rule `agility`: jumps and changes of direction in a session. All of it is ours.
 CONTACTS_START, CONTACTS_MAX = 30, 80
 CONTACTS_RISE = Decimal("1.10")
@@ -109,9 +112,15 @@ def stretch_minutes(cycles_done: int) -> int:
     return min(STRETCH_START_MIN + max(cycles_done, 0), STRETCH_WEEK_MAX_MIN)
 
 
-def stretch_sessions(minutes_a_week: int) -> int:
-    """In how many sessions that is done, so that none holds more than its ceiling."""
-    return -(-minutes_a_week // STRETCH_SESSION_MAX_MIN)
+def stretch_holds(cycles_done: int, *, sessions: int, cycle_days: int) -> int:
+    """How many holds a muscle is given in each session of his cycle: the week's minutes
+    spread over his sessions in whole holds. Never more in a session than its ceiling,
+    and one at least, since less than a hold is no stretch."""
+    if sessions <= 0 or cycle_days <= 0:
+        return 0
+    a_week = stretch_minutes(cycles_done) * 60
+    each = a_week * cycle_days // (DAYS_IN_A_WEEK * sessions * STRETCH_HOLD_S)
+    return max(1, min(each, STRETCH_SESSION_MAX_MIN * 60 // STRETCH_HOLD_S))
 
 
 def contacts(cycles_done: int) -> int:

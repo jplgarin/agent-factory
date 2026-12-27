@@ -10,6 +10,7 @@ import pytest
 from core.trainer.progression import (
     CARDIO_AIM_MIN,
     CONTACTS_MAX,
+    STRETCH_HOLD_S,
     STRETCH_SESSION_MAX_MIN,
     STRETCH_WEEK_MAX_MIN,
     cardio_minutes,
@@ -17,8 +18,8 @@ from core.trainer.progression import (
     longest_run,
     moderate_minutes,
     next_load,
+    stretch_holds,
     stretch_minutes,
-    stretch_sessions,
     with_intervals,
 )
 
@@ -98,10 +99,25 @@ def test_stretching_rises_to_eight_minutes_a_week_and_three_in_a_session() -> No
     assert [stretch_minutes(cycle) for cycle in range(8)] == [2, 3, 4, 5, 6, 7, 8, 8]
     assert stretch_minutes(-1) == 2
     assert stretch_minutes(50) == STRETCH_WEEK_MAX_MIN
-    assert stretch_sessions(2) == 1
-    assert stretch_sessions(STRETCH_WEEK_MAX_MIN) == 3
-    for minutes in range(2, STRETCH_WEEK_MAX_MIN + 1):
-        assert minutes <= stretch_sessions(minutes) * STRETCH_SESSION_MAX_MIN
+
+
+def test_a_muscle_is_stretched_in_whole_holds_spread_over_his_sessions() -> None:
+    # Four sessions in a cycle of eight days: the week's minutes over three and a half.
+    rising = [stretch_holds(cycle, sessions=4, cycle_days=8) for cycle in range(8)]
+    assert rising == [1, 1, 2, 2, 3, 4, 4, 4]
+    for cycle, holds in enumerate(rising):
+        a_week = holds * STRETCH_HOLD_S * 4 * 7 / 8
+        # Never past the week's figure, which never passes the source's ceiling.
+        assert a_week <= stretch_minutes(cycle) * 60 <= STRETCH_WEEK_MAX_MIN * 60
+    # One session a week cannot hold the week: it stops at the ceiling of a session.
+    most = STRETCH_SESSION_MAX_MIN * 60 // STRETCH_HOLD_S
+    assert stretch_holds(50, sessions=1, cycle_days=7) == most == 6
+    # So many sessions that a share is under one hold: one hold, and still under the
+    # ceiling of the week.
+    assert stretch_holds(0, sessions=6, cycle_days=7) == 1
+    assert 1 * STRETCH_HOLD_S * 6 <= STRETCH_WEEK_MAX_MIN * 60
+    # No sessions, no stretching.
+    assert stretch_holds(3, sessions=0, cycle_days=7) == 0
 
 
 def test_jumps_rise_slowly_to_a_ceiling() -> None:
