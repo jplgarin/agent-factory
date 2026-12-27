@@ -51,7 +51,7 @@ from core.trainer.log import (
 )
 from core.trainer.measures import WEEK, Measure, Measurement, quick, week_mean
 from core.trainer.models import Profile, ProfilePatch, Shifts
-from core.trainer.plan import Session, shortened, top_of
+from core.trainer.plan import Session, top_of
 from core.trainer.planning import cycle_plan, day_in_cycle
 from core.trainer.profile import (
     MAX_QUESTIONS,
@@ -281,13 +281,16 @@ def _today(
         return [*lines, words.REST_DAY]
     if minutes == 0:
         return [*lines, words.SKIPPED_TODAY]
-    cut = minutes is not None and minutes < session.minutes
+    follows = plan.follows_at(place)
+    cut = minutes is not None and minutes < session.minutes + follows.minutes
     if cut and minutes is not None:
-        session = shortened(session, minutes)
+        session, follows = plan.cut_to(place, minutes)
     found, _ = _proposals(profile, record.entries, [slot.exercise for slot in session.slots])
     return [
         *lines,
-        *words.session_lines(session, cut_to=minutes if cut else None, found=found),
+        *words.session_lines(
+            session, cut_to=minutes if cut else None, found=found, follows=follows
+        ),
     ]
 
 

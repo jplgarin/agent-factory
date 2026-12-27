@@ -63,8 +63,9 @@ _MEANS: dict[Command, str] = {
     Command.SPEND: "what his agents cost, in money",
     Command.JOBS: "the list or the Excel file of his job applications",
     Command.TRAINER: "anything he tells or asks his personal trainer: his training, his plan"
-    " or routine, his body and its measures, an ache, what he has to train with, how long"
-    " he has, and his shifts, his days off or the timetable of a new job",
+    " or routine, his body and its measures, an ache, a muscle that is tight, how much he"
+    " runs or cycles, what he has to train with, how long he has, and his shifts, his days"
+    " off or the timetable of a new job",
     Command.STATUS: "whether the system is running and whether anything needs him",
     Command.HELP: "what he can ask for",
 }

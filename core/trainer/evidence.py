@@ -156,9 +156,14 @@ SOURCES: dict[str, Source] = {
         url="https://bjsm.bmj.com/content/54/24/1451",
         says=(
             "Adults: 150 to 300 minutes of moderate aerobic activity a week, or 75 to 150"
-            " of vigorous, or a mix, and muscle strengthening on 2 or more days."
+            " of vigorous, or a mix, and muscle strengthening on 2 or more days. Moderate"
+            " activity is usually a 5 or 6 on a scale of perceived exertion from 0 to 10,"
+            " vigorous a 7 or 8. Bouts of any length count: the earlier minimum of 10"
+            " minutes was removed."
         ),
         read_as=ReadAs.FULL_TEXT,
+        # Read again for how effort is told and for the length of a bout.
+        read_on=date(2026, 12, 27),
     ),
     "garber_2011": Source(
         citation=(
@@ -406,6 +411,22 @@ RULES: dict[str, Rule] = {
         sources=("milanovic_2015",),
         ours="How large a base, and the shape of the intervals.",
     ),
+    "aerobic_effort": Rule(
+        does="Aerobic work is asked for at a moderate effort, told to him as 5 or 6 out"
+        " of 10 of how hard it feels. A block of any length counts toward the week.",
+        sources=("who_2020",),
+    ),
+    "session_share": Rule(
+        does="A quarter of the minutes of a session is kept for what follows the"
+        " lifting. Stretching takes at most a quarter of that, and aerobic work has the"
+        " rest. A session too short to give a quarter up is all lifting, and no aerobic"
+        " block is shorter than 5 minutes. Where the lifting cannot be cut to its share,"
+        " what follows gives way to it. He can say how many aerobic minutes he wants in a"
+        " session instead, and then the lifting gives them up, down to the least a session"
+        " needs.",
+        sources=(),
+        ours="All of it. No source says how a session should be divided.",
+    ),
     "concurrent": Rule(
         does="Aerobic work is not put in the same session as jumps and agility. With"
         " strength it may share a session, after the lifting.",
@@ -414,9 +435,11 @@ RULES: dict[str, Rule] = {
     ),
     "stretching": Rule(
         does="Static stretching rises to 8 minutes a week for each muscle that needs it,"
-        " at most 3 in one session, held without pain.",
+        " at most 3 in one session, in holds of 30 seconds, without pain. A muscle needs"
+        " it when he says it is tight, and no other is stretched.",
         sources=("ingram_2025", "garber_2011"),
-        ours="Where it starts and how fast it rises.",
+        ours="Where it starts and how fast it rises, and that he is the one who says"
+        " which muscles need it.",
     ),
     "full_range": Rule(
         does="Lifts are done through their full range, and the stretching is kept short.",

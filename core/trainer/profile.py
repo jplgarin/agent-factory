@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from core.trainer.models import MAX_FOCUS, Cycle, Profile, ProfilePatch, Shifts
+from core.trainer.models import MAX_FOCUS, MAX_TIGHT, Cycle, Profile, ProfilePatch, Shifts
 
 
 class Topic(StrEnum):
@@ -38,6 +38,12 @@ class Topic(StrEnum):
     ROUTINE = "routine"
     # A muscle group he asks to bring up.
     FOCUS = "focus"
+    # The aerobic minutes a week he does now.
+    AEROBIC = "aerobic_week_minutes"
+    # The most aerobic minutes he wants in a session.
+    AEROBIC_SESSION = "aerobic_session_minutes"
+    # A muscle he says is tight.
+    TIGHT = "tight"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +86,16 @@ _FIGURES = (
     # is made from them the moment they change.
     ("training_days", Topic.TRAINING_DAYS),
     ("routine", Topic.ROUTINE),
+    # Where his aerobic work starts from. More or less of it takes no limit away.
+    ("aerobic_week_minutes", Topic.AEROBIC),
+    # How a session of his is divided is how he likes to train.
+    ("aerobic_session_minutes", Topic.AEROBIC_SESSION),
+)
+# What he asks for a few of at a time: the field, what adds to it and what takes from
+# it, and how many it holds.
+_A_FEW = (
+    ("focus", "focus_add", "focus_remove", MAX_FOCUS, Topic.FOCUS),
+    ("tight", "tight_add", "tight_remove", MAX_TIGHT, Topic.TIGHT),
 )
 
 
@@ -162,16 +178,18 @@ def change(profile: Profile, patch: ProfilePatch) -> Change:
         took += [Said(Topic.EQUIPMENT, one) for one in added]
         took += [Said(Topic.EQUIPMENT, one, removed=True) for one in dropped]
 
-    # Rule `focus`: taken at once, as how he likes to train is. Two at most: a third
-    # takes the place of the one he asked for longest ago, and that is said.
-    before = list(profile.focus)
-    asked = [one for one in dict.fromkeys(patch.focus_add) if one not in before]
-    left = [one for one in before if one not in patch.focus_remove or one in patch.focus_add]
-    wanted = (*left, *asked)[-MAX_FOCUS:]
-    if wanted != profile.focus:
-        fields["focus"] = wanted
-        took += [Said(Topic.FOCUS, one) for one in wanted if one not in before]
-        took += [Said(Topic.FOCUS, one, removed=True) for one in before if one not in wanted]
+    # Rules `focus` and `stretching`: taken at once, as how he likes to train is. A few
+    # at most: one more takes the place of the one he asked for longest ago, and that
+    # is said.
+    for name, adds, removes, most, topic in _A_FEW:
+        before, add = list(getattr(profile, name)), getattr(patch, adds)
+        asked = [one for one in dict.fromkeys(add) if one not in before]
+        left = [one for one in before if one not in getattr(patch, removes) or one in add]
+        wanted = (*left, *asked)[-most:]
+        if wanted != getattr(profile, name):
+            fields[name] = wanted
+            took += [Said(topic, one) for one in wanted if one not in before]
+            took += [Said(topic, one, removed=True) for one in before if one not in wanted]
 
     held = list(profile.limitations)
     new = [one for one in dict.fromkeys(patch.limitations_add) if one not in held]

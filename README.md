@@ -60,8 +60,8 @@ his weight. A model with no tools turns a sentence into a form of numbers and fi
 and code checks it, decides what is kept and what waits for his yes, and seals it with the
 space's key. It writes in its own tables and can reach nothing else
 ([ADR 0009](docs/adr/0009-the-trainer-writes.md)). From what it knows of him, code makes the
-strength plan of his cycle and the session of each day, every rule resting on a named
-source or said to be ours. The plan is worked out each time and never stored, so when his
+plan of his cycle and the session of each day, lifting first and then aerobic work and
+stretching, every rule resting on a named source or said to be ours. The plan is worked out each time and never stored, so when his
 shifts change he says so once.
 
 Through the day it can also tell him **something worth knowing**

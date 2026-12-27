@@ -14,6 +14,7 @@ from datetime import date
 from decimal import Decimal
 
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES
+from core.trainer.conditioning import MODERATE, Conditioning, Follows
 from core.trainer.cycle import CycleDay, DayKind
 from core.trainer.exercises import BY_ID, Exercise, Pattern
 from core.trainer.log import Done, Proposal
@@ -30,6 +31,7 @@ from core.trainer.models import (
     Routine,
     Shifts,
     Side,
+    Tight,
 )
 from core.trainer.plan import (
     FOCUS_EXTRA_SETS,
@@ -42,6 +44,7 @@ from core.trainer.plan import (
 )
 from core.trainer.planning import CyclePlan
 from core.trainer.profile import Said, Topic
+from core.trainer.progression import CARDIO_AIM_MIN, STRETCH_HOLD_S
 from core.trainer.reading import Unclear
 from core.trainer.schedule import SHORTEST_SESSION_MIN
 
@@ -107,6 +110,9 @@ TOPICS = {
     Topic.TRAINING_DAYS: "días de entreno por ciclo",
     Topic.ROUTINE: "rutina",
     Topic.FOCUS: "prioridad",
+    Topic.AEROBIC: "cardio que haces ahora",
+    Topic.AEROBIC_SESSION: "cardio por sesión",
+    Topic.TIGHT: "estirar",
 }
 ROUTINES = {
     Routine.FULL_BODY: "cuerpo completo",
@@ -156,6 +162,17 @@ MUSCLES = {
     Muscle.GLUTES: "glúteos",
     Muscle.CALVES: "gemelos",
     Muscle.CORE: "abdomen",
+}
+TIGHT = {
+    Tight.HAMSTRINGS: "femorales",
+    Tight.HIP_FLEXORS: "flexores de cadera",
+    Tight.QUADS: "cuádriceps",
+    Tight.CALVES: "gemelos",
+    Tight.GLUTES: "glúteos",
+    Tight.ADDUCTORS: "aductores",
+    Tight.CHEST: "pecho",
+    Tight.SHOULDERS: "hombros",
+    Tight.LATS: "dorsales",
 }
 UNCLEAR = {
     Unclear.MINUTES: (
@@ -245,8 +262,8 @@ HELP: tuple[str, ...] = (
     "- deshacer: quita lo último que apuntaste, medidas o series",
     "- sí o no: responde a un cambio que te haya consultado",
     "También puedes contarme con tus palabras tu objetivo, tu material, tus minutos, tus"
-    " molestias y tus turnos, qué grupo muscular quieres mejorar, o que hoy solo tienes"
-    " 20 minutos.",
+    " molestias y tus turnos, qué grupo muscular quieres mejorar, cuánto cardio haces a la"
+    " semana, qué músculo notas corto, o que hoy solo tienes 20 minutos.",
     "Si algo cambia, dímelo y el plan se ajusta solo.",
 )
 
@@ -288,6 +305,19 @@ def minutes(count: int) -> str:
     return "no entrenas" if count == 0 else f"{count} minutos"
 
 
+def aerobic_now(count: int) -> str:
+    return "nada" if count == 0 else f"{count} minutos a la semana"
+
+
+def aerobic_a_session(count: int) -> str:
+    return "ninguno" if count == 0 else f"hasta {count} minutos"
+
+
+def listed(names: Sequence[str]) -> str:
+    """Names as they are said in a row: one, two and three."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " y " + names[-1]
+
+
 def measured(one: Measurement) -> str:
     side = SIDES.get(one.side) if one.side else None
     name = MEASURES[one.measure] + (f" ({side})" if side else "")
@@ -315,6 +345,12 @@ def said(one: Said) -> str:
         text = ROUTINES[value]
     elif isinstance(value, Muscle):
         text = MUSCLES[value]
+    elif isinstance(value, Tight):
+        text = TIGHT[value]
+    elif one.topic is Topic.AEROBIC and isinstance(value, int):
+        text = aerobic_now(value)
+    elif one.topic is Topic.AEROBIC_SESSION and isinstance(value, int):
+        text = aerobic_a_session(value)
     elif one.topic is Topic.HEIGHT:
         text = f"{value} cm"
     elif one.topic is Topic.TRAINING_DAYS:
@@ -341,8 +377,8 @@ def asking_lines(asking: Sequence[Said]) -> list[str]:
 
 
 def doubt_lines(doubtful: Sequence[Topic | Measure]) -> list[str]:
-    lines = [FOCUS_TWO] if Topic.FOCUS in doubtful else []
-    figures = [one for one in doubtful if one is not Topic.FOCUS]
+    lines = [told for topic, told in TOO_MANY.items() if topic in doubtful]
+    figures = [one for one in doubtful if one not in TOO_MANY]
     if not figures:
         return lines
     names = [MEASURES[one] if isinstance(one, Measure) else TOPICS[one] for one in figures]
@@ -393,6 +429,21 @@ def profile_lines(profile: Profile) -> list[str]:
             if profile.focus
             else []
         ),
+        *(
+            [f"- Cardio que haces ahora: {aerobic_now(profile.aerobic_week_minutes)}"]
+            if profile.aerobic_week_minutes is not None
+            else []
+        ),
+        *(
+            [f"- Cardio por sesión: {aerobic_a_session(profile.aerobic_session_minutes)}"]
+            if profile.aerobic_session_minutes is not None
+            else []
+        ),
+        *(
+            ["- Estirar: " + ", ".join(TIGHT[one] for one in profile.tight)]
+            if profile.tight
+            else []
+        ),
     ]
 
 
@@ -422,6 +473,9 @@ def today_lines(profile: Profile, today: date, where: CycleDay | None) -> list[s
 
 REST_DAY = "Hoy no toca entrenar: descansa."
 FOCUS_TWO = "Puedo dar prioridad a dos grupos musculares como mucho. Dime cuáles."
+TIGHT_THREE = "Puedo estirar tres músculos como mucho. Dime cuáles."
+# What he asked for more of than he can have at once, and what he is told.
+TOO_MANY = {Topic.FOCUS: FOCUS_TWO, Topic.TIGHT: TIGHT_THREE}
 # Rule `spacing`, as it is told: what the plan does about it and what that rests on.
 DAYS_RUNNING: tuple[str, ...] = (
     "Entrenas todo el cuerpo en días seguidos, así que cada día manda un movimiento distinto.",
@@ -532,20 +586,48 @@ def day_label(place: int, pattern: Cycle) -> str:
     return f"Día libre {place - pattern.work_days + 1}"
 
 
+def holds(count: int) -> str:
+    """So many holds of a stretch on each side."""
+    once = f"{STRETCH_HOLD_S} s por lado"
+    return once if count == 1 else f"{count} x {once}"
+
+
+def follows_lines(follows: Follows) -> list[str]:
+    """What follows the lifting in a session: rule `concurrent` puts the aerobic work
+    after it, and rule `aerobic_effort` says how hard."""
+    lines: list[str] = []
+    if follows.aerobic_min:
+        low, high = MODERATE
+        lines.append(
+            f"Después, cardio: {follows.aerobic_min} min a ritmo moderado, un {low} o {high}"
+            " sobre 10. Vale correr, bici, remo o elíptica."
+        )
+    if follows.stretches:
+        names = listed([TIGHT[one.muscle] for one in follows.stretches])
+        lines.append(
+            f"Para acabar, estira sin dolor: {names}, {holds(follows.stretches[0].holds)}."
+        )
+    return lines
+
+
 def session_lines(
     session: Session,
     *,
     cut_to: int | None = None,
     found: Mapping[str, Proposal] | None = None,
+    follows: Follows | None = None,
 ) -> list[str]:
     """One session, an exercise to a line. Under it, what he did of it last and the load
-    for today, or the one thing to keep in mind while he has not done it yet.
+    for today, or the one thing to keep in mind while he has not done it yet. Then what
+    follows the lifting.
     `cut_to`: the minutes he has today, when the session was cut to them."""
-    name = KINDS[session.kind]
-    lines = [f"Sesión de hoy: {name}, {session.minutes} minutos."]
+    name, after = KINDS[session.kind], follows or Follows()
+    whole = session.minutes + after.minutes
+    lifting = f", {session.minutes} de fuerza" if after.minutes else ""
+    lines = [f"Sesión de hoy: {name}, {whole} minutos{lifting}."]
     if cut_to is not None:
-        lines = [f"Sesión de hoy, recortada: {name}, {session.minutes} minutos."]
-        if session.minutes > cut_to:
+        lines = [f"Sesión de hoy, recortada: {name}, {whole} minutos{lifting}."]
+        if whole > cut_to:
             lines.append("Menos que esto no merece la pena: haz lo que te dé tiempo, por orden.")
     for number, slot in enumerate(session.slots, start=1):
         unit = " s" if slot.exercise.hold else ""
@@ -557,7 +639,7 @@ def session_lines(
         lines.append(
             f"· {slot.exercise.cue}" if before is None else last_time(slot.exercise, before)
         )
-    return [*lines, LEGEND, LOG_HINT]
+    return [*lines, *follows_lines(after), LEGEND, LOG_HINT]
 
 
 def _named(notes: Sequence[Note], kind: NoteKind) -> list[Note]:
@@ -594,9 +676,74 @@ def note_lines(plan: StrengthPlan) -> list[str]:
     return lines
 
 
+def aerobic_lines(after: Conditioning) -> list[str]:
+    """The aerobic work of his cycle: how much follows the lifting, where it is going,
+    and what his sessions cannot hold. Rules `cardio_target` and `cardio_progression`."""
+    blocks = sorted({one.aerobic_min for one in after.sessions if one.aerobic_min})
+    wanted = after.wishes.aerobic
+    if not blocks and wanted == 0:
+        return [NO_AEROBIC]
+    if not blocks:
+        return ["Cardio: no cabe en sesiones tan cortas. Con más minutos lo añado."]
+    each = f"{blocks[0]} min" if len(blocks) == 1 else f"de {blocks[0]} a {blocks[-1]} min"
+    lines = [
+        f"Cardio: {each} después de las pesas, a ritmo moderado. Unos {after.held_week} min"
+        " semanales."
+    ]
+    if after.held_week >= CARDIO_AIM_MIN or (after.asked_week >= CARDIO_AIM_MIN and not after.full):
+        # Everything the rule asks for is in his sessions, give or take a minute lost to
+        # whole minutes, and it asks for no more than this.
+        return [
+            *lines,
+            f"Con eso estás en los {CARDIO_AIM_MIN} min semanales que recomienda la OMS.",
+        ]
+    if after.full and wanted is not None:
+        return [
+            *lines,
+            f"Es el tope por sesión que me has pedido. La OMS recomienda {CARDIO_AIM_MIN} min"
+            " semanales.",
+        ]
+    if after.full:
+        # The quarter is ours, so he is told that it is his to change, and what it costs.
+        return [
+            *lines,
+            f"Es el cuarto de la sesión que le toca. La OMS recomienda {CARDIO_AIM_MIN} min"
+            " semanales.",
+            MORE_AEROBIC,
+        ]
+    lines.append(
+        f"Sube un 10 % cada ciclo que entrenes, hacia los {CARDIO_AIM_MIN} min semanales que"
+        " recomienda la OMS."
+    )
+    if after.start_assumed:
+        lines.append("Parto de cero: si ya haces cardio, dime cuántos minutos a la semana.")
+    return lines
+
+
+NO_AEROBIC = "Cardio: ninguno en las sesiones, como has pedido."
+MORE_AEROBIC = "Si quieres más, dime cuántos minutos de cardio por sesión: saldrán de la fuerza."
+NO_STRETCHING = "Estiramientos: ninguno. Si notas algún músculo corto, dímelo y lo añado al final."
+
+
+def stretch_lines(after: Conditioning) -> list[str]:
+    """The stretching of his cycle. Rule `stretching`: only the muscles he says are
+    tight."""
+    tight = after.wishes.tight
+    if not tight:
+        return [NO_STRETCHING]
+    names = listed([TIGHT[one] for one in tight])
+    done = {one.stretches for one in after.sessions}
+    if done <= {()}:
+        return [f"Estiramientos: {names} no caben en sesiones tan cortas. Con más minutos, sí."]
+    if len(done) == 1 and len(after.sessions[0].stretches) == len(tight):
+        each = holds(after.sessions[0].stretches[0].holds)
+        return [f"Estiramientos al final de cada sesión: {names}, {each}."]
+    return [f"Estiramientos al final: {names}, los que quepan en cada sesión, por turnos."]
+
+
 def plan_lines(profile: Profile, plan: CyclePlan, *, cycles_done: int = 0) -> list[str]:
     """The plan of his cycle: the routine, which day holds which session, what did not
-    fit, and what it starts from."""
+    fit, what it starts from, and what follows the lifting."""
     if profile.cycle is None:
         return []
     strength, where = plan.strength, plan.placement
@@ -610,14 +757,18 @@ def plan_lines(profile: Profile, plan: CyclePlan, *, cycles_done: int = 0) -> li
         groups = " y ".join(MUSCLES[one] for one in profile.focus)
         more = strength.aim + FOCUS_EXTRA_SETS
         lines.append(f"Prioridad: {groups}, con unas {more} series semanales.")
-    for place, session in zip(where.days, strength.sessions, strict=True):
+    after = plan.conditioning
+    for place, session, follows in zip(where.days, strength.sessions, after.sessions, strict=True):
         label, kind = day_label(place, profile.cycle), KINDS[session.kind]
-        lines.append(f"- {label}: {kind}, {session.minutes} min")
+        lifting = f", {session.minutes} de fuerza" if follows.minutes else ""
+        lines.append(f"- {label}: {kind}, {session.minutes + follows.minutes} min{lifting}")
     lines += note_lines(strength)
     aim = f"unas {strength.aim} series semanales por grupo, a 1-3 repeticiones del fallo."
     cycles = "1 ciclo entrenado" if cycles_done == 1 else f"{cycles_done} ciclos entrenados"
     lines += [
         f"Llevas {cycles}: ahora van {aim}" if cycles_done else f"Parte de {aim}",
+        *aerobic_lines(after),
+        *stretch_lines(after),
         "Escribe hoy para ver la sesión de hoy.",
         "Si prefieres otra rutina, pídela: cuerpo completo, torso y pierna, o empuje, tirón y"
         " pierna.",
