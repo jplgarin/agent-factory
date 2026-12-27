@@ -54,6 +54,10 @@ How to fill it in:
   cycling, swimming, brisk walking. "corro una hora a la semana" is 60, and "no hago
   nada de cardio" is 0. Fill it in only when he gives the figure or says he does none.
   Lifting weights is not aerobic work.
+- `aerobic_session_minutes` is the aerobic minutes he asks to have in one session of
+  his from now on: "quiero 40 minutos de cardio por sesión" is 40, and "no quiero cardio
+  en mis sesiones" is 0. It is what he asks for, where `aerobic_week_minutes` is what
+  he already does. "Quiero más cardio" with no figure is neither.
 - `sets` is what he says he did in a session, an exercise at a time: which exercise,
   the kilos, and the repetitions of each set in order. "press de banca 60 kg 8 8 7" is
   `bench_press`, 60 and [8, 8, 7]. The exercise is one of the names the form lists. When

@@ -6,11 +6,14 @@ the rest. Both start low and rise with the cycles he trains in, by the rules of
 core/trainer/progression.py, until his sessions have no more room. What does not fit is
 counted and told, and never squeezed in.
 
+The quarter is ours, so it is his to change: he can say how many aerobic minutes he
+wants in a session, more or fewer or none, and the lifting has what that leaves.
+
 Nothing here is kept. It is worked out from his profile each time, as the lifting is.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from core.trainer.models import DAYS_IN_A_WEEK, Tight
 from core.trainer.progression import STRETCH_HOLD_S, cardio_minutes, stretch_holds
@@ -55,6 +58,18 @@ class Follows:
 
 
 @dataclass(frozen=True, slots=True)
+class Wishes:
+    """What he has said of what follows the lifting, with what the rule makes of it."""
+
+    # The most aerobic minutes he wants in a session. None while he has not said, and
+    # then it is what the share that is kept leaves.
+    aerobic: int | None = None
+    tight: tuple[Tight, ...] = ()
+    # The holds the rule gives each tight muscle in a session.
+    holds: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class Conditioning:
     """The aerobic work and the stretching of a cycle, a session at a time.
 
@@ -68,20 +83,26 @@ class Conditioning:
     held_week: int = field(compare=False)
     # No session has room for a minute more.
     full: bool = field(compare=False)
-    tight: tuple[Tight, ...] = field(compare=False)
-    # The holds the rule gives each tight muscle in a session.
-    holds: int = field(compare=False)
+    wishes: Wishes = field(compare=False)
     # He has not said how much he does now, so it starts as for somebody who does none.
     start_assumed: bool = field(compare=False)
 
-    def cut(self, index: int, room: int) -> Follows:
-        """What follows the lifting of a session on a day that leaves it only this many
-        minutes: never more than was planned."""
-        planned = self.sessions[index]
-        stretched = _stretches(room, self.tight, self.holds, turn=index)
+    def held(self, left: Sequence[int], *, cycle_days: int) -> "Conditioning":
+        """The same, with each session held to the minutes its lifting leaves. Whether
+        the sessions are full is still told by the room he gave them, not by this."""
+        sessions = tuple(held_to(one, room) for one, room in zip(self.sessions, left, strict=True))
+        a_cycle = sum(one.aerobic_min for one in sessions)
+        return replace(
+            self, sessions=sessions, held_week=a_cycle * DAYS_IN_A_WEEK // max(cycle_days, 1)
+        )
+
+    def cut(self, index: int, minutes: int) -> Follows:
+        """What follows the lifting of a session on a day he has only these minutes:
+        what a day that short holds, and never more than was planned."""
+        planned, today = self.sessions[index], most(minutes, self.wishes, turn=index)
         return Follows(
-            aerobic_min=_block(min(planned.aerobic_min, _left(room, stretched))),
-            stretches=stretched,
+            aerobic_min=_block(min(planned.aerobic_min, today.aerobic_min)),
+            stretches=today.stretches,
         )
 
 
@@ -118,9 +139,41 @@ def _stretches(room: int, tight: Sequence[Tight], holds: int, *, turn: int) -> t
     return tuple(Stretch(muscle, 1) for muscle in in_turn[:fit])
 
 
-def _left(room: int, stretched: Sequence[Stretch]) -> int:
-    """The minutes left for aerobic work once the stretching has its part."""
-    return max(room - Follows(stretches=tuple(stretched)).stretch_min, 0)
+def wishes(
+    *,
+    aerobic: int | None,
+    tight: Sequence[Tight],
+    sessions: int,
+    cycle_days: int,
+    cycles_done: int = 0,
+) -> Wishes:
+    """What he has said, with the holds rule `stretching` gives a tight muscle in each of
+    so many sessions this far into the plan."""
+    named = tuple(tight)
+    holds = stretch_holds(cycles_done, sessions=sessions, cycle_days=cycle_days) if named else 0
+    return Wishes(aerobic=aerobic, tight=named, holds=holds)
+
+
+def most(minutes: int, asked: Wishes, *, turn: int = 0) -> Follows:
+    """The most that follows the lifting in a session of so many minutes: its stretches,
+    and the room there is for aerobic work. The lifting is planned for the rest."""
+    share = kept(minutes)
+    stretched = _stretches(share, asked.tight, asked.holds, turn=turn)
+    stretching = Follows(stretches=stretched).stretch_min
+    if asked.aerobic is None:
+        room = share - stretching
+    else:
+        # He said how much. The lifting gives it up, down to the least a session needs.
+        room = min(asked.aerobic, minutes - SHORTEST_SESSION_MIN - stretching)
+    return Follows(aerobic_min=_block(max(room, 0)), stretches=stretched)
+
+
+def held_to(follows: Follows, room: int) -> Follows:
+    """What follows the lifting, held to the minutes the lifting leaves. The aerobic work
+    gives way first, and the stretching when not even that is enough."""
+    stretched = follows.stretches if follows.stretch_min <= room else ()
+    left = room - Follows(stretches=stretched).stretch_min
+    return Follows(aerobic_min=_block(max(min(follows.aerobic_min, left), 0)), stretches=stretched)
 
 
 def _spread(total: int, rooms: Sequence[int]) -> list[int]:
@@ -141,32 +194,27 @@ def _spread(total: int, rooms: Sequence[int]) -> list[int]:
 
 
 def conditioning(
-    rooms: Sequence[int],
+    rooms: Sequence[Follows],
     *,
     cycle_days: int,
     now_a_week: int | None,
-    tight: Sequence[Tight] = (),
+    asked: Wishes | None = None,
     cycles_done: int = 0,
 ) -> Conditioning:
-    """What follows the lifting in each session of his cycle. `rooms` are the minutes
-    each session has for it, in order: what `kept` gives of the minutes he has, or less
-    where the lifting could not be cut to its share. `now_a_week` is the aerobic work he
-    did before the plan, or None if he has not said."""
-    count, wanted = len(rooms), tuple(tight)
-    asked = cardio_minutes(now_a_week or 0, cycles_done)
-    holds = stretch_holds(cycles_done, sessions=count, cycle_days=cycle_days) if wanted else 0
-    stretched = [_stretches(one, wanted, holds, turn=turn) for turn, one in enumerate(rooms)]
-    left = [_block(_left(one, done)) for one, done in zip(rooms, stretched, strict=True)]
-    given = [_block(one) for one in _spread(asked * cycle_days // DAYS_IN_A_WEEK, left)]
+    """What follows the lifting in each session of his cycle. `rooms` are the most each
+    session holds, in order, as `most` gives it. `now_a_week` is the aerobic work he did
+    before the plan, or None if he has not said."""
+    week = cardio_minutes(now_a_week or 0, cycles_done)
+    left = [one.aerobic_min for one in rooms]
+    given = [_block(one) for one in _spread(week * cycle_days // DAYS_IN_A_WEEK, left)]
     return Conditioning(
         sessions=tuple(
-            Follows(aerobic_min=aerobic, stretches=done)
-            for aerobic, done in zip(given, stretched, strict=True)
+            Follows(aerobic_min=aerobic, stretches=one.stretches)
+            for aerobic, one in zip(given, rooms, strict=True)
         ),
-        asked_week=asked,
+        asked_week=week,
         held_week=sum(given) * DAYS_IN_A_WEEK // max(cycle_days, 1),
         full=given == left,
+        wishes=asked or Wishes(),
         start_assumed=now_a_week is None,
-        tight=wanted,
-        holds=holds,
     )

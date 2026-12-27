@@ -338,7 +338,17 @@ def test_the_aerobic_work_he_does_now_is_taken_at_once_every_time() -> None:
     more = change(first.now, ProfilePatch(aerobic_week_minutes=120))
     assert more.asks is None
     assert more.now.aerobic_week_minutes == 120
-    # Neither is something the plan waits for: it is made without them.
-    assert missing(FULL) == missing(more.now) == ()
+    # How much of it he wants in a session is how he likes to train: at once as well,
+    # up or down, and none is an answer.
+    wants = change(more.now, ProfilePatch(aerobic_session_minutes=45))
+    assert wants.asks is None
+    assert wants.took == (Said(Topic.AEROBIC_SESSION, 45),)
+    assert wants.now.aerobic_week_minutes == 120
+    none = change(wants.now, ProfilePatch(aerobic_session_minutes=0))
+    assert none.asks is None
+    assert none.now.aerobic_session_minutes == 0
+    # None of them is something the plan waits for: it is made without them.
+    assert missing(FULL) == missing(more.now) == missing(none.now) == ()
     assert Topic.AEROBIC not in ASKED_IN_ORDER
+    assert Topic.AEROBIC_SESSION not in ASKED_IN_ORDER
     assert Topic.TIGHT not in ASKED_IN_ORDER

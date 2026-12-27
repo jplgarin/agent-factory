@@ -40,6 +40,8 @@ class Topic(StrEnum):
     FOCUS = "focus"
     # The aerobic minutes a week he does now.
     AEROBIC = "aerobic_week_minutes"
+    # The most aerobic minutes he wants in a session.
+    AEROBIC_SESSION = "aerobic_session_minutes"
     # A muscle he says is tight.
     TIGHT = "tight"
 
@@ -86,6 +88,8 @@ _FIGURES = (
     ("routine", Topic.ROUTINE),
     # Where his aerobic work starts from. More or less of it takes no limit away.
     ("aerobic_week_minutes", Topic.AEROBIC),
+    # How a session of his is divided is how he likes to train.
+    ("aerobic_session_minutes", Topic.AEROBIC_SESSION),
 )
 # What he asks for a few of at a time: the field, what adds to it and what takes from
 # it, and how many it holds.

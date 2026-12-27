@@ -11,10 +11,19 @@ left. Where it cannot be cut that far, what follows gives way to it, so the only
 that runs past the time he has is one whose lifting alone does, and the plan names it.
 """
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date
 
-from core.trainer.conditioning import Conditioning, Follows, conditioning, kept, lifting
+from core.trainer.conditioning import (
+    Conditioning,
+    Follows,
+    Wishes,
+    conditioning,
+    held_to,
+    most,
+    wishes,
+)
 from core.trainer.models import Profile, Routine
 from core.trainer.plan import Brief, Session, Split, StrengthPlan, shortened, strength_plan
 from core.trainer.profile import Topic, missing
@@ -54,18 +63,26 @@ class CyclePlan:
         """The session of a day of the cycle and what follows it, on a day he has only
         these minutes. `day` holds a session."""
         index = self.placement.days.index(day)
-        follows = self.conditioning.cut(index, kept(minutes))
+        follows = self.conditioning.cut(index, minutes)
         session = shortened(self.strength.sessions[index], minutes - follows.minutes)
-        if session.minutes + follows.minutes > minutes:
-            # The lifting could not be cut that far, so what follows gives way to it.
-            follows = self.conditioning.cut(index, _after(minutes, session))
-        return session, follows
+        # Where the lifting could not be cut that far, what follows gives way to it.
+        return session, held_to(follows, max(minutes - session.minutes, 0))
 
 
-def _after(minutes: int, session: Session) -> int:
-    """The minutes a session leaves for what follows its lifting: the share that is kept
-    for it, or what the lifting leaves when it could not be cut to its own share."""
-    return min(kept(minutes), max(minutes - session.minutes, 0))
+def _kept(
+    minutes: Sequence[int], asked: Wishes, rooms: Sequence[Follows], first: Conditioning
+) -> list[int]:
+    """The minutes each session keeps from the lifting. With no wish of his it is the
+    share, whatever of it is in use, so the lifting stays the same from cycle to cycle.
+    When he has asked for more aerobic work than the share holds, the lifting gives its
+    minutes up only as that work comes to need them, and never more than he asked for."""
+    shares = [
+        most(one, replace(asked, aerobic=None), turn=turn) for turn, one in enumerate(minutes)
+    ]
+    return [
+        min(room.minutes, max(share.minutes, planned.minutes))
+        for room, share, planned in zip(rooms, shares, first.sessions, strict=True)
+    ]
 
 
 def lacks(profile: Profile) -> tuple[Topic, ...]:
@@ -99,12 +116,32 @@ def cycle_plan(profile: Profile, *, cycles_done: int = 0) -> CyclePlan | None:
         off_minutes=profile.off_day_minutes,
         wanted=profile.training_days,
     )
+    asked = wishes(
+        aerobic=profile.aerobic_session_minutes,
+        tight=profile.tight,
+        sessions=len(where.days),
+        cycle_days=where.length,
+        cycles_done=cycles_done,
+    )
+    rooms = [most(minutes, asked, turn=turn) for turn, minutes in enumerate(where.minutes)]
+    following = conditioning(
+        rooms,
+        cycle_days=where.length,
+        now_a_week=profile.aerobic_week_minutes,
+        asked=asked,
+        cycles_done=cycles_done,
+    )
     brief = Brief(
         goal=profile.goal,
         experience=profile.experience,
         equipment=frozenset(profile.equipment),
         sore=frozenset(one.area for one in profile.limitations),
-        minutes=tuple(lifting(one) for one in where.minutes),
+        minutes=tuple(
+            minutes - kept
+            for minutes, kept in zip(
+                where.minutes, _kept(where.minutes, asked, rooms, following), strict=True
+            )
+        ),
         cycle_days=where.length,
         split=Split.AUTO if profile.routine is None else _SPLITS[profile.routine],
         back_to_back=where.back_to_back,
@@ -115,15 +152,13 @@ def cycle_plan(profile: Profile, *, cycles_done: int = 0) -> CyclePlan | None:
     return CyclePlan(
         placement=where,
         strength=strength,
-        conditioning=conditioning(
+        # Where the lifting could not be cut to its part, what follows gives way.
+        conditioning=following.held(
             [
-                _after(minutes, session)
+                max(minutes - session.minutes, 0)
                 for minutes, session in zip(where.minutes, strength.sessions, strict=True)
             ],
             cycle_days=where.length,
-            now_a_week=profile.aerobic_week_minutes,
-            tight=profile.tight,
-            cycles_done=cycles_done,
         ),
         chosen_for_him=profile.routine is None,
     )

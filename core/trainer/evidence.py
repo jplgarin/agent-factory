@@ -421,7 +421,9 @@ RULES: dict[str, Rule] = {
         " lifting. Stretching takes at most a quarter of that, and aerobic work has the"
         " rest. A session too short to give a quarter up is all lifting, and no aerobic"
         " block is shorter than 5 minutes. Where the lifting cannot be cut to its share,"
-        " what follows gives way to it.",
+        " what follows gives way to it. He can say how many aerobic minutes he wants in a"
+        " session instead, and then the lifting gives them up, down to the least a session"
+        " needs.",
         sources=(),
         ours="All of it. No source says how a session should be divided.",
     ),

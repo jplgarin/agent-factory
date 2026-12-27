@@ -138,6 +138,7 @@ class ProfileRead(_Read):
     focus_add: tuple[Muscle, ...]
     focus_remove: tuple[Muscle, ...]
     aerobic_week_minutes: int | None
+    aerobic_session_minutes: int | None
     tight_add: tuple[Tight, ...]
     tight_remove: tuple[Tight, ...]
 
@@ -277,6 +278,9 @@ def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[To
         aerobic_week_minutes=within(
             read.aerobic_week_minutes, 0, MAX_AEROBIC_WEEK_MIN, Topic.AEROBIC
         ),
+        aerobic_session_minutes=within(
+            read.aerobic_session_minutes, 0, MAX_MINUTES, Topic.AEROBIC_SESSION
+        ),
         tight_add=tight,
         tight_remove=tuple(dict.fromkeys(read.tight_remove)),
     )
@@ -392,7 +396,11 @@ def trainer_brief(
             " alarm: true only if he reports chest pain or pressure, fainting, or not being"
             " able to breathe.",
             "profile.goal: what he wants from training. recomposition is losing fat and"
-            " gaining muscle at once. fitness is general health and being in shape.",
+            " gaining muscle at once. fitness is general health and being in shape."
+            " profile.aerobic_week_minutes: the minutes of aerobic work (running, cycling,"
+            " swimming, brisk walking) he does in a week now, and only if he gives the"
+            " figure. Zero if he says he does none. profile.aerobic_session_minutes: the"
+            " aerobic minutes he asks to have in one session of his. Zero if he wants none.",
             "profile.equipment_add: what he has to train with. bodyweight means he says he"
             " has no equipment. gym means a gym with everything.",
             "profile.work_day_minutes and off_day_minutes: how many minutes he can train on"
@@ -415,10 +423,7 @@ def trainer_brief(
             " profile.tight_remove: one he no longer wants stretched.",
             "profile.training_days: on how many days of a cycle he wants to train."
             " profile.routine: only if he asks for one by name: full_body (every day the"
-            " whole body), push_pull_legs, or upper_lower. Otherwise unsaid."
-            " profile.aerobic_week_minutes: the minutes of aerobic work (running, cycling,"
-            " swimming, brisk walking) he does in a week now, and only if he gives the"
-            " figure. Zero if he says he does none.",
+            " whole body), push_pull_legs, or upper_lower. Otherwise unsaid.",
             "minutes_today: only if he says how many minutes he has today, as something"
             " about today and not about his days in general. Zero if he says he cannot"
             " train today.",

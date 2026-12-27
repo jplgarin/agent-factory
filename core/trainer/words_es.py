@@ -111,6 +111,7 @@ TOPICS = {
     Topic.ROUTINE: "rutina",
     Topic.FOCUS: "prioridad",
     Topic.AEROBIC: "cardio que haces ahora",
+    Topic.AEROBIC_SESSION: "cardio por sesión",
     Topic.TIGHT: "estirar",
 }
 ROUTINES = {
@@ -308,6 +309,10 @@ def aerobic_now(count: int) -> str:
     return "nada" if count == 0 else f"{count} minutos a la semana"
 
 
+def aerobic_a_session(count: int) -> str:
+    return "ninguno" if count == 0 else f"hasta {count} minutos"
+
+
 def listed(names: Sequence[str]) -> str:
     """Names as they are said in a row: one, two and three."""
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " y " + names[-1]
@@ -344,6 +349,8 @@ def said(one: Said) -> str:
         text = TIGHT[value]
     elif one.topic is Topic.AEROBIC and isinstance(value, int):
         text = aerobic_now(value)
+    elif one.topic is Topic.AEROBIC_SESSION and isinstance(value, int):
+        text = aerobic_a_session(value)
     elif one.topic is Topic.HEIGHT:
         text = f"{value} cm"
     elif one.topic is Topic.TRAINING_DAYS:
@@ -425,6 +432,11 @@ def profile_lines(profile: Profile) -> list[str]:
         *(
             [f"- Cardio que haces ahora: {aerobic_now(profile.aerobic_week_minutes)}"]
             if profile.aerobic_week_minutes is not None
+            else []
+        ),
+        *(
+            [f"- Cardio por sesión: {aerobic_a_session(profile.aerobic_session_minutes)}"]
+            if profile.aerobic_session_minutes is not None
             else []
         ),
         *(
@@ -668,6 +680,9 @@ def aerobic_lines(after: Conditioning) -> list[str]:
     """The aerobic work of his cycle: how much follows the lifting, where it is going,
     and what his sessions cannot hold. Rules `cardio_target` and `cardio_progression`."""
     blocks = sorted({one.aerobic_min for one in after.sessions if one.aerobic_min})
+    wanted = after.wishes.aerobic
+    if not blocks and wanted == 0:
+        return [NO_AEROBIC]
     if not blocks:
         return ["Cardio: no cabe en sesiones tan cortas. Con más minutos lo añado."]
     each = f"{blocks[0]} min" if len(blocks) == 1 else f"de {blocks[0]} a {blocks[-1]} min"
@@ -682,11 +697,19 @@ def aerobic_lines(after: Conditioning) -> list[str]:
             *lines,
             f"Con eso estás en los {CARDIO_AIM_MIN} min semanales que recomienda la OMS.",
         ]
-    if after.full:
+    if after.full and wanted is not None:
         return [
             *lines,
-            f"En tus sesiones no cabe más. La OMS recomienda {CARDIO_AIM_MIN} min semanales: el"
-            " resto, otros días, aún no lo planifico.",
+            f"Es el tope por sesión que me has pedido. La OMS recomienda {CARDIO_AIM_MIN} min"
+            " semanales.",
+        ]
+    if after.full:
+        # The quarter is ours, so he is told that it is his to change, and what it costs.
+        return [
+            *lines,
+            f"Es el cuarto de la sesión que le toca. La OMS recomienda {CARDIO_AIM_MIN} min"
+            " semanales.",
+            MORE_AEROBIC,
         ]
     lines.append(
         f"Sube un 10 % cada ciclo que entrenes, hacia los {CARDIO_AIM_MIN} min semanales que"
@@ -697,19 +720,22 @@ def aerobic_lines(after: Conditioning) -> list[str]:
     return lines
 
 
+NO_AEROBIC = "Cardio: ninguno en las sesiones, como has pedido."
+MORE_AEROBIC = "Si quieres más, dime cuántos minutos de cardio por sesión: saldrán de la fuerza."
 NO_STRETCHING = "Estiramientos: ninguno. Si notas algún músculo corto, dímelo y lo añado al final."
 
 
 def stretch_lines(after: Conditioning) -> list[str]:
     """The stretching of his cycle. Rule `stretching`: only the muscles he says are
     tight."""
-    if not after.tight:
+    tight = after.wishes.tight
+    if not tight:
         return [NO_STRETCHING]
-    names = listed([TIGHT[one] for one in after.tight])
+    names = listed([TIGHT[one] for one in tight])
     done = {one.stretches for one in after.sessions}
     if done <= {()}:
         return [f"Estiramientos: {names} no caben en sesiones tan cortas. Con más minutos, sí."]
-    if len(done) == 1 and len(after.sessions[0].stretches) == len(after.tight):
+    if len(done) == 1 and len(after.sessions[0].stretches) == len(tight):
         each = holds(after.sessions[0].stretches[0].holds)
         return [f"Estiramientos al final de cada sesión: {names}, {each}."]
     return [f"Estiramientos al final: {names}, los que quepan en cada sesión, por turnos."]

@@ -166,6 +166,9 @@ class Profile(_Model):
     # The aerobic minutes a week he did before the plan. Zero is an answer, and empty
     # means he has not said.
     aerobic_week_minutes: int | None = Field(default=None, ge=0, le=MAX_AEROBIC_WEEK_MIN)
+    # The most aerobic minutes he wants in a session, in place of the share that is kept
+    # for them. Zero is an answer: none.
+    aerobic_session_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
     # The muscles he says are tight, the one he named last at the end.
     tight: tuple[Tight, ...] = Field(default=(), max_length=MAX_TIGHT)
 
@@ -198,5 +201,6 @@ class ProfilePatch(_Model):
     focus_add: tuple[Muscle, ...] = Field(default=(), max_length=len(Muscle))
     focus_remove: tuple[Muscle, ...] = Field(default=(), max_length=len(Muscle))
     aerobic_week_minutes: int | None = Field(default=None, ge=0, le=MAX_AEROBIC_WEEK_MIN)
+    aerobic_session_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
     tight_add: tuple[Tight, ...] = Field(default=(), max_length=len(Tight))
     tight_remove: tuple[Tight, ...] = Field(default=(), max_length=len(Tight))

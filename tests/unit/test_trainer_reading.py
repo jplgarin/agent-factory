@@ -15,6 +15,7 @@ from core.trainer.exercises import BY_ID, LIBRARY
 from core.trainer.log import MAX_EXERCISES_REPORTED, Done
 from core.trainer.measures import Measure
 from core.trainer.models import (
+    MAX_MINUTES,
     Area,
     Equipment,
     Goal,
@@ -63,6 +64,7 @@ NOTHING_OF_HIM: dict[str, Any] = {
     "focus_add": [],
     "focus_remove": [],
     "aerobic_week_minutes": None,
+    "aerobic_session_minutes": None,
     "tight_add": [],
     "tight_remove": [],
 }
@@ -238,6 +240,18 @@ def test_the_aerobic_work_he_does_now_is_read_and_zero_is_an_answer() -> None:
         assert got.doubtful == (Topic.AEROBIC,)
 
 
+def test_the_aerobic_minutes_he_wants_in_a_session_are_read_apart_from_what_he_does() -> None:
+    got = read({"aerobic_session_minutes": 45})
+    assert got.patch == ProfilePatch(aerobic_session_minutes=45)
+    assert read({"aerobic_session_minutes": 0}).patch == ProfilePatch(aerobic_session_minutes=0)
+    both = read({"aerobic_session_minutes": 40, "aerobic_week_minutes": 60})
+    assert both.patch == ProfilePatch(aerobic_session_minutes=40, aerobic_week_minutes=60)
+    for wrong in (-1, MAX_MINUTES + 1):
+        got = read({"aerobic_session_minutes": wrong})
+        assert got.patch is None
+        assert got.doubtful == (Topic.AEROBIC_SESSION,)
+
+
 def test_sets_he_did_are_read_an_exercise_at_a_time_and_every_number_is_checked() -> None:
     bench = {"exercise": "bench_press", "load_kg": 62.5, "reps": [8, 8, 7]}
     held = {"exercise": "plank", "load_kg": 0, "reps": [45, 40]}
@@ -291,6 +305,7 @@ def test_the_brief_holds_whatever_is_known_of_him_at_once() -> None:
     assert len(bare.constraints) == 15
     assert "profile.tight_add" in told
     assert "profile.aerobic_week_minutes" in told
+    assert "profile.aerobic_session_minutes" in told
 
 
 def test_the_reader_is_told_the_exercises_of_his_day_from_code() -> None:

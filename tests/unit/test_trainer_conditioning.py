@@ -3,7 +3,6 @@ kept for them, rising with the cycles he trains in and never past the time he ha
 (docs/TRAINER.md)."""
 
 from datetime import date
-from typing import Any
 
 import pytest
 
@@ -16,9 +15,13 @@ from core.trainer.conditioning import (
     Conditioning,
     Follows,
     Stretch,
+    Wishes,
     conditioning,
+    held_to,
     kept,
     lifting,
+    most,
+    wishes,
 )
 from core.trainer.models import (
     MAX_MINUTES,
@@ -56,10 +59,31 @@ FOUR_OF_90 = (90, 90, 90, 90)
 TWO_TIGHT = (Tight.HAMSTRINGS, Tight.HIP_FLEXORS)
 
 
-def following(minutes: tuple[int, ...], **known: Any) -> Conditioning:
+def following(
+    minutes: tuple[int, ...],
+    *,
+    cycle_days: int,
+    now_a_week: int | None,
+    tight: tuple[Tight, ...] = (),
+    aerobic: int | None = None,
+    cycles_done: int = 0,
+) -> Conditioning:
     """What follows the lifting in sessions of so many minutes, each with the room that
-    is kept of them."""
-    return conditioning([kept(one) for one in minutes], **known)
+    is kept of them, before any lifting is planned."""
+    asked = wishes(
+        aerobic=aerobic,
+        tight=tight,
+        sessions=len(minutes),
+        cycle_days=cycle_days,
+        cycles_done=cycles_done,
+    )
+    return conditioning(
+        [most(one, asked, turn=turn) for turn, one in enumerate(minutes)],
+        cycle_days=cycle_days,
+        now_a_week=now_a_week,
+        asked=asked,
+        cycles_done=cycles_done,
+    )
 
 
 def of_him(cycles_done: int = 0, **changed: object) -> tuple[list[int], list[Follows]]:
@@ -278,6 +302,70 @@ def test_where_the_lifting_cannot_be_cut_to_its_share_what_follows_gives_way() -
     lifted, after = of_him(off_day_minutes=60, aerobic_week_minutes=200)
     assert all(minutes <= lifting(60) for minutes in lifted)
     assert [follows.aerobic_min for follows in after] == [kept(60)] * 4
+
+
+def test_he_can_say_how_many_aerobic_minutes_he_wants_in_a_session() -> None:
+    usual = most(120, Wishes())
+    assert (usual.aerobic_min, usual.minutes) == (kept(120), kept(120)) == (30, 30)
+    # More than the share, fewer, or none: it is what he said.
+    assert most(120, Wishes(aerobic=45)).aerobic_min == 45
+    assert most(120, Wishes(aerobic=10)).aerobic_min == 10
+    assert most(120, Wishes(aerobic=0)) == Follows()
+    # The stretching is on top of it, and is what it would have been.
+    tight = Wishes(aerobic=45, tight=TWO_TIGHT, holds=2)
+    assert most(120, tight).stretches == most(120, Wishes(tight=TWO_TIGHT, holds=2)).stretches
+    assert most(120, tight).minutes == 45 + 4
+    # The lifting is never left with less than a session needs, whatever he asks for.
+    for minutes in range(MAX_MINUTES + 1):
+        for asked in (0, 5, 45, MAX_MINUTES):
+            room = most(minutes, Wishes(aerobic=asked, tight=TWO_TIGHT, holds=6))
+            assert room.aerobic_min <= asked
+            assert room.minutes == 0 or minutes - room.minutes >= SHORTEST_SESSION_MIN
+    # Fewer than a block is none.
+    assert most(120, Wishes(aerobic=SHORTEST_BLOCK_MIN - 1)).aerobic_min == 0
+
+
+def test_the_lifting_gives_its_minutes_up_only_as_the_aerobic_work_needs_them() -> None:
+    wants = HIM.model_copy(update={"off_day_minutes": 120, "aerobic_session_minutes": 45})
+    usual = HIM.model_copy(update={"off_day_minutes": 120})
+    # While what he asked for still fits the share, nothing changes for the lifting.
+    assert cycle_plan(wants) == cycle_plan(usual)
+    assert cycle_plan(wants, cycles_done=8) == cycle_plan(usual, cycles_done=8)
+    # Later the aerobic work passes the share. It has what he asked for, the lifting
+    # has the rest, and the session still fits his minutes.
+    late, share = cycle_plan(wants, cycles_done=20), cycle_plan(usual, cycles_done=20)
+    assert late is not None
+    assert share is not None
+    assert [one.aerobic_min for one in share.conditioning.sessions] == [kept(120)] * 4
+    assert share.conditioning.full
+    for lifted, follows in zip(late.strength.sessions, late.conditioning.sessions, strict=True):
+        assert kept(120) < follows.aerobic_min <= 45
+        assert lifted.minutes + follows.minutes <= 120
+    # It is the whole of what is recommended, so it rises no further and is not full.
+    assert late.conditioning.held_week >= CARDIO_AIM_MIN - 4
+    assert late.conditioning.asked_week == CARDIO_AIM_MIN
+    assert not late.conditioning.full
+    # Asking for none gives the lifting everything, and nothing follows it.
+    none = cycle_plan(wants.model_copy(update={"aerobic_session_minutes": 0}), cycles_done=20)
+    assert none is not None
+    assert [one.minutes for one in none.conditioning.sessions] == [0] * 4
+    assert max(one.minutes for one in none.strength.sessions) > lifting(120)
+    # Asking for fewer than the share is a ceiling from the first day.
+    few = cycle_plan(wants.model_copy(update={"aerobic_session_minutes": 15}), cycles_done=20)
+    assert few is not None
+    assert [one.aerobic_min for one in few.conditioning.sessions] == [15] * 4
+    assert few.conditioning.full
+
+
+def test_what_follows_gives_way_aerobic_work_first() -> None:
+    both = Follows(aerobic_min=20, stretches=(Stretch(Tight.CALVES, 2),))
+    assert both.minutes == 22
+    assert held_to(both, 30) == both
+    assert held_to(both, 15) == Follows(aerobic_min=13, stretches=both.stretches)
+    # Under a block of aerobic work there is none, and the stretching stays.
+    assert held_to(both, 6) == Follows(stretches=both.stretches)
+    assert held_to(both, 1) == Follows()
+    assert held_to(both, 0) == Follows()
 
 
 def test_moderate_is_told_as_the_source_gives_it() -> None:

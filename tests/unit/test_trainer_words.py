@@ -62,6 +62,7 @@ STRETCHED = OFF_DAYS.model_copy(
     update={
         "tight": (Tight.HIP_FLEXORS, Tight.HAMSTRINGS, Tight.ADDUCTORS),
         "aerobic_week_minutes": 100,
+        "aerobic_session_minutes": 20,
     }
 )
 
@@ -256,16 +257,36 @@ def test_the_plan_says_what_follows_the_lifting_and_where_it_is_going() -> None:
         f"Cardio: {kept(90)} min después de las pesas, a ritmo moderado. Unos 77 min semanales."
         in told
     )
-    assert any(
-        line.startswith("En tus sesiones no cabe más. La OMS recomienda 150") for line in told
+    # The quarter is ours, so he is told it is his to change and what that costs.
+    assert told[told.index(words.MORE_AEROBIC) - 1] == (
+        "Es el cuarto de la sesión que le toca. La OMS recomienda 150 min semanales."
     )
     assert not any(line.startswith(("Sube un 10 %", "Parto de cero")) for line in told)
+    # Once he has said how much he wants, a full session is full by his own word.
+    capped = OFF_DAYS.model_copy(update={"aerobic_session_minutes": 15})
+    limit = cycle_plan(capped, cycles_done=30)
+    assert limit is not None
+    own = words.plan_lines(capped, limit, cycles_done=30)
+    assert "Cardio: 15 min después de las pesas, a ritmo moderado. Unos 52 min semanales." in own
+    assert "Es el tope por sesión que me has pedido. La OMS recomienda 150 min semanales." in own
+    assert words.MORE_AEROBIC not in own
+    # And none is told as none, with no word about room.
+    without = OFF_DAYS.model_copy(update={"aerobic_session_minutes": 0})
+    bare = words.plan_lines(without, planned(without))
+    assert words.NO_AEROBIC in bare
+    assert not any(line.startswith(("Sube un 10 %", "Parto de cero", "Es el")) for line in bare)
+    assert bare[1].endswith(" min")
+    assert words.said(Said(Topic.AEROBIC_SESSION, 45)) == "- cardio por sesión: hasta 45 minutos"
+    assert words.said(Said(Topic.AEROBIC_SESSION, 0)) == "- cardio por sesión: ninguno"
+    assert "- Cardio por sesión: hasta 15 minutos" in words.profile_lines(capped)
+    assert "- Cardio por sesión: ninguno" in words.profile_lines(without)
     # With sessions long enough for all of it, the aim is reached and nothing is said to
     # be rising any more.
     long = OFF_DAYS.model_copy(update={"off_day_minutes": 240, "aerobic_week_minutes": 150})
+    assert long.aerobic_session_minutes is None
     reached = words.plan_lines(long, planned(long))
     assert "Con eso estás en los 150 min semanales que recomienda la OMS." in reached
-    assert not any(line.startswith(("Sube un 10 %", "En tus sesiones")) for line in reached)
+    assert not any(line.startswith(("Sube un 10 %", "Es el")) for line in reached)
     # And sessions too short to keep anything say that they hold none.
     brief = OFF_DAYS.model_copy(update={"off_day_minutes": 24, "tight": (Tight.CALVES,)})
     none = words.plan_lines(brief, planned(brief))
@@ -293,8 +314,9 @@ def test_the_muscles_he_says_are_tight_are_named_with_how_long_they_are_held() -
         " quepan en cada sesión, por turnos."
         for line in words.plan_lines(short, planned(short))
     )
-    assert words.profile_lines(STRETCHED)[-2:] == [
+    assert words.profile_lines(STRETCHED)[-3:] == [
         "- Cardio que haces ahora: 100 minutos a la semana",
+        "- Cardio por sesión: hasta 20 minutos",
         "- Estirar: flexores de cadera, femorales, aductores",
     ]
     assert words.profile_lines(OFF_DAYS.model_copy(update={"aerobic_week_minutes": 0}))[-1] == (

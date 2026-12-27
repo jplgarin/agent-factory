@@ -823,6 +823,52 @@ async def test_a_tight_muscle_and_what_he_does_now_change_what_follows_at_once(
     assert await counts(worker, account) == {"profiles": 4, "measurements": 0, "pending": 0}
 
 
+async def test_he_can_ask_for_more_aerobic_work_in_a_session_or_for_none(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        form(GYM_ON_DAYS_OFF),
+        form({"off_day_minutes": 120}),
+        form({"aerobic_session_minutes": 45}),
+        form({"aerobic_week_minutes": 150}),
+        form({"aerobic_session_minutes": 0}),
+    )
+    await he.says("todo de una vez")
+    longer = await he.says("los días libres tengo 120 minutos")
+    assert longer[-1] == words.PLAN_ADJUSTED
+    share = await he.says("plan")
+    # It is a ceiling and not a jump: the aerobic work still rises from where he is, so
+    # while it fits the share that was kept, no session changes and none is said to.
+    assert await he.says("quiero 45 minutos de cardio por sesión") == [
+        "Apuntado en tu perfil:",
+        "- cardio por sesión: hasta 45 minutos",
+    ]
+    assert await he.says("plan") == share
+    # He already does what is recommended, so it starts there: more than the share
+    # holds, in the minutes he asked for, and the lifting has what is left of the day.
+    assert (await he.says("ya hago 150 minutos de cardio a la semana"))[-1] == words.PLAN_ADJUSTED
+    more = await he.says("plan")
+    assert any(line.startswith("Cardio: 42 min después de las pesas") for line in more)
+    assert "Con eso estás en los 150 min semanales que recomienda la OMS." in more
+    session = await he.says("hoy", today=FIRST_DAY_OFF)
+    whole, lifting = (int(part.split()[0]) for part in session[1].split(", ")[-2:])
+    assert whole == lifting + 42 <= 120
+    # None is an answer too: the lifting has the day, and nothing is said about room.
+    assert await he.says("no quiero cardio en mis sesiones") == [
+        "Apuntado en tu perfil:",
+        "- cardio por sesión: ninguno",
+        words.PLAN_ADJUSTED,
+    ]
+    none = await he.says("plan")
+    assert words.NO_AEROBIC in none
+    assert not any(
+        line.startswith("Después, cardio") for line in await he.says("hoy", today=FIRST_DAY_OFF)
+    )
+    assert await counts(worker, account) == {"profiles": 5, "measurements": 0, "pending": 0}
+
+
 # What he did
 
 

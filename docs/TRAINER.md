@@ -105,7 +105,7 @@ it. A range of minutes is taken as its lower figure.
 | `1 80 8 8 8 7` | Keeps the sets of the first exercise of today's session: 80 kg, and the repetitions of each set. With no added weight the kilos are 0. Says the load for next time |
 | `deshacer` | Takes back the last thing he reported, the measures of a message or its sets, whichever came later |
 | `sí`, `no` | Answers a change it asked him about |
-| A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a muscle group to bring up, a muscle that is tight, how much aerobic work he does in a week, a measure |
+| A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a muscle group to bring up, a muscle that is tight, how much aerobic work he does in a week and how much he wants in a session, a measure |
 | "hoy solo tengo 20 minutos" | Today's session cut to that. Nothing of it is kept, and his days stay as they were |
 | "hoy no puedo entrenar" | Says so back. The session he misses is not moved to another day yet |
 | "press de banca 60 kg 8 8 7" | The sets of an exercise by its name, read by the reader. It names the exercise from the list in code and can name no other |
@@ -129,7 +129,8 @@ next `plan` and the next `hoy` are made from it.
 | "quiero mejorar el pecho" | Kept at once. The chest is aimed at four more sets a week than the others until he says to stop. Two muscle groups at most: a third takes the place of the first |
 | "tengo los isquios acortados" | Kept at once. The hamstrings are stretched at the end of every session until he says they are fine. Three muscles at most: a fourth takes the place of the first |
 | "corro una hora a la semana", "no hago nada de cardio" | Kept at once. It is where his aerobic work starts from. Until he says, it starts as for somebody who does none, and the plan says so |
-| "los días libres tengo 90 minutos" | Kept at once. Three quarters of it is lifting and a quarter is what follows |
+| "los días libres tengo 120 minutos" | Kept at once. Three quarters of it is lifting and a quarter is what follows |
+| "quiero 45 minutos de cardio por sesión", "no quiero cardio en mis sesiones" | Kept at once. It takes the place of the quarter: the aerobic work may rise that far, and the lifting gives its minutes up only as the aerobic work comes to need them. None is an answer |
 
 The day his shifts are counted from is never guessed. Other shifts are not counted from
 the day the old ones were: a week of work that starts on the wrong day is a wrong plan
@@ -193,7 +194,7 @@ names a source that is not there, or if a source is listed that no rule uses.
 | Intervals | One session, once there is a base | Milanovic et al. 2015 |
 | How hard the aerobic work is | Moderate, told to him as 5 or 6 out of 10 of how hard it feels. A block of any length counts | WHO 2020 |
 | Aerobic work, lifting and jumps | With lifting it may share a session, after the lifting. Never in a session with jumps | Schumann et al. 2022. Lifting first is ours |
-| How a session is divided | A quarter of its minutes is kept for what follows the lifting. Stretching takes at most a quarter of that and aerobic work has the rest. No aerobic block is shorter than 5 minutes, and what follows gives way where the lifting cannot be cut to its share | Ours. No source says how a session should be divided |
+| How a session is divided | A quarter of its minutes is kept for what follows the lifting. Stretching takes at most a quarter of that and aerobic work has the rest. No aerobic block is shorter than 5 minutes, and what follows gives way where the lifting cannot be cut to its share. He can say how many aerobic minutes he wants in a session instead | Ours, which is why it is his to change. No source says how a session should be divided |
 | Stretching | Up to 8 minutes a week for a muscle that needs it, 3 in a session, in holds of 30 seconds. A muscle needs it when he says it is tight | Ingram et al. 2025; Garber et al. 2011. The start, the rise, and that he is the one who says are ours |
 | Range of motion | Lifts through their full range | Alizadeh et al. 2023 |
 | Agility | Twice a cycle, rising slowly. The best dose is not known, and the rule says so | Garber et al. 2011 |
@@ -264,9 +265,18 @@ on 2026-12-27, in full, for how moderate effort is told and for the length of a 
    Aerobic work has the rest. The week's minutes are spread over his sessions, the same
    in each as far as its room goes, and what a short session cannot hold goes to the
    longer ones. When no session has room for more, the plan says so, with how much a
-   week his sessions hold and that the WHO recommends 150. His four sessions of 90
-   minutes in eight days hold 77 minutes a week. The rest would be aerobic work on other
-   days, which the trainer does not plan.
+   week his sessions hold and that the WHO recommends 150. Four sessions in eight days
+   hold 77 minutes a week when they are of 90 minutes, and 105 when they are of 120.
+
+   The quarter is ours, so it is his to change. When he says how many aerobic minutes he
+   wants in a session, that is the room the aerobic work has, and the stretching is on
+   top of it. It is a ceiling and not a jump: the minutes still rise a tenth a cycle
+   from where he is. The lifting keeps its three quarters while the aerobic work fits
+   the quarter, and after that gives up a minute for every minute the aerobic work
+   grows, down to the least a session needs. With 120 minutes and 45 asked for, the
+   aerobic work reaches the 150 a week that are recommended, and the lifting ends at
+   about 75 minutes, where the plan names the muscle groups left under their aim. If he
+   asks for none, the lifting has the whole session.
 
 The trunk has two kinds of work, and every routine holds both in each cycle: moved
 (a crunch on the cable, the legs raised hanging) and held (a side plank, a press that
@@ -383,14 +393,15 @@ other (`af spend`). Words and short measures cost nothing.
   verification is the lock on that door.
 - **A reading is not measured yet.** There is no labelled set to say how often the reader
   gets a sentence right.
-- **Aerobic work is planned only after the lifting.** His sessions hold about half of
-  the 150 minutes a week the WHO recommends, and the plan says so. Aerobic work on other
-  days, intervals and agility are not planned.
+- **Aerobic work is planned only after the lifting.** With the quarter, sessions of 90
+  minutes hold about half of the 150 minutes a week the WHO recommends, and the plan
+  says so. Aerobic work on other days, intervals and agility are not planned.
 - **What follows the lifting is not recorded.** He reports sets and nothing else, so the
   aerobic minutes and the stretching rise with the cycles he lifted in, whether he did
   them or not.
-- **He cannot turn the aerobic work off.** A quarter of every session that is long
-  enough is kept for it, and nothing he can say gives that time back to the lifting.
+- **He cannot hand the division of a session back.** Once he has said how many
+  aerobic minutes he wants in a session he can say another figure, and nothing he can
+  say returns to the quarter. The same holds for the routine and the training days.
 - **Which muscle is tight is his word.** The trainer tests nothing and stretches no
   muscle he has not named. A part that hurts is a limitation and is not stretched for it.
 - **A session he misses is not moved.** The session of a day is the one his cycle puts
@@ -432,8 +443,9 @@ other (`af spend`). Words and short measures cost nothing.
   load after two sessions at the top, and each ceiling.
 - [tests/unit/test_trainer_conditioning.py](../tests/unit/test_trainer_conditioning.py):
   the quarter of a session, aerobic work that rises and stops where his sessions are
-  full, stretching only for the muscles he names, and that no session runs past the
-  minutes he has, as planned or on a day he has fewer.
+  full, stretching only for the muscles he names, the minutes he asks for in place of
+  the quarter, and that no session runs past the minutes he has, as planned or on a day
+  he has fewer.
 - [tests/db/test_trainer.py](../tests/db/test_trainer.py): with a real database. What is
   kept and what waits, once and only once, sealed and bound to its place, key rotation,
   shadow mode, and that neither his words nor the answer's are left in the record. The
