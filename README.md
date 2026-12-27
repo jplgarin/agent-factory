@@ -177,6 +177,13 @@ Agents live in `agents/`, one folder each with a `spec.yaml`.
 `core/` may import only the standard library and pydantic; a unit test enforces it. Vendor code goes
 under `integrations/`, processes under `apps/`.
 
+## How this is built
+
+I design and build this project working with an AI assistant (Claude, from Anthropic) every day.
+It helps me plan, write code, tests and documentation, and check them. I decide what gets built.
+Every change goes through a pull request that I open, check against the CI and merge myself.
+Commits carry my name because I answer for what is in them.
+
 ## License
 
 MIT
