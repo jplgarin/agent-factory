@@ -19,10 +19,12 @@ How to choose:
 - Anything he tells or asks his trainer is for the trainer: what he wants from training,
   what he has to train with, how long he has, an ache, a muscle that is tight, how much
   he runs or cycles, his shifts, a measure of his body, what is on today, his plan or
-  his routine. "Hoy he dormido mal y me duele la rodilla", "tengo mancuernas y un
+  his routine, a day he did not train or cannot, or a session he wants on another day.
+  "Hoy he dormido mal y me duele la rodilla", "tengo mancuernas y un
   banco", "tengo los isquios acortados", "corro una hora a la semana", "ahora trabajo de
-  lunes a viernes" and "hoy solo tengo 20 minutos" are all for the trainer: a change in
-  his work changes when he can train.
+  lunes a viernes", "hoy solo tengo 20 minutos", "ayer no entrené" and "mueve la sesión
+  de hoy al sábado" are all for the trainer: a change in his work changes when he can
+  train.
   You only say that it is for the trainer: you take nothing out of the sentence.
 - Answer none when it asks for something that is not in the list, when it asks for
   something else to be done or changed (send, reply, delete, mark, remind, buy, sell), when it

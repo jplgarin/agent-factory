@@ -32,6 +32,7 @@ from core.trainer import words_es as words
 from core.trainer.exercises import Exercise
 from core.trainer.measures import Measure
 from core.trainer.models import Shifts
+from core.trainer.moves import Why
 from core.trainer.profile import Topic
 from core.trainer.reading import TrainerRead, Unclear
 from db.engine import create_engine
@@ -70,6 +71,9 @@ GYM_ON_DAYS_OFF = {
     "no_limitations": True,
     **CYCLE,
 }
+
+# The same person with time on a day of work too: he trains on every other day.
+GYM_EVERY_DAY = GYM_ON_DAYS_OFF | {"work_day_minutes": 90}
 
 
 @pytest.fixture
@@ -549,6 +553,181 @@ async def test_a_day_with_less_time_gets_a_shorter_session_and_nothing_of_it_is_
     assert await he.says("hoy", today=FIRST_DAY_OFF) == usual
     assert "- Día de trabajo: no entrenas. Día libre: 90 minutos" in await he.says("perfil")
     assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
+
+
+# A session he cannot do on its day
+
+
+async def test_a_session_he_misses_goes_to_another_day_only_with_his_yes(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_EVERY_DAY), form(minutes_today=0), form(minutes_today=0))
+    await he.says("todo de una vez")
+    today, tomorrow = FIRST_DAY_OFF, FIRST_DAY_OFF + timedelta(days=1)
+    usual, plan = await he.says("hoy", today=today), await he.says("plan", today=today)
+    assert usual[1].startswith("Sesión de hoy: ")
+    asked = await he.says("hoy no puedo entrenar", today=today)
+    assert asked[:3] == [
+        "Hoy, 28 dic, es tu día libre 1 de 4.",
+        words.SKIPPED_TODAY,
+        "Puedo pasar la sesión de hoy (cuerpo completo) al martes 29 dic.",
+    ]
+    assert asked[-1] == words.OTHER_DAY
+    # Nothing has changed until he says so, and a no leaves it all as it was.
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 1}
+    assert await he.says("no", today=today) == list(words.REJECTED)
+    assert await he.says("hoy", today=today) == usual
+    # Asked again, and yes.
+    assert await he.says("hoy no puedo entrenar", today=today) == asked
+    assert await he.says("sí", today=today) == [
+        words.ACCEPTED,
+        "- sesión movida: la del lunes 28 dic pasa al martes 29 dic",
+    ]
+    assert await counts(worker, account) == {"profiles": 2, "measurements": 0, "pending": 2}
+    assert (await he.says("hoy", today=today))[1] == (
+        "Hoy no te toca entrenar: la sesión de hoy va el martes 29 dic."
+    )
+    # The next day holds the very same session, and says whose it is.
+    moved = await he.says("hoy", today=tomorrow)
+    assert moved[1] == usual[1]
+    assert moved[2] == "Es la sesión del lunes 28 dic, que moviste a hoy."
+    assert moved[3:] == usual[2:]
+    # What he does of it is told by the places it has there.
+    assert (await he.says("1 60 8 8 8", today=tomorrow))[0] == "Apuntado:"
+    # The plan is the same plan, with the one session out of its place while it matters.
+    line = "Sesiones movidas: la del lunes 28 dic pasa al martes 29 dic."
+    assert line in await he.says("plan", today=tomorrow)
+    later = await he.says("plan", today=tomorrow + timedelta(days=1))
+    assert line not in later
+    assert later == plan
+    assert (await he.says("hoy", today=today + timedelta(days=8)))[1] == usual[1]
+
+
+async def test_a_day_he_missed_or_will_miss_is_told_by_its_date_and_he_can_name_the_other(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        form(GYM_EVERY_DAY),
+        form(missed_day="2026-12-28"),
+        form(missed_day="2026-12-30", move_to="2026-12-31"),
+        form(missed_day="2026-12-31", move_to="2026-12-30"),
+        form(missed_day="2026-12-30", move_to="2027-01-01"),
+        form(missed_day="2026-12-29"),
+    )
+    await he.says("todo de una vez")
+    tuesday = FIRST_DAY_OFF + timedelta(days=1)
+    late = await he.says("ayer no entrené", today=tuesday)
+    assert late[0] == "Puedo pasar la sesión del lunes 28 dic (cuerpo completo) a hoy."
+    # Another day he asks for closes what was waiting, and is what his yes is for.
+    named = await he.says("mueve la sesión del miércoles al jueves", today=tuesday)
+    assert named[0] == "Puedo pasar la sesión del miércoles 30 dic (cuerpo completo) al jueves" + (
+        " 31 dic."
+    )
+    assert (await he.says("sí", today=tuesday))[1].endswith("pasa al jueves 31 dic")
+    # Yesterday's was not moved: he let that one go.
+    assert (await he.says("hoy", today=tuesday))[1] == words.REST_DAY
+    # And it can go back to where it was, which leaves nothing moved.
+    await he.says("al final déjala el miércoles", today=tuesday)
+    assert (await he.says("sí", today=tuesday))[1].endswith("miércoles 30 dic vuelve a su día")
+    assert not any("movidas" in line for line in await he.says("plan", today=tuesday))
+    # A day that holds a session takes no other, and one with none has nothing to move.
+    assert (await he.says("mejor el viernes", today=tuesday))[0].startswith(
+        "El viernes 1 ene ya tiene una sesión"
+    )
+    assert (await he.says("hoy no voy", today=tuesday))[0].startswith("Hoy no te toca entrenar")
+
+
+async def test_a_day_with_sets_reported_is_done_and_not_missed(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_EVERY_DAY), form(missed_day="2026-12-28"))
+    await he.says("todo de una vez")
+    await he.says("1 60 8 8 8", today=FIRST_DAY_OFF)
+    told = await he.says("ayer no entrené", today=FIRST_DAY_OFF + timedelta(days=1))
+    assert told[0].startswith("El lunes 28 dic apuntaste series")
+    assert (await counts(worker, account))["pending"] == 0
+
+
+async def test_when_there_is_no_day_for_it_that_is_said_and_nothing_waits(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF), form(minutes_today=0), form(minutes_today=0))
+    await he.says("todo de una vez")
+    told = await he.says("hoy no puedo ir", today=FIRST_DAY_OFF)
+    assert told == lines_of(
+        ["Hoy, 28 dic, es tu día libre 1 de 4.", words.SKIPPED_TODAY],
+        words.not_moved_lines(Why.NOWHERE, FIRST_DAY_OFF, None, FIRST_DAY_OFF),
+    )
+    # A day of rest he cannot train on is a day of rest, and there is nothing to add.
+    assert await he.says("hoy no puedo ir") == [
+        "Hoy, 25 dic, es tu día de trabajo 2 de 4.",
+        words.REST_DAY,
+    ]
+    assert (await counts(worker, account))["pending"] == 0
+
+
+async def test_a_session_is_moved_by_the_plan_he_has_and_one_thing_waits_at_a_time(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        form(GYM_EVERY_DAY),
+        # Another goal waits for his yes, so the session does not wait beside it.
+        form({"goal": "strength"}, minutes_today=0),
+        # What fills in or adjusts is taken first, and the session goes by it.
+        form({"work_day_minutes": 0, "training_days": 3}, minutes_today=0),
+        form(minutes_today=0),
+        form({"off_day_minutes": 0, "work_day_minutes": 90}),
+    )
+    await he.says("todo de una vez")
+    both = await he.says("ahora quiero fuerza, y hoy no puedo", today=FIRST_DAY_OFF)
+    assert "- objetivo: ganar fuerza" in both
+    waits = words.not_moved_lines(Why.WAITS, FIRST_DAY_OFF, None, FIRST_DAY_OFF)
+    assert both[-1:] == lines_of(waits)[-1:]
+    accepted = [words.ACCEPTED, "- objetivo: ganar fuerza", words.PLAN_ADJUSTED]
+    assert await he.says("sí", today=FIRST_DAY_OFF) == accepted
+    # Three sessions in four days off leave one free, and none on a day of work.
+    three = await he.says("los días de trabajo no entreno, tres días", today=FIRST_DAY_OFF)
+    assert "Apuntado en tu perfil:" in three
+    (asked,) = [line for line in three if line.startswith("Puedo pasar ")]
+    assert asked.startswith("Puedo pasar la sesión de hoy (cuerpo completo) al ")
+    # Then his life changes before he answers, and the yes finds no day to put it on.
+    await he.says("hoy no puedo", today=FIRST_DAY_OFF)
+    await he.says("libro sin tiempo", today=FIRST_DAY_OFF)
+    assert await he.says("sí", today=FIRST_DAY_OFF) == list(words.MOVE_GONE)
+    assert await he.says("sí", today=FIRST_DAY_OFF) == list(words.NOTHING_WAITING)
+
+
+async def test_a_missed_session_before_there_is_a_plan_asks_for_what_is_missing(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(missed_day="2026-12-28"), form({"goal": "fitness"}))
+    told = await he.says("el lunes no puedo entrenar")
+    assert told[0] == words.NO_PLAN_YET
+    assert await worker.fetchval(USERS, account) == 0
+
+
+async def test_in_shadow_a_move_is_offered_and_nothing_waits_for_a_yes(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    keys = ring()
+    he = Desk(engine, account, form(GYM_EVERY_DAY), keys=keys)
+    await he.says("todo de una vez")
+    shadow = Desk(
+        engine,
+        account,
+        form(minutes_today=0),
+        keys=keys,
+        settings=Trainer(enabled=True, shadow=True),
+    )
+    told = await shadow.says("hoy no puedo", today=FIRST_DAY_OFF)
+    assert any(line.startswith("Puedo pasar la sesión de hoy") for line in told)
+    assert told[-1] == words.SHADOW
+    assert await shadow.says("sí", today=FIRST_DAY_OFF) == list(words.NOTHING_WAITING)
+    assert (await counts(worker, account))["profiles"] == 1
 
 
 async def test_what_a_sentence_left_unclear_is_said_and_never_passed_over(

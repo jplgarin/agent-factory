@@ -32,6 +32,7 @@ from core.trainer.profile import MAX_QUESTIONS, Topic
 from core.trainer.reading import (
     CYCLE_REACH,
     MAX_MEASURES,
+    MISSED_REACH,
     READ_BUDGET,
     SESSION_GOES_ON,
     SESSION_TOLD,
@@ -80,6 +81,8 @@ ASKS_NOTHING: dict[str, Any] = {
     "alarm": False,
     "measurements": [],
     "minutes_today": None,
+    "missed_day": None,
+    "move_to": None,
     "unclear": [],
     "sets": [],
 }
@@ -241,6 +244,40 @@ def test_the_minutes_of_today_are_only_for_today_and_are_checked() -> None:
         assert read(minutes_today=wrong).unclear == (Unclear.MINUTES,)
 
 
+def test_a_day_he_misses_is_read_with_the_day_he_wants_its_session_on() -> None:
+    monday, saturday = date(2026, 12, 28), date(2027, 1, 2)
+    got = read(missed_day="2026-12-28")
+    assert (got.missed, got.move_to) == ((monday,), None)
+    assert not got.nothing
+    got = read(missed_day="2026-12-28", move_to="2027-01-02")
+    assert (got.missed, got.move_to) == ((monday,), saturday)
+    # A day for a session that is not named is a day for today's.
+    assert read(move_to="2027-01-02").missed == (TODAY,)
+    # A day he cannot train on at all is one he misses, said once however it was read.
+    assert read(minutes_today=0).missed == (TODAY,)
+    assert read(minutes_today=0, missed_day=TODAY.isoformat()).missed == (TODAY,)
+    assert read(minutes_today=20).missed == ()
+    assert read().missed == ()
+
+
+def test_two_days_he_misses_are_dealt_with_one_at_a_time_and_that_is_said() -> None:
+    got = read(minutes_today=0, missed_day="2026-12-28")
+    assert got.missed == (TODAY, date(2026, 12, 28))
+    assert got.unclear == (Unclear.MISSED,)
+    # The reader marks the ones it left out when none of them is today.
+    assert read(missed_day="2026-12-28", unclear=["missed_day"]).unclear == (Unclear.MISSED,)
+
+
+def test_a_missed_day_far_from_today_was_misread_and_nothing_of_it_is_taken() -> None:
+    edge = TODAY + MISSED_REACH
+    assert read(missed_day=edge.isoformat()).missed == (edge,)
+    for got in (read(missed_day="2025-12-25"), read(move_to="2027-12-25")):
+        assert (got.missed, got.move_to) == ((), None)
+        assert got.unclear == (Unclear.MISSED,)
+    # That today is no day to train still stands by itself.
+    assert read(minutes_today=0, missed_day="2025-12-25").missed == (TODAY,)
+
+
 def test_a_muscle_group_to_bring_up_is_read_and_more_than_two_at_once_are_not() -> None:
     got = read({"focus_add": ["chest", "chest"], "focus_remove": ["core"]})
     assert got.patch == ProfilePatch(focus_add=(Muscle.CHEST,), focus_remove=(Muscle.CORE,))
@@ -337,7 +374,7 @@ def test_each_brief_holds_whatever_is_known_of_him_at_once() -> None:
     bare_day = day_brief("hice banca", today=TODAY)
     assert len(about_him.constraints) - len(bare_him.constraints) == 2
     assert len(about_his_day.constraints) - len(bare_day.constraints) == len(session_told(longest))
-    assert (len(bare_him.constraints), len(bare_day.constraints)) == (14, 9)
+    assert (len(bare_him.constraints), len(bare_day.constraints)) == (14, 10)
 
 
 def test_each_reader_is_told_of_its_own_fields_and_that_the_rest_is_not_its_own() -> None:
@@ -347,11 +384,11 @@ def test_each_reader_is_told_of_its_own_fields_and_that_the_rest_is_not_its_own(
     # that one added to the form and forgotten in the brief is seen here.
     for name in ProfileRead.model_fields:
         assert name in about_him, name
-    for name in ("wants", "minutes_today", "sets", "measurements", "alarm"):
-        assert name in about_his_day
+    for name in DayForm.model_fields:
+        assert name in about_his_day, name
     assert "alarm" in about_him
     # Neither is told how to fill in what the other fills in.
-    for name in ("minutes_today:", "sets:", "measurements:", "wants:"):
+    for name in ("minutes_today:", "sets:", "measurements:", "wants:", "missed_day:"):
         assert name not in about_him
     assert "profile." not in about_his_day
     for told in (about_him, about_his_day):
@@ -378,6 +415,8 @@ def test_the_two_forms_join_into_one_answer() -> None:
         day_form(
             wants="today",
             minutes_today=40,
+            missed_day="2026-12-28",
+            move_to="2026-12-30",
             measurements=[{"measure": "weight", "value": 80.4, "side": "unsaid"}],
             sets=[{"exercise": "bench_press", "load_kg": 60, "reps": [8, 8, 7]}],
             unclear=["sets", "measure"],
@@ -387,6 +426,7 @@ def test_the_two_forms_join_into_one_answer() -> None:
     assert whole.profile is not None
     assert (whole.profile.goal, whole.profile.off_day_minutes) == (Goal.BUILD_MUSCLE, 120)
     assert (whole.wants, whole.minutes_today) == (Wants.TODAY, 40)
+    assert (whole.missed_day, whole.move_to) == (date(2026, 12, 28), date(2026, 12, 30))
     assert [one.value for one in whole.measurements] == [80.4]
     assert [one.exercise for one in whole.sets] == ["bench_press"]
     # What each left unclear, in the one order the rest of the trainer names them in.

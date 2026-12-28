@@ -26,6 +26,7 @@ from core.trainer.models import (
     Experience,
     Goal,
     Limitation,
+    Move,
     Muscle,
     Profile,
     Routine,
@@ -33,6 +34,7 @@ from core.trainer.models import (
     Side,
     Tight,
 )
+from core.trainer.moves import Offer, Why
 from core.trainer.plan import (
     FOCUS_EXTRA_SETS,
     Kind,
@@ -114,6 +116,7 @@ TOPICS = {
     Topic.AEROBIC: "cardio que haces ahora",
     Topic.AEROBIC_SESSION: "cardio por sesión",
     Topic.TIGHT: "estirar",
+    Topic.MOVE: "sesión movida",
 }
 ROUTINES = {
     Routine.FULL_BODY: "cuerpo completo",
@@ -194,12 +197,17 @@ UNCLEAR = {
         "No me han quedado claras las series. Dímelas así: 1 80 8 8 8 7 (ejercicio de hoy,"
         " kilos y repeticiones)."
     ),
+    Unclear.MISSED: (
+        "Muevo las sesiones de una en una y necesito saber de qué día es. Dímelo así: el"
+        " jueves no puedo entrenar."
+    ),
 }
 QUESTION_START = (
     "¿Qué día empieza tu próximo bloque de trabajo? Por ejemplo: empieza el lunes, o hoy"
     " es mi segundo día libre."
 )
 _UNITS = {Unit.KG: " kg", Unit.CM: " cm", Unit.PERCENT: " %", Unit.INDEX: ""}
+_WEEKDAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 _MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 
 QUESTIONS = {
@@ -267,6 +275,7 @@ HELP: tuple[str, ...] = (
     "También puedes contarme con tus palabras tu objetivo, tu material, tus minutos, tus"
     " molestias y tus turnos, qué grupo muscular quieres mejorar, cuánto cardio haces a la"
     " semana, qué músculo notas corto, o que hoy solo tienes 20 minutos.",
+    "Si un día no puedes entrenar, dímelo y te propongo a cuál pasar la sesión.",
     "Si algo cambia, dímelo y el plan se ajusta solo.",
 )
 
@@ -285,6 +294,11 @@ def number(value: Decimal | int) -> str:
 
 def day(when: date) -> str:
     return f"{when.day} {_MONTHS[when.month - 1]}"
+
+
+def weekday(when: date) -> str:
+    """A day as he would look it up: Wednesday, 30 Dec."""
+    return f"{_WEEKDAYS[when.weekday()]} {day(when)}"
 
 
 def limitation(one: Limitation) -> str:
@@ -350,6 +364,8 @@ def said(one: Said) -> str:
         text = MUSCLES[value]
     elif isinstance(value, Tight):
         text = TIGHT[value]
+    elif isinstance(value, Move):
+        text = moved_to(value)
     elif one.topic is Topic.AEROBIC and isinstance(value, int):
         text = aerobic_now(value)
     elif one.topic is Topic.AEROBIC_SESSION and isinstance(value, int):
@@ -363,6 +379,12 @@ def said(one: Said) -> str:
     else:
         text = ""
     return f"- {'quitar ' if one.removed else ''}{TOPICS[one.topic]}: {text}"
+
+
+def moved_to(one: Move) -> str:
+    if one.to == one.day:
+        return f"la del {weekday(one.day)} vuelve a su día"
+    return f"la del {weekday(one.day)} pasa al {weekday(one.to)}"
 
 
 def took_lines(took: Sequence[Said]) -> list[str]:
@@ -486,9 +508,85 @@ DAYS_RUNNING: tuple[str, ...] = (
 )
 PLAN_READY = "Con esto tengo lo que necesito. Escribe plan para ver tu plan."
 PLAN_ADJUSTED = "Tu plan ha cambiado con esto. Escribe plan para verlo."
-SKIPPED_TODAY = (
-    "Entendido: hoy no entrenas. El plan sigue igual. Todavía no recoloco la sesión que te saltas."
+SKIPPED_TODAY = "Entendido: hoy no entrenas."
+# A move he said yes to that his plan can no longer hold.
+MOVE_GONE: tuple[str, ...] = (
+    "Tu plan ha cambiado desde que te lo propuse y esa sesión ya no puede ir ahí.",
+    "Dime otra vez qué día no puedes entrenar y busco otro.",
 )
+OTHER_DAY = "Si prefieres otro día, dímelo así: mueve la sesión del lunes al jueves."
+
+
+def _on(when: date, today: date) -> str:
+    return "Hoy" if when == today else f"El {weekday(when)}"
+
+
+def _of(when: date, today: date) -> str:
+    return "de hoy" if when == today else f"del {weekday(when)}"
+
+
+def _to(when: date, today: date) -> str:
+    return "a hoy" if when == today else f"al {weekday(when)}"
+
+
+def moved_away(one: Move) -> str:
+    """Said on a day whose session he moved."""
+    return f"Hoy no te toca entrenar: la sesión de hoy va el {weekday(one.to)}."
+
+
+def moved_here(planned: date) -> str:
+    """Said on a day that holds a session of another."""
+    return f"Es la sesión del {weekday(planned)}, que moviste a hoy."
+
+
+def moves_line(moves: Sequence[Move]) -> list[str]:
+    """The sessions that are not on their day this time, under a plan that repeats."""
+    if not moves:
+        return []
+    return ["Sesiones movidas: " + listed([moved_to(one) for one in moves]) + "."]
+
+
+def offer_lines(offer: Offer, today: date) -> list[str]:
+    """A move he is asked about: which session, which day, and what comes with it."""
+    to = offer.move.to
+    of = _of(offer.missed, today)
+    lines = [f"Puedo pasar la sesión {of} ({KINDS[offer.kind]}) {_to(to, today)}."]
+    if offer.crowded:
+        lines.append(f"Entrenarías {offer.running} días seguidos, más de los que yo te pondría.")
+    elif offer.running > 1:
+        lines += [f"Entrenarías {offer.running} días seguidos.", DAYS_RUNNING[1]]
+    if offer.cut_to is not None:
+        lines.append(f"Ese día tienes {offer.cut_to} minutos, así que iría recortada.")
+    return [
+        *lines,
+        "Contesta sí para moverla o no para dejarla como está. Espero diez minutos.",
+        OTHER_DAY,
+    ]
+
+
+def not_moved_lines(why: Why, missed: date, to: date | None, today: date) -> list[str]:
+    """Why a session is not moved. When it is the day he named that will not do, he is
+    told how to name another."""
+    there = _on(to or today, today)
+    told = {
+        Why.NO_SESSION: f"{_on(missed, today)} no te toca entrenar, así que no hay sesión que"
+        " mover.",
+        Why.TRAINED: f"{_on(missed, today)} apuntaste series, así que cuento esa sesión como"
+        " hecha.",
+        Why.NOWHERE: "No la recoloco: hasta que vuelva a tocarte, los demás días ya tienen"
+        " sesión, no tienes tiempo en ellos o quedarían demasiados días seguidos. El plan"
+        " sigue igual.",
+        Why.WAITS: "La sesión la recoloco después: contesta primero a esto y dímelo otra vez.",
+    }
+    not_there = {
+        Why.PAST: "Ese día ya ha pasado. Puedo mover la sesión a hoy o a un día que venga.",
+        Why.TAKEN: f"{there} ya tiene una sesión, y no junto dos en un día.",
+        Why.NO_TIME: f"Según tu perfil, {there.lower()} no tienes tiempo para entrenar.",
+        Why.TOO_FAR: "Para entonces ya te habrá vuelto a tocar esa sesión. Elige un día antes.",
+    }
+    return [told[why]] if why in told else [not_there[why], OTHER_DAY]
+
+
 NO_PLAN_YET = "Para darte tu plan me falta saber:"
 NO_DAYS: tuple[str, ...] = (
     f"No hay ningún día con al menos {SHORTEST_SESSION_MIN} minutos para entrenar.",
@@ -576,14 +674,13 @@ def rest(seconds: int) -> str:
 
 
 WEEK_DAYS = 7
-_WEEKDAYS = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
 
 
 def day_label(place: int, pattern: Cycle) -> str:
     """A day of his cycle by its name: the day of the week when his cycle is a week,
     and otherwise which day of work or which day off it is."""
     if pattern.work_days + pattern.off_days == WEEK_DAYS:
-        return _WEEKDAYS[(pattern.first_work_day.weekday() + place) % WEEK_DAYS]
+        return _WEEKDAYS[(pattern.first_work_day.weekday() + place) % WEEK_DAYS].capitalize()
     if place < pattern.work_days:
         return f"Día de trabajo {place + 1}"
     return f"Día libre {place - pattern.work_days + 1}"
@@ -619,11 +716,13 @@ def session_lines(
     cut_to: int | None = None,
     found: Mapping[str, Proposal] | None = None,
     follows: Follows | None = None,
+    planned: date | None = None,
 ) -> list[str]:
     """One session, an exercise to a line. Under it, what he did of it last and the load
     for today, or the one thing to keep in mind while he has not done it yet. Then what
     follows the lifting.
-    `cut_to`: the minutes he has today, when the session was cut to them."""
+    `cut_to`: the minutes he has today, when the session was cut to them.
+    `planned`: the day it was moved from, if it was."""
     name, after = KINDS[session.kind], follows or Follows()
     whole = session.minutes + after.minutes
     lifting = f", {session.minutes} de fuerza" if after.minutes else ""
@@ -632,6 +731,8 @@ def session_lines(
         lines = [f"Sesión de hoy, recortada: {name}, {whole} minutos{lifting}."]
         if whole > cut_to:
             lines.append("Menos que esto no merece la pena: haz lo que te dé tiempo, por orden.")
+    if planned is not None:
+        lines.append(moved_here(planned))
     for number, slot in enumerate(session.slots, start=1):
         unit = " s" if slot.exercise.hold else ""
         lines.append(
@@ -744,9 +845,12 @@ def stretch_lines(after: Conditioning) -> list[str]:
     return [f"Estiramientos al final: {names}, los que quepan en cada sesión, por turnos."]
 
 
-def plan_lines(profile: Profile, plan: CyclePlan, *, cycles_done: int = 0) -> list[str]:
+def plan_lines(
+    profile: Profile, plan: CyclePlan, *, cycles_done: int = 0, moves: Sequence[Move] = ()
+) -> list[str]:
     """The plan of his cycle: the routine, which day holds which session, what did not
-    fit, what it starts from, and what follows the lifting."""
+    fit, what it starts from, and what follows the lifting. `moves`: the sessions that
+    are not on their day this time."""
     if profile.cycle is None:
         return []
     strength, where = plan.strength, plan.placement
@@ -765,6 +869,7 @@ def plan_lines(profile: Profile, plan: CyclePlan, *, cycles_done: int = 0) -> li
         label, kind = day_label(place, profile.cycle), KINDS[session.kind]
         lifting = f", {session.minutes} de fuerza" if follows.minutes else ""
         lines.append(f"- {label}: {kind}, {session.minutes + follows.minutes} min{lifting}")
+    lines += moves_line(moves)
     lines += note_lines(strength)
     aim = f"unas {strength.aim} series semanales por grupo, a 1-3 repeticiones del fallo."
     cycles = "1 ciclo entrenado" if cycles_done == 1 else f"{cycles_done} ciclos entrenados"

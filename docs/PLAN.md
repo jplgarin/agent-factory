@@ -321,7 +321,9 @@ What M8 leaves for later, each its own decision and not a to-do:
   of the one there was when it grew (2026-12-27,
   [TRAINER.md](TRAINER.md#why-there-are-two-readers)): a test now caps every agent's
   form, and `make forms-live` asks the provider itself before a form changes.
-  Next: moving a session he misses, and aerobic work on other days.
+  **A session he misses goes to another day**, which code chooses and he says yes to, or
+  which he names ([TRAINER.md](TRAINER.md#when-he-misses-a-session)).
+  Next: aerobic work on days with no lifting.
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):
   the worker asks by long polling, so it takes no public endpoint. Only the owner's own

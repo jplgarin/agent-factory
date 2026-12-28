@@ -65,6 +65,9 @@ READ_BUDGET = Budget(max_steps=3, max_tokens=12_000, max_cost_usd=Decimal("0.05"
 MAX_MEASURES = 9
 # How far from today a first day of work may lie. Further, and the date was misread.
 CYCLE_REACH = timedelta(days=60)
+# And how far a day he misses, or the one he wants its session on. A cycle has no more
+# days than this, and past it the session has had its turn again.
+MISSED_REACH = timedelta(days=2 * MAX_BLOCK_DAYS)
 
 
 class _Read(BaseModel):
@@ -92,6 +95,8 @@ class Unclear(StrEnum):
     GOAL = "goal"
     # Sets he did, where the exercise or a number of them is not clear.
     SETS = "sets"
+    # A day he cannot train on, where which one is not clear or there are several.
+    MISSED = "missed_day"
 
 
 class ProfileUnclear(StrEnum):
@@ -109,6 +114,7 @@ class DayUnclear(StrEnum):
     MINUTES = "minutes"
     MEASURE = "measure"
     SETS = "sets"
+    MISSED = "missed_day"
 
 
 class RoutineRead(StrEnum):
@@ -211,6 +217,10 @@ class DayForm(_Read):
     measurements: tuple[MeasureRead, ...]
     # Only for today: the minutes he has, when he says he has less than usual.
     minutes_today: int | None
+    # A day he did not train on or will not be able to, and the one he wants its session
+    # moved to, if he names it.
+    missed_day: date | None
+    move_to: date | None
     unclear: tuple[DayUnclear, ...]
     # What he says he did in a session, an exercise at a time.
     sets: tuple[SetsRead, ...]
@@ -226,6 +236,10 @@ class TrainerRead(_Read):
     measurements: tuple[MeasureRead, ...]
     # Only for today: the minutes he has, when he says he has less than usual.
     minutes_today: int | None
+    # A day he did not train on or will not be able to, and the one he wants its session
+    # moved to, if he names it.
+    missed_day: date | None
+    move_to: date | None
     unclear: tuple[Unclear, ...]
     # What he says he did in a session, an exercise at a time.
     sets: tuple[SetsRead, ...]
@@ -241,6 +255,8 @@ def joined(profile: ProfileForm, day: DayForm) -> TrainerRead:
         profile=profile.profile,
         measurements=day.measurements,
         minutes_today=day.minutes_today,
+        missed_day=day.missed_day,
+        move_to=day.move_to,
         unclear=tuple(one for one in Unclear if one.value in said),
         sets=day.sets,
     )
@@ -270,6 +286,10 @@ class Understood:
     unclear: tuple[Unclear, ...] = ()
     # The sets he did, every number of them checked.
     done: tuple[Done, ...] = ()
+    # The days whose session he misses, the one to deal with first, and the day he wants
+    # that session on, if he named one.
+    missed: tuple[date, ...] = ()
+    move_to: date | None = None
 
     @property
     def nothing(self) -> bool:
@@ -282,6 +302,8 @@ class Understood:
             and self.minutes_today is None
             and not self.unclear
             and not self.done
+            and not self.missed
+            and self.move_to is None
         )
 
 
@@ -367,6 +389,20 @@ def understood(read: TrainerRead, *, today: date) -> Understood:
     if minutes_today and not SHORTEST_TODAY_MIN <= minutes_today <= MAX_MINUTES:
         minutes_today = None
         unclear.append(Unclear.MINUTES)
+    day, move_to = read.missed_day, read.move_to
+    if any(one is not None and abs(one - today) > MISSED_REACH for one in (day, move_to)):
+        # A day that far from today was misread, and half of what he asked is not asked.
+        day = move_to = None
+        unclear.append(Unclear.MISSED)
+    if day is None and move_to is not None:
+        # He wants a session somewhere else and named no day of its own: it is today's.
+        day = today
+    missed = () if day is None else (day,)
+    if minutes_today == 0 and day != today:
+        # Today and another day. Today's goes first, and he is told they go one at a time.
+        missed, move_to = (today, *missed), None
+        if day is not None:
+            unclear.append(Unclear.MISSED)
     reported: list[Done] = []
     for one in read.sets[:MAX_EXERCISES_REPORTED]:
         checked = done(one.exercise, one.load_kg, one.reps)
@@ -384,6 +420,8 @@ def understood(read: TrainerRead, *, today: date) -> Understood:
         minutes_today=minutes_today,
         unclear=tuple(dict.fromkeys(unclear)),
         done=tuple(reported),
+        missed=missed,
+        move_to=move_to,
     )
 
 
@@ -471,8 +509,8 @@ def profile_brief(
             "This form holds what lasts: his goal, his experience, what he trains with, how"
             " long he has, his shifts, what hurts, what he wants brought up or stretched,"
             " and how he likes to train. A measure of his body, the sets he did, what he"
-            " asks to be shown and the minutes he has today alone are read elsewhere:"
-            " leave them out, and do not put them in unclear.",
+            " asks to be shown, the minutes he has today alone and a day he misses are read"
+            " elsewhere: leave them out, and do not put them in unclear.",
             _ALARM,
             "profile.goal: what he wants from training. recomposition is losing fat and"
             " gaining muscle at once. fitness is general health and being in shape."
@@ -530,16 +568,21 @@ def day_brief(text: str, *, today: date, session: Sequence[Exercise] = ()) -> Ta
             *session_told(session),
             _ONLY_STATED,
             "This form holds his day: what he asks to be shown, a measure of his body, the"
-            " sets he did, and the minutes he has today alone. His goal, what he trains"
-            " with, how long he has on his days in general, his shifts, what hurts and how"
-            " he likes to train are read elsewhere: leave them out, and do not put them in"
-            " unclear.",
+            " sets he did, the minutes he has today alone, and a day he misses. His goal,"
+            " what he trains with, how long he has on his days in general, his shifts, what"
+            " hurts and how he likes to train are read elsewhere: leave them out, and do not"
+            " put them in unclear.",
             "wants: today if he asks what is on today, plan if he asks for his training"
             " plan or routine, profile if he asks what the trainer knows of him, help if"
             " he asks what the trainer can do. Otherwise nothing. " + _ALARM,
             "minutes_today: only if he says how many minutes he has today, as something"
             " about today and not about his days in general. Zero if he says he cannot"
             " train today.",
+            "missed_day: the date of a day he says he did not train on or cannot train on, or"
+            " whose session he asks to move, worked out from today's date. If he names"
+            " several, the first, and put `missed_day` in unclear. Not for the kind of day"
+            " he never trains on. move_to: the date he asks to do that session on, only if"
+            " he names it.",
             "sets: the sets he says he did, an exercise at a time. exercise is its name in"
             " the list of the form. load_kg is what he lifted in kilos, zero if he added"
             " nothing to his own weight. reps is the repetitions of each set in order, or"

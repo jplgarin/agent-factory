@@ -5,7 +5,7 @@ words. So what a model read out of a sentence can be checked by code, and nothin
 sentence said can be kept and come back later as if it were the system's own words.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -140,6 +140,19 @@ class Cycle(_Model):
     first_work_day: date
 
 
+# How many moved sessions are kept at once, and how long after its day one is.
+MAX_MOVES = 8
+MOVE_KEPT = timedelta(days=2 * MAX_BLOCK_DAYS)
+
+
+class Move(_Model):
+    """A session done on another date, once: the date his plan puts it on, and the date
+    he does it (core/trainer/moves.py)."""
+
+    day: date
+    to: date
+
+
 class Profile(_Model):
     """What the trainer knows of one user. A field that is empty was never said."""
 
@@ -171,6 +184,8 @@ class Profile(_Model):
     aerobic_session_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
     # The muscles he says are tight, the one he named last at the end.
     tight: tuple[Tight, ...] = Field(default=(), max_length=MAX_TIGHT)
+    # The sessions he moved to another date, the one he moved last at the end.
+    moves: tuple[Move, ...] = Field(default=(), max_length=MAX_MOVES)
 
     @field_validator("equipment")
     @classmethod
@@ -204,3 +219,6 @@ class ProfilePatch(_Model):
     aerobic_session_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
     tight_add: tuple[Tight, ...] = Field(default=(), max_length=len(Tight))
     tight_remove: tuple[Tight, ...] = Field(default=(), max_length=len(Tight))
+    # A session to do on another date. No message fills this in: code chooses it, from a
+    # day he cannot train on (core/trainer/moves.py).
+    move: Move | None = None
