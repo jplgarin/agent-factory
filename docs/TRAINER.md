@@ -49,7 +49,7 @@ Four things hold for every write:
 - **Once.** Every write carries the message that caused it. A message that is dealt with
   twice writes once.
 - **Only its own tables.** The trainer's code may import its own rules, its own tables,
-  the sealing, and the one request that starts a run of its reader. A test holds it to
+  the sealing, and the one request that starts a run of a reader of its own. A test holds it to
   that list ([tests/unit/test_trainer_boundary.py](../tests/unit/test_trainer_boundary.py)).
   It cannot reach mail, sending or anything else.
 - **It is said back.** Every answer states what was understood, in fixed sentences, so a
@@ -73,25 +73,69 @@ Four things hold for every write:
    says whose it is ([CONVERSATION.md](CONVERSATION.md#a-sentence)), and `trainer` is one
    of its answers. If the trainer asked him something in the last ten minutes and the
    sentence asks for nothing else of the list, it is taken as the answer.
-6. **The trainer's reader fills in a form.** An agent with no tools, `trainer_reader`. The
-   sentence is fenced and the run is tainted. Its whole answer is a form in which no field
-   takes free text: each is a number, a date, a yes or no, or a word of a fixed list
+6. **The trainer's two readers each fill in a form.** Two agents with no tools, run at
+   once on the same sentence: `trainer_profile_reader` reads what lasts about him (his
+   goal, what he trains with, how long he has, his shifts, what hurts, how he likes to
+   train) and `trainer_day_reader` reads his day (what he asks to be shown, a measure,
+   the sets he did, the minutes he has today). The sentence is fenced and both runs are
+   tainted. The whole answer of each is a form in which no field takes free text: each is
+   a number, a date, a yes or no, or a word of a fixed list
    ([core/trainer/reading.py](../core/trainer/reading.py)). So nothing a sentence said
-   can be kept and come back later as if it were the system's words. The reader is given
-   today's date, what the trainer has just asked, and his shifts as two numbers, so that
-   "empiezo el lunes" can be read, and the names of the exercises of his session
-   today, which come from the list in code, so that sets he reports by a name or a place
-   can be told. It is given nothing else of what is kept of him: not his goal, not what
-   hurts, not a measure, not a load he lifted.
+   can be kept and come back later as if it were the system's words. Code joins the two
+   forms into one answer, and if either run gives none, nothing of the sentence is kept
+   and he is told it was not read: what the other half would have said is not known.
+   The first reader is given today's date, what the trainer has just asked, and his
+   shifts as two numbers, so that "empiezo el lunes" can be read. The second is given
+   today's date and the names of the exercises of his session today, which come from the
+   list in code, so that sets he reports by a name or a place can be told. Neither is
+   given anything else of what is kept of him: not his goal, not what hurts, not a
+   measure, not a load he lifted. Why there are two is told
+   [below](#why-there-are-two-readers).
 7. **Code checks every number.** A weight of 800 or a session of 900 minutes is named back
    to him and dropped. Nothing is bent to fit.
 8. **Code applies the rule, seals what is kept, and answers.**
 
 **What was not caught is said.** A sentence can speak of something without saying it
 clearly enough to fill in: "entre 75 y 90 minutos cada cuatro días" does not say which
-days. The reader marks that with a word of a fixed list (minutes, shifts, a measure, his
-equipment, his goal) and guesses nothing, and the answer names it with a way of saying
-it. A range of minutes is taken as its lower figure.
+days. A reader marks that with a word of a fixed list (minutes, shifts, a measure, his
+equipment, his goal, his sets) and guesses nothing, and the answer names it with a way of
+saying it. Each reader can mark only what its own form holds, and is told to leave alone
+what the other one reads. A range of minutes is taken as its lower figure.
+
+### Why there are two readers
+
+There was one, with one form, until 2026-12-27. The provider that holds a model to a
+form compiles the form first, and refuses one it finds too large with every request that
+carries it ("The compiled grammar is too large"). It publishes no figure for that. The
+form had 33 fields. The day it was given four more, for aerobic work and tight muscles,
+every sentence to the trainer stopped being read, and no test said a word, because no
+test reaches the provider.
+
+What was measured that day with the real provider, on `claude-sonnet-5-5`: the form
+with 35 fields was taken and with 36 it was refused, whichever field was the one too
+many. Fewer fields that may be empty did not help, nor a shorter list of exercises, nor
+putting the fields in a form inside the form. A form of 24 plain numbers was taken. So
+for forms like this one it behaves as a ceiling on the number of fields in the whole
+form. That is a description of some twenty requests on one day, and not a rule the
+provider has stated: it may weigh other things, and it may change.
+
+What is done about it:
+
+- **Two small forms in place of one.** 27 fields for what lasts about him and 12 for his
+  day, so that either can grow without the other. The cost is a second small run for
+  each sentence.
+- **A test counts.** No agent's form may have more than 30 fields
+  ([tests/unit/test_agent_specs.py](../tests/unit/test_agent_specs.py)). It is our own
+  measure, held under what was seen to pass, and it runs on every pull request.
+- **The provider is asked.** `make forms-live` sends every agent's form to the real
+  provider, with the model the agent runs on, and says which it takes
+  ([scripts/form_check.py](../scripts/form_check.py)). It needs the key, so it is not
+  part of CI: it is run by hand before a change to a form, or to the model an agent runs
+  on, is merged. It sends no word of anyone's and costs under a cent.
+- **A refusal is seen.** When a reader's run does not end well the worker's log says
+  which reader and why, as a fixed label (`trainer_reader_not_done`, with `llm_rejected`
+  for a request the provider refused), and `af status` counts it. He is told his
+  sentence was not read, and that what is asked with a word or with numbers still works.
 
 ## What it takes
 
@@ -377,11 +421,14 @@ was dealt with and whether anything was kept, and nothing of what it said.
 
 ```
 cp config.example/spaces/personal/trainer.yaml  <private config>/spaces/personal/trainer.yaml
-cp config.example/spaces/personal/prompts/trainer_reader.md  <private config>/spaces/personal/prompts/
+cp config.example/spaces/personal/prompts/trainer_profile_reader.md  <private config>/spaces/personal/prompts/
+cp config.example/spaces/personal/prompts/trainer_day_reader.md  <private config>/spaces/personal/prompts/
 ```
 
-The prompt is copied again whenever the example changes: the reader's form grows with
-what the trainer takes, and the prompt says how to fill it in.
+The prompts are copied again whenever the examples change: a reader's form grows with
+what the trainer takes, and its prompt says how to fill it in. Both are needed: a
+reader with no prompt fails every run, and a sentence is then not read. `trainer_reader.md`,
+the prompt of the one reader there was before, is no longer read and can be removed.
 
 `trainer.yaml` has two switches, read on every message:
 
@@ -394,7 +441,7 @@ It needs the conversation switched on ([CONVERSATION.md](CONVERSATION.md#what-th
 with `sentences: true` for anything that is not a word or a short measure, and the space's
 key in `.env`. Without the key it says so and keeps nothing.
 
-Each sentence a model reads is one small run of `trainer_reader`, on the bill like any
+Each sentence a model reads is two small runs, one of each reader, on the bill like any
 other (`af spend`). Words and short measures cost nothing.
 
 ## Limits
@@ -452,8 +499,14 @@ other (`af spend`). Words and short measures cost nothing.
   word for everything code can say, and that every answer fits a reply.
 - [tests/unit/test_trainer_measures.py](../tests/unit/test_trainer_measures.py): the short
   form, what a body can measure, the week's mean, the signs of alarm.
-- [tests/unit/test_trainer_reading.py](../tests/unit/test_trainer_reading.py): what the
-  reader is asked, and that a number that cannot be right is dropped and never bent.
+- [tests/unit/test_trainer_reading.py](../tests/unit/test_trainer_reading.py): what each
+  reader is asked, that its brief names every field of its form, how the two answers
+  join, that half a reading is none, and that a number that cannot be right is dropped
+  and never bent.
+- [tests/unit/test_agent_specs.py](../tests/unit/test_agent_specs.py): neither reader has
+  a tool or a field for free text, and no agent's form is larger than we allow.
+- `make forms-live`: the real provider takes both forms. By hand, with the key, before a
+  change to a form is merged. Nothing in CI can say this.
 - [tests/unit/test_trainer_boundary.py](../tests/unit/test_trainer_boundary.py): what its
   code may reach.
 - [tests/unit/test_trainer_evidence.py](../tests/unit/test_trainer_evidence.py): every
@@ -479,4 +532,5 @@ other (`af spend`). Words and short measures cost nothing.
   another job from the first sentence to the new plan, and what follows the lifting from
   the sentence that names a tight muscle to the session that stretches it.
 - [tests/db/workflows/test_trainer_reading.py](../tests/db/workflows/test_trainer_reading.py):
-  a real run of the reader.
+  a real run of each reader, started at once, with a stand-in for the model: the two
+  answers joined, and one reader refused by the provider leaving nothing kept.

@@ -234,6 +234,24 @@ python3 -c "import base64, os; print('1:' + base64.urlsafe_b64encode(os.urandom(
 If a secret may have leaked, replace it, then look at what was done while it was valid:
 `uv run af --space personal mail triage`, the approvals list, and the worker's log.
 
+## An agent stopped answering
+
+`uv run af --space personal status` counts the runs that did not end well and why. Two
+reasons mean that no second try will help, and both are mended in the configuration or
+the code and not by waiting:
+
+- `llm_rejected`: the provider refused the request. If it began with a change to the
+  form an agent answers with, or to its model, the provider may be refusing the form:
+  `make forms-live` asks it about every agent's form and prints what it said
+  ([RUNTIME.md](RUNTIME.md#checked-against-the-real-api)).
+- `config_error`: something the run reads from the private configuration is missing or
+  wrong, most often an agent's prompt that was not copied from `config.example`. The
+  worker's log names the file (`context_refused`).
+
+For the trainer the worker's log also says which of its two readers it was
+(`trainer_reader_not_done`). Until it is mended, what he asks with a word or with numbers
+still works: only sentences go through a reader.
+
 ## Updating the code
 
 ```

@@ -154,6 +154,7 @@ Without a model key in `.env` the task ends at its first model call with `llm_no
 | `make eval` | Check the synthetic evaluation sets and measure what is code, the attacks included: what code is meant to stop, it stops. `make eval-live` asks the real model, and `make redteam-live` runs the attacks on it ([docs/REDTEAM.md](docs/REDTEAM.md)) |
 | `make backup` | Seal a dump of the database, `.env` and the private configuration into your backup folder. `make backup-drill` restores the latest into a scratch database and checks it ([docs/BACKUP.md](docs/BACKUP.md)) |
 | `make llm-smoke` | One live model call through the runtime (needs `AF_ANTHROPIC_API_KEY`) |
+| `make forms-live` | Ask the real provider whether it takes the form every agent answers with. Run it before merging a change to a form: no test that fakes the provider can say this ([docs/RUNTIME.md](docs/RUNTIME.md#checked-against-the-real-api)) |
 | `make stats` | Memory and CPU per container |
 
 Schema, roles and the audit chain: [docs/DATABASE.md](docs/DATABASE.md). Memory, embeddings and the

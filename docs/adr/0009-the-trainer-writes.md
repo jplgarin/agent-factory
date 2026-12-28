@@ -24,7 +24,9 @@ So the condition has to be loosened, and the question is by how little.
    run of its reader. A test holds it to that list. No path leads from a message to mail,
    to sending, to memory or to any other table.
 2. **Models read. They do not write and they do not decide.** The trainer's reader has no
-   tools. Its answer is a form with no field for free text. Code checks every number in
+   tools. (Since 2026-12-27 there are two readers, one for what lasts about him and one
+   for his day, each with a smaller form and under the same rules: the provider refused
+   the one form when it grew.) Its answer is a form with no field for free text. Code checks every number in
    it, applies the rule, and writes. So a sentence can at worst be turned into a wrong
    number or a wrong word of a fixed list, and never into text that is stored and later
    read back as the system's own.

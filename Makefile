@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup env lint typecheck test test-integration eval eval-live redteam-live llm-smoke migrate up up-debug down logs stats collation-check collation-fix
+.PHONY: help setup env lint typecheck test test-integration eval eval-live redteam-live llm-smoke forms-live migrate up up-debug down logs stats collation-check collation-fix
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -62,6 +62,13 @@ audit-check: ## Recompute both audit logs and compare them with what was written
 
 llm-smoke: ## One live model call through the runtime (needs AF_ANTHROPIC_API_KEY, costs under a cent)
 	uv run python -m scripts.llm_smoke
+
+# The provider key of a space, read out of .env for one command and given to nothing else.
+# A key already in the environment is used as it is.
+key = $${AF_ANTHROPIC_API_KEY:-$$(grep -E '^AF_ANTHROPIC_API_KEY_$(1)=' .env | head -n 1 | cut -d= -f2- | tr -d '\r"')}
+
+forms-live: ## Ask the real provider whether it takes every agent's answer form (run it before a PR that changes one; under a cent)
+	@AF_ANTHROPIC_API_KEY="$(call key,PERSONAL)" uv run python -m scripts.form_check
 
 migrate: env ## Create or update database roles and apply migrations to the local stack
 	docker compose up -d --wait postgres

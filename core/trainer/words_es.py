@@ -250,6 +250,7 @@ NOTHING_TO_UNDO: tuple[str, ...] = ("No hay ninguna medida ni serie tuya que des
 ALREADY: tuple[str, ...] = ("Ese mensaje ya lo había apuntado.",)
 READ_FAILED: tuple[str, ...] = (
     "No he podido leer tu mensaje ahora. Prueba otra vez en un momento.",
+    "Lo que se pide con una palabra o con números sigue funcionando: hoy, plan, peso 80,5.",
 )
 NOTHING_NEW: tuple[str, ...] = ("Eso ya lo tenía apuntado así.",)
 HELP: tuple[str, ...] = (
