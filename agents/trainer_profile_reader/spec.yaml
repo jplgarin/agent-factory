@@ -1,0 +1,25 @@
+# One of the trainer's two readers (docs/TRAINER.md). It reads one sentence the owner
+# wrote to his trainer and fills in a form of numbers, dates and fixed words with what
+# the sentence states about who he is and how he trains: his goal, what he trains with,
+# how long he has, his shifts, what hurts. His day is the other reader's. It holds no
+# tools, stores nothing and delegates to nobody: code checks every number, decides what
+# is kept and what waits for his yes, and writes.
+id: trainer_profile_reader
+description: Fills in a form of numbers and fixed words with what a sentence of the owner's tells his trainer about who he is and how he trains.
+spaces: [personal]
+version: 0.1.0
+model: claude-sonnet-5-5
+system_prompt_path: prompts/trainer_profile_reader.md
+tools: []
+output_schema: agents.outputs:TrainerProfileReading
+budgets:
+  max_steps: 3
+  max_tokens: 12000
+  max_cost_usd: "0.05"
+  timeout_s: 45
+can_delegate_to: []
+max_delegation_depth: 0
+# It reads a sentence that arrived over a channel. So it is shown the owner's name,
+# languages and time zone and nothing else about him: what it was never shown it cannot
+# be talked into repeating.
+owner_data: name

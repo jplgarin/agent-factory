@@ -30,9 +30,10 @@ from apps.shared.trainer import Trainer
 from apps.worker.messages import WORKFLOW, RunRequest
 from core.domain.agent import instance_id
 from core.domain.space import Space
-from core.domain.task import TaskOrigin
+from core.domain.task import RunStatus, TaskOrigin
 from core.messaging.inbound import plain
 from core.messaging.models import Channel, Reply
+from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
 from core.trainer import words_es as words
 from core.trainer.cycle import CycleDay, day_of
@@ -65,15 +66,17 @@ from core.trainer.profile import (
 )
 from core.trainer.progress import WINDOW, progress
 from core.trainer.reading import (
+    DAY_AGENT,
+    PROFILE_AGENT,
     READ_BUDGET,
     TRAINER_ACTOR,
-    TRAINER_AGENT,
     TrainerRead,
     Unclear,
     Understood,
     Wants,
+    day_brief,
+    profile_brief,
     read_trainer,
-    trainer_brief,
     understood,
 )
 from core.trainer.safety import alarm_in
@@ -119,9 +122,10 @@ class Reading(Protocol):
 
 
 class ModelTrainerReading:
-    """Has a model read a sentence for the trainer. An ordinary run of an agent with no
-    tools: its budget, its audit events, its place on the bill and the owner's pause
-    switch are those of any other."""
+    """Has models read a sentence for the trainer: two runs at once, of two agents with
+    no tools, each held to a small form of its own. Each is an ordinary run: its budget,
+    its audit events, its place on the bill and the owner's pause switch are those of
+    any other."""
 
     def __init__(self, *, space: Space, client: Client) -> None:
         self._space = space
@@ -136,14 +140,22 @@ class ModelTrainerReading:
         shifts: Shifts | None,
         session: Sequence[Exercise],
     ) -> TrainerRead | None:
+        profile, day = await asyncio.gather(
+            self._run(
+                PROFILE_AGENT,
+                profile_brief(text, today=today, waiting_for=waiting_for, shifts=shifts),
+            ),
+            self._run(DAY_AGENT, day_brief(text, today=today, session=session)),
+        )
+        return read_trainer(profile, day)
+
+    async def _run(self, agent: str, brief: TaskBrief) -> RunResult:
         task_id = uuid4()
         run = RunRequest(
             space=self._space,
             task_id=task_id,
-            agent_id=instance_id(TRAINER_AGENT, self._space),
-            brief=trainer_brief(
-                text, today=today, waiting_for=waiting_for, shifts=shifts, session=session
-            ),
+            agent_id=instance_id(agent, self._space),
+            brief=brief,
             budget=READ_BUDGET,
             origin=TaskOrigin.API,
             requested_by=TRAINER_ACTOR,
@@ -159,7 +171,18 @@ class ModelTrainerReading:
             result_type=RunResult,
             execution_timeout=timedelta(seconds=READ_TIMEOUT_S),
         )
-        return read_trainer(result)
+        if result.status is not RunStatus.DONE:
+            # Which reader, and the fixed label of how its run ended: `llm_rejected` is
+            # the provider refusing the request, which no second try mends. Nothing of
+            # what he wrote and nothing a model wrote.
+            log.warning(
+                "trainer_reader_not_done",
+                space=self._space.value,
+                agent=agent,
+                status=result.status.value,
+                reason=result.reason,
+            )
+        return result
 
 
 @dataclass(frozen=True, slots=True)

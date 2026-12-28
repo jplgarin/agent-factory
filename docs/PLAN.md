@@ -317,6 +317,10 @@ What M8 leaves for later, each its own decision and not a to-do:
   and stretching follow the lifting in every session**, in a quarter of its minutes,
   rising with the cycles he trains in, and he can say how much of it he wants. **A
   summary sets his weight, his measures and his loads side by side over twelve weeks.**
+  A sentence is read by two small readers at once, since the provider refused the form
+  of the one there was when it grew (2026-12-27,
+  [TRAINER.md](TRAINER.md#why-there-are-two-readers)): a test now caps every agent's
+  form, and `make forms-live` asks the provider itself before a form changes.
   Next: moving a session he misses, and aerobic work on other days.
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):

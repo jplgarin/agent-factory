@@ -228,6 +228,30 @@ no push or pull request trigger, so only someone with write access can start it 
 never reaches code from a fork. If the call fails, the result names the kind of error, the
 status and error code the API gave, and what to do.
 
+**The forms are checked against it too.** An agent that answers with a form is held to it by
+the API, which compiles the form before the model writes a word and refuses one it finds too
+large with every request that carries it. The limit is not published, and a stub of the API
+takes any form. On 2026-12-27 a form that had grown by four fields was refused that way, and
+the agent that answered with it answered nothing until it was split in two
+([TRAINER.md](TRAINER.md#why-there-are-two-readers)). Two things stand against a second time:
+
+- A unit test counts the fields of every agent's form and allows 30
+  (`MAX_FORM_FIELDS`, [integrations/llm/anthropic/provider.py](../integrations/llm/anthropic/provider.py)).
+  That day the API took 35 and refused 36. The count is our own measure and not the API's.
+- `make forms-live` sends every agent's form to the API, with the model the agent runs on and
+  the tool every run carries, and says which it takes
+  ([scripts/form_check.py](../scripts/form_check.py)). It reads the key of the personal space
+  out of `.env` for that one command, sends one fixed sentence and no word of anyone's, and
+  costs under a cent. For a form the API refuses it prints what the API said: this is the one
+  place its message is shown, because nothing private went into the request.
+
+```sh
+make forms-live
+```
+
+It is never part of CI, for the reason the smoke test is not: the key. **A change to a form, or
+to the model an agent runs on, is not merged before it has passed.**
+
 Result of 2026-12-02, started from the workflow on `main`. Every run passed: two model calls,
 one tool call, the right answer.
 

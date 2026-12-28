@@ -13,15 +13,21 @@ It translates the provider-neutral request into a Messages API call and back:
 
 The client is created without its own retries. Retrying is the caller's job, so that a
 workflow sees and counts every attempt (ADR 0001).
+
+The API compiles an answer form before the model writes a word, and refuses one that is too
+large with every request that carries it. `form_fields` counts what a test holds every
+agent's form to, and `form_refusal` asks the API itself (`make forms-live`).
 """
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import anthropic
 from anthropic import AsyncAnthropic, transform_schema
 from anthropic.types import Message as ApiMessage
-from pydantic import SecretStr
+from pydantic import JsonValue, SecretStr
 
+from core.domain.tool import ToolSpec
 from core.llm.models import (
     LLMRequest,
     LLMResponse,
@@ -48,6 +54,20 @@ _RATE_LIMITED = 429
 _PAYMENT_REQUIRED = 402
 _NOT_FOUND = 404
 _SPEND_LIMITS = (anthropic.EnforcedSpendLimitReachedError, anthropic.ContractSpendLimitReachedError)
+_CALL_ERRORS = (anthropic.APITimeoutError, anthropic.APIConnectionError, anthropic.APIStatusError)
+
+# The most fields a form an agent answers with may have, counted over the whole form as it
+# is sent. The API publishes no such limit. On 2026-12-27 it took a form of 35 fields and
+# refused the same form with 36 ("The compiled grammar is too large"), whichever field was
+# the one added, and nesting them changed nothing (docs/TRAINER.md). What it weighs is not
+# only the count, so this is held well under what was seen to pass, and a form that
+# changes is shown to the API itself before it is merged (`make forms-live`).
+MAX_FORM_FIELDS = 30
+# What a form is asked about with. No word of anyone's, so the API's answer repeats none.
+_FORM_QUESTION = "Answer with the form, with every field empty."
+# The answer is thrown away: what is asked is whether the form is taken.
+_FORM_TOKENS = 16
+_REASON_CHARS = 300
 
 
 def wire_name(name: str) -> str:
@@ -118,9 +138,29 @@ def to_api(request: LLMRequest) -> dict[str, Any]:
         tools[-1]["cache_control"] = _CACHE
         params["tools"] = tools
     if request.output_schema is not None:
-        schema = transform_schema(dict(request.output_schema))
+        schema = sent_form(request.output_schema)
         params["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
     return params
+
+
+def sent_form(schema: Mapping[str, JsonValue]) -> dict[str, Any]:
+    """An answer form as the API is sent it."""
+    return transform_schema(dict(schema))
+
+
+def _fields(node: object) -> int:
+    if isinstance(node, list):
+        return sum(_fields(one) for one in node)
+    if not isinstance(node, dict):
+        return 0
+    own = node.get("properties")
+    return (len(own) if isinstance(own, dict) else 0) + sum(_fields(one) for one in node.values())
+
+
+def form_fields(schema: Mapping[str, JsonValue]) -> int:
+    """How many fields an answer form has as it is sent: every one of every object in it,
+    however deep. It is what `MAX_FORM_FIELDS` is a limit of."""
+    return _fields(sent_form(schema))
 
 
 def from_api(message: ApiMessage, names: dict[str, str]) -> LLMResponse:
@@ -183,16 +223,61 @@ def _status_error(error: anthropic.APIStatusError) -> LLMError:
     return LLMError("rejected", retryable=False, detail=detail)
 
 
+def _call_error(error: anthropic.APIError) -> LLMError:
+    # A timeout is a kind of connection error to the SDK, so it is asked about first.
+    if isinstance(error, anthropic.APITimeoutError):
+        return LLMError("timeout", retryable=True)
+    if isinstance(error, anthropic.APIStatusError):
+        return _status_error(error)
+    return LLMError("connection", retryable=True)
+
+
 async def create(client: AsyncAnthropic, params: dict[str, Any]) -> ApiMessage:
     """One call to the Messages API, with whatever goes wrong told as an `LLMError`."""
     try:
         return await client.messages.create(**params)
-    except anthropic.APITimeoutError:
-        raise LLMError("timeout", retryable=True) from None
-    except anthropic.APIConnectionError:
-        raise LLMError("connection", retryable=True) from None
-    except anthropic.APIStatusError as error:
-        raise _status_error(error) from None
+    except _CALL_ERRORS as error:
+        raise _call_error(error) from None
+
+
+def _said(error: anthropic.BadRequestError) -> str:
+    body = error.body
+    inner = body.get("error") if isinstance(body, dict) else None
+    message = inner.get("message") if isinstance(inner, dict) else None
+    said = message if isinstance(message, str) and message else error.message
+    return " ".join(said.split())[:_REASON_CHARS]
+
+
+async def form_refusal(
+    client: AsyncAnthropic,
+    *,
+    model: str,
+    schema: Mapping[str, JsonValue],
+    tools: Sequence[ToolSpec] = (),
+) -> str | None:
+    """Why the API refuses to hold this model to this form, or None when it takes it.
+
+    It asks with the form and the tools as a run sends them, and with no word of anyone's:
+    one fixed sentence in place of a prompt and a brief. So the API's message can repeat
+    nothing private, and here, and only here, it is passed on: it is what says why. A
+    request the API refuses for another reason, one with no credit behind it for one, is
+    refused with the same status, and its message says so.
+    """
+    asked = LLMRequest(
+        model=model,
+        system="",
+        messages=(Message.user(_FORM_QUESTION),),
+        tools=tuple(tools),
+        max_output_tokens=_FORM_TOKENS,
+        output_schema=dict(schema),
+    )
+    try:
+        await client.messages.create(**to_api(asked))
+    except anthropic.BadRequestError as error:
+        return _said(error)
+    except _CALL_ERRORS as error:
+        raise _call_error(error) from None
+    return None
 
 
 def client_for(api_key: SecretStr, *, timeout_s: float) -> AsyncAnthropic:

@@ -23,7 +23,13 @@ from core.llm.models import (
 )
 from core.llm.provider import LLMError
 from integrations.llm.anthropic.pricing import PRICES, SOURCE, VERIFIED_ON
-from integrations.llm.anthropic.provider import AnthropicProvider, to_api, wire_name
+from integrations.llm.anthropic.provider import (
+    AnthropicProvider,
+    form_refusal,
+    sent_form,
+    to_api,
+    wire_name,
+)
 from tests.unit.runtime_fakes import SEARCH, STATUS, Triage
 
 MODEL = "claude-sonnet-5-5"
@@ -47,11 +53,12 @@ class Api:
         status, body = reply
         return httpx2.Response(status, json=body)
 
-    def provider(self) -> AnthropicProvider:
+    def client(self) -> AsyncAnthropic:
         http = httpx2.AsyncClient(transport=httpx2.MockTransport(self._handle))
-        return AnthropicProvider(
-            AsyncAnthropic(api_key="test-key", http_client=http, max_retries=0)
-        )
+        return AsyncAnthropic(api_key="test-key", http_client=http, max_retries=0)
+
+    def provider(self) -> AnthropicProvider:
+        return AnthropicProvider(self.client())
 
 
 def _message(
@@ -286,6 +293,71 @@ async def test_two_tools_with_the_same_wire_name_are_refused_before_any_call() -
         await api.provider().complete(_request(tools=(dotted, flat)))
     assert (caught.value.kind, caught.value.retryable) == ("tool_name_collision", False)
     assert api.bodies == []
+
+
+TOO_LARGE = (
+    "The compiled grammar is too large, which would cause performance issues. Simplify your"
+    " tool schemas or reduce the number of strict tools."
+)
+
+
+async def test_a_form_the_api_takes_is_asked_about_as_a_run_would_send_it() -> None:
+    # The answer is cut short on purpose: only whether the form was taken is asked.
+    api = Api(_message({"type": "text", "text": "{"}, stop="max_tokens"))
+    assert await form_refusal(api.client(), model=MODEL, schema=SCHEMA) is None
+    (body,) = api.bodies
+    run = to_api(_request(output_schema=SCHEMA))
+    assert body["output_config"] == run["output_config"]
+    assert body["output_config"]["format"]["schema"] == sent_form(SCHEMA)
+    assert (body["model"], body["max_tokens"]) == (MODEL, 16)
+    # One fixed sentence, and nothing else: no system prompt, no word of anyone's.
+    assert set(body) == {"model", "max_tokens", "messages", "output_config"}
+    (message,) = body["messages"]
+    assert message["role"] == "user"
+    assert [block["type"] for block in message["content"]] == ["text"]
+    # The tools a run carries go with the form when they are given, under their wire names.
+    api = Api(_message({"type": "text", "text": "{"}, stop="max_tokens"))
+    tools = (SEARCH.spec(), STATUS.spec())
+    assert await form_refusal(api.client(), model=MODEL, schema=SCHEMA, tools=tools) is None
+    assert api.bodies[0]["tools"] == run["tools"]
+
+
+async def test_a_form_the_api_refuses_comes_back_with_what_the_api_said() -> None:
+    refused = (
+        400,
+        {"type": "error", "error": {"type": "invalid_request_error", "message": TOO_LARGE}},
+    )
+    api = Api(refused, (400, {"unexpected": True}))
+    client = api.client()
+    assert await form_refusal(client, model=MODEL, schema=SCHEMA) == TOO_LARGE
+    # A refusal with no words of its own still comes back as one, and as one line.
+    said = await form_refusal(client, model=MODEL, schema=SCHEMA)
+    assert said is not None
+    assert "\n" not in said
+    assert len(said) <= 300
+    assert len(api.bodies) == 2
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind"),
+    [
+        (_error(401, "authentication_error"), "unauthorized"),
+        (_error(404, "not_found_error"), "not_found"),
+        (_error(429, "rate_limit_error"), "rate_limited"),
+        (_error(529, "overloaded_error"), "overloaded"),
+        (httpx2.ConnectError("refused"), "connection"),
+        (httpx2.ReadTimeout("slow"), "timeout"),
+    ],
+)
+async def test_a_form_that_could_not_be_asked_about_is_an_error_and_not_a_verdict(
+    reply: Any, kind: str
+) -> None:
+    api = Api(reply)
+    with pytest.raises(LLMError) as caught:
+        await form_refusal(api.client(), model=MODEL, schema=SCHEMA)
+    assert caught.value.kind == kind
+    assert "SECRET-BODY-TEXT" not in f"{caught.value} {caught.value.detail}"
+    assert len(api.bodies) == 1
 
 
 def test_wire_names_have_no_dots() -> None:

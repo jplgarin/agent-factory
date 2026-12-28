@@ -12,6 +12,8 @@ from agents.outputs import (
     NewsGrouping,
     Reply,
     Report,
+    TrainerDayReading,
+    TrainerProfileReading,
     Triage,
 )
 from apps.shared.agent_specs import (
@@ -31,7 +33,10 @@ from core.mail.drafting import DRAFT_BUDGET, DraftedReply
 from core.mail.triage import RUN_BUDGET, Verdict
 from core.news.models import GROUP_BUDGET, Group
 from core.orchestration.registry import AgentRegistry
+from core.trainer.reading import DAY_AGENT, PROFILE_AGENT, READERS, DayForm, ProfileForm
+from core.trainer.reading import READ_BUDGET as TRAINER_READ_BUDGET
 from integrations.llm.anthropic.pricing import PRICES
+from integrations.llm.anthropic.provider import MAX_FORM_FIELDS, form_fields
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "config.example"
@@ -65,7 +70,8 @@ def test_each_space_has_its_orchestrator() -> None:
         "news_grouper",
         "orchestrator_personal",
         "orchestrator_synaption",
-        "trainer_reader",
+        "trainer_day_reader",
+        "trainer_profile_reader",
     ]
     for space in Space:
         registry = AgentRegistry(space, specs)
@@ -133,8 +139,9 @@ def test_the_agents_whose_words_leave_are_shown_only_the_owners_name() -> None:
     assert shown.pop("news_grouper") is OwnerData.NAME
     # The message reader reads a sentence that arrived over a channel.
     assert shown.pop("message_reader") is OwnerData.NAME
-    # And so does the trainer's reader.
-    assert shown.pop("trainer_reader") is OwnerData.NAME
+    # And so do the trainer's two readers.
+    assert shown.pop("trainer_profile_reader") is OwnerData.NAME
+    assert shown.pop("trainer_day_reader") is OwnerData.NAME
     assert set(shown.values()) == {OwnerData.FULL}
 
 
@@ -195,36 +202,85 @@ def test_the_message_reader_can_only_answer_with_one_word_of_a_list() -> None:
 NULLABLE_CAP = 12
 
 
-def test_the_trainers_reader_can_only_fill_in_a_form_that_has_no_room_for_words() -> None:
-    """It reads a sentence that arrived over a channel, and what it reads is kept. So it
+def _free_text(node: object) -> list[object]:
+    if isinstance(node, dict):
+        here = [node] if node.get("type") == "string" and not {"enum", "format"} & set(node) else []
+        return here + [found for value in node.values() for found in _free_text(value)]
+    if isinstance(node, list):
+        return [found for value in node for found in _free_text(value)]
+    return []
+
+
+@pytest.mark.parametrize(
+    ("agent", "form"),
+    [
+        (PROFILE_AGENT, "agents.outputs:TrainerProfileReading"),
+        (DAY_AGENT, "agents.outputs:TrainerDayReading"),
+    ],
+)
+def test_a_reader_of_the_trainer_can_only_fill_in_a_form_that_has_no_room_for_words(
+    agent: str, form: str
+) -> None:
+    """Each reads a sentence that arrived over a channel, and what it reads is kept. So it
     has no tool and nobody to hand work to, and no field of its answer takes free text:
     each is a number, a date, a yes or no, or a word of a fixed list (docs/TRAINER.md)."""
     specs = {spec.id: spec for spec in load_agent_specs()}
-    reader = specs["trainer_reader"]
+    reader = specs[agent]
     assert (reader.tools, reader.can_delegate_to, reader.max_delegation_depth) == ((), (), 0)
-    assert reader.output_schema == "agents.outputs:TrainerReading"
+    assert reader.output_schema == form
     assert reader.spaces == (Space.PERSONAL,)
-
-    def free_text(node: object) -> list[object]:
-        if isinstance(node, dict):
-            here = (
-                [node]
-                if node.get("type") == "string" and not {"enum", "format"} & set(node)
-                else []
-            )
-            return here + [found for value in node.values() for found in free_text(value)]
-        if isinstance(node, list):
-            return [found for value in node for found in free_text(value)]
-        return []
+    assert reader.budgets == TRAINER_READ_BUDGET
+    for spec in specs.values():
+        assert agent not in spec.can_delegate_to
 
     schema = load_output_models((reader,))[reader.output_schema].model_json_schema()
-    assert free_text(schema) == []
+    assert _free_text(schema) == []
     # The provider that holds a model to a form allows few fields that may be left out
     # and at most sixteen that may be empty. None may be left out here, and the ones
     # that may be empty stay well under what it allows.
     forms = [schema, *schema["$defs"].values()]
     assert all(set(form.get("required", ())) == set(form.get("properties", ())) for form in forms)
     assert str(schema).count("'null'") <= NULLABLE_CAP
+
+
+def test_the_two_readers_of_the_trainer_are_the_ones_the_code_runs() -> None:
+    assert READERS == (PROFILE_AGENT, DAY_AGENT)
+    assert set(READERS) == {spec.id for spec in load_agent_specs() if "trainer" in spec.id}
+    assert issubclass(TrainerProfileReading, ProfileForm)
+    assert issubclass(TrainerDayReading, DayForm)
+
+
+def test_no_agent_answers_with_a_form_too_large_for_the_provider() -> None:
+    """The provider compiles a form before the model writes a word and refuses one that is
+    too large, with every request. The trainer's one reader stopped answering that way on
+    2026-12-27, the day its form went from 33 fields to 37, and no test said a word,
+    because none reaches the provider. This one counts. It is not the provider's own
+    measure, which is not published: `make forms-live` asks the provider itself, and a
+    change to a form is not merged before it has (docs/TRAINER.md)."""
+    specs = load_agent_specs()
+    models = load_output_models(specs)
+    sizes = {spec.id: form_fields(models[spec.output_schema].model_json_schema()) for spec in specs}
+    assert {agent: size for agent, size in sizes.items() if size > MAX_FORM_FIELDS} == {}
+    # What they are today, so that a form that grows is seen growing.
+    assert (sizes[PROFILE_AGENT], sizes[DAY_AGENT]) == (27, 12)
+    # The cap is under what the provider was seen to take, with room to spare.
+    assert MAX_FORM_FIELDS < 35
+
+
+def test_fields_are_counted_through_the_whole_form_as_it_is_sent() -> None:
+    class Inner(BaseModel):
+        a: int
+        b: int | None
+
+    class Outer(BaseModel):
+        one: Inner
+        many: tuple[Inner, ...]
+        maybe: Inner | None
+        plain: str
+
+    # Four of its own and two of the one form inside it, however often that one is used.
+    assert form_fields(Outer.model_json_schema()) == 6
+    assert form_fields({"type": "object", "properties": {}}) == 0
 
 
 def test_the_news_grouper_can_only_answer_with_numbers() -> None:

@@ -11,7 +11,7 @@ from core.mail.drafting import DraftedReply
 from core.mail.triage import Verdict
 from core.messaging.reading import Asked
 from core.news.models import Grouping
-from core.trainer.reading import TrainerRead
+from core.trainer.reading import DayForm, ProfileForm
 
 Line = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
 
@@ -65,7 +65,14 @@ class MessageRead(Asked):
     list and does the rest (docs/CONVERSATION.md)."""
 
 
-class TrainerReading(TrainerRead):
-    """What the trainer's reader answers: what one sentence of the owner's states about
-    him, as numbers, dates and fixed words. No text. Code checks every number, decides
-    what is kept and what waits for his yes, and writes (docs/TRAINER.md)."""
+class TrainerProfileReading(ProfileForm):
+    """What the reader of who the owner is and how he trains answers: what one sentence
+    of his states about that, as numbers, dates and fixed words. No text. Code checks
+    every number, decides what is kept and what waits for his yes, and writes
+    (docs/TRAINER.md)."""
+
+
+class TrainerDayReading(DayForm):
+    """What the reader of the owner's day answers: what one sentence of his asks to be
+    shown, and the measures and the sets it states, as numbers and fixed words. No text.
+    Code checks every number and writes (docs/TRAINER.md)."""

@@ -87,8 +87,8 @@ tool call costs nothing today; on the day one does, its cost belongs in the bill
 becoming a model call in the count.
 
 What is **not** counted is anything that does not write a step: the live smoke test
-(`make llm-smoke`) and the evaluations (`make eval-live`), both of which call the real
-API when the owner runs them by hand. That is the right line for keeping accounts, since
+(`make llm-smoke`), the check of the agents' forms (`make forms-live`) and the evaluations
+(`make eval-live`), all of which call the real API when the owner runs them by hand. That is the right line for keeping accounts, since
 those are the cost of building the thing rather than of running it, but it is said in the
 answer itself rather than left to be discovered.
 
