@@ -6,14 +6,13 @@ measures. It keeps that, tells him what it understood, makes the plan of his cyc
 it, and gives him the session of the day.
 
 What the owner can use today through the bot: the profile, the cycle, the measurements,
-the plan of his cycle, the session of each day, the record of the sets he does, from
-which the load of each exercise and the weekly sets rise, and a summary of how his
-weight, his measures and his loads have changed. A session is lifting, then
-aerobic work, then stretching for the muscles he says are tight. Two things are **not
-reachable from the bot yet**, and [the plan](#the-plan) says so where it describes them:
-agility, intervals and the rule for the longest run are written and tested and have no
-place in his days, and a session he misses is not moved to another day. Nothing below
-describes something that is not built.
+the plan of his cycle, the session of each day, another day for a session he misses, the
+record of the sets he does, from which the load of each exercise and the weekly sets rise,
+and a summary of how his weight, his measures and his loads have changed. A session is
+lifting, then aerobic work, then stretching for the muscles he says are tight. Some of
+what is written is **not reachable from the bot yet**, and [the plan](#the-plan) says so
+where it describes it: agility, intervals and the rule for the longest run are written and
+tested and have no place in his days. Nothing below describes something that is not built.
 
 It speaks Spanish. The rest of the bot speaks English. What the trainer says lives in one
 module ([core/trainer/words_es.py](../core/trainer/words_es.py)), so another language is
@@ -35,6 +34,7 @@ he tells the trainer may be written **in the trainer's own tables**, under one r
 | Something the trainer did not know, or that makes it go more carefully | "me duele la rodilla", "tengo mancuernas" | It is kept at once and said back to him |
 | How long he has, or how he likes to train | "los días libres tengo 60 minutos", "prefiero cuerpo completo", "tres días por ciclo", "quiero mejorar el pecho", "tengo los isquios acortados", "corro una hora a la semana" | It is kept at once every time it changes, and said back to him. No limit of his hangs on it |
 | Something that replaces what he said before, or takes a limit away | "la rodilla ya está bien", a new goal | It is shown to him and kept only if he answers `sí` within ten minutes |
+| A session he cannot do on its day | "hoy no puedo entrenar", "ayer no entrené", "mueve la sesión del lunes al jueves" | A day is offered for it, or the one he named is. It is moved only if he answers `sí` within ten minutes |
 
 The rule is code ([core/trainer/profile.py](../core/trainer/profile.py)). A model reads
 the sentence, and a model can read it wrong. Read wrong, a sentence can add to what the
@@ -77,7 +77,7 @@ Four things hold for every write:
    once on the same sentence: `trainer_profile_reader` reads what lasts about him (his
    goal, what he trains with, how long he has, his shifts, what hurts, how he likes to
    train) and `trainer_day_reader` reads his day (what he asks to be shown, a measure,
-   the sets he did, the minutes he has today). The sentence is fenced and both runs are
+   the sets he did, the minutes he has today, a day he misses). The sentence is fenced and both runs are
    tainted. The whole answer of each is a form in which no field takes free text: each is
    a number, a date, a yes or no, or a word of a fixed list
    ([core/trainer/reading.py](../core/trainer/reading.py)). So nothing a sentence said
@@ -121,7 +121,7 @@ provider has stated: it may weigh other things, and it may change.
 
 What is done about it:
 
-- **Two small forms in place of one.** 27 fields for what lasts about him and 12 for his
+- **Two small forms in place of one.** 27 fields for what lasts about him and 14 for his
   day, so that either can grow without the other. The cost is a second small run for
   each sentence.
 - **A test counts.** No agent's form may have more than 30 fields
@@ -153,7 +153,8 @@ What is done about it:
 | `sí`, `no` | Answers a change it asked him about |
 | A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a muscle group to bring up, a muscle that is tight, how much aerobic work he does in a week and how much he wants in a session, a measure |
 | "hoy solo tengo 20 minutos" | Today's session cut to that. Nothing of it is kept, and his days stay as they were |
-| "hoy no puedo entrenar" | Says so back. The session he misses is not moved to another day yet |
+| "hoy no puedo entrenar", "ayer no entrené", "el jueves no puedo" | Offers another day for that session, and moves it if he answers `sí`. See [below](#when-he-misses-a-session) |
+| "mueve la sesión de hoy al sábado" | The same, for the day he names, or says why it cannot go there |
 | "press de banca 60 kg 8 8 7" | The sets of an exercise by its name, read by the reader. It names the exercise from the list in code and can name no other |
 
 It asks for what is missing three questions at a time, in one order.
@@ -181,6 +182,48 @@ next `plan` and the next `hoy` are made from it.
 The day his shifts are counted from is never guessed. Other shifts are not counted from
 the day the old ones were: a week of work that starts on the wrong day is a wrong plan
 that looks right.
+
+### When he misses a session
+
+His plan repeats, and one day of it can go wrong without the plan being wrong. So a
+missed session is moved **once**, and the plan stays as it was
+([core/trainer/moves.py](../core/trainer/moves.py)).
+
+He says he cannot train today, that he did not train yesterday, or that he will not be
+able to on Thursday. The reader gives code a date and nothing more. Code finds the day:
+
+1. **Only a day that can hold it.** Today or later, with no session of its own, with at
+   least 20 minutes by his profile, and before that session's turn comes round again. A
+   day he has said he cannot train on is not one.
+2. **Within a week of its own day**, and never one that would leave more days running
+   than his plan has, or than three where it has fewer.
+3. **Of those, the one with the most rest on both sides.** Then the one that leaves the
+   fewest days running, then the one with the most time for it, then the nearest. For a
+   day that has not come yet, that may be the day before it.
+
+He is told which session, which day, how many days running he would train and whether the
+session is cut to the time he has there. **Nothing is moved until he answers `sí`.** With
+no such day he is told so, and the plan is as it was. If all his free days already hold a
+session, that is what happens.
+
+He can name the day instead. Then only the first rule holds: a day with more days running
+than the trainer would choose is his to take, and he is told what it leaves. The same
+sentence takes a session back to its own day.
+
+What is kept is two dates, in his sealed profile: the day the plan puts the session on,
+and the day he does it. From then on `hoy` says on the one that it moved and on the other
+what it is, cut to the minutes of that day if it has fewer. `1 80 8 8 8` counts by the
+session he really has that day. `plan` names the sessions that are out of their place
+while it still matters.
+
+**A move holds only while it makes sense.** If the plan no longer has a session on the
+first day, has one of its own on the second, or leaves him no time there, the move is as
+if it were not there. A change of shifts he says yes to drops them all: they were dates
+of another plan. A day he reported sets on is done, and is not missed.
+
+One session at a time. If he names several days, the first is dealt with and he is told
+to say the next. If the same message asks for something else that needs his yes, that
+goes first.
 
 ### The cycle
 
@@ -245,6 +288,7 @@ names a source that is not there, or if a source is listed that no rule uses.
 | Range of motion | Lifts through their full range | Alizadeh et al. 2023 |
 | Agility | Twice a cycle, rising slowly. The best dose is not known, and the rule says so | Garber et al. 2011 |
 | Where the sessions go | As far apart as his days allow. On days running the routine is the one he would have anyway, each day led by another movement, and the plan says so | Yang et al. 2018, Zaroni et al. 2019, Ramos-Campo et al. 2024. The spreading and the order of the movements are ours |
+| A session he misses | Goes, with his yes, to the day within a week of its own with the most rest on both sides, with no more days running than his plan has, or than three | Yang et al. 2018 for the three days running, which its groups trained on every week. The choice of the day and the week are ours |
 | Balance | No muscle group is left under its aim while another is over it: sets are taken where they are least missed and given where they are most | Pelland et al. 2024 for the counting. The levelling is ours |
 | A muscle group to bring up | Four more sets a week than the others, for as long as he asks, and first in line when time is short | Pelland et al. 2024. How many more is ours |
 | The least that is added | 2.5 kg on a barbell or a cable, 2 kg on a dumbbell, 4 kg on a kettlebell, 5 kg on a machine | Ours. Gyms differ, so the load he reports next is what counts |
@@ -391,7 +435,7 @@ measure given once is shown alone.
 | Table | Holds | Sealed |
 |---|---|---|
 | `trainer_users` | Which account is which user, and what the trainer last asked him | No |
-| `trainer_profiles` | What it knows of him, one row for each time it changed | Yes |
+| `trainer_profiles` | What it knows of him, one row for each time it changed, with the sessions he moved | Yes |
 | `trainer_measurements` | One row for each measure. The day is in the clear, what was measured and its number are not | Yes |
 | `trainer_pending` | A change that waits for his yes, and how it ended | Yes |
 | `trainer_sets` | One row for the sets of each exercise he reported. The day is in the clear. Which exercise, the load and the repetitions are not | Yes |
@@ -472,8 +516,13 @@ other (`af spend`). Words and short measures cost nothing.
   say returns to the quarter. The same holds for the routine and the training days.
 - **Which muscle is tight is his word.** The trainer tests nothing and stretches no
   muscle he has not named. A part that hurts is a limitation and is not stretched for it.
-- **A session he misses is not moved.** The session of a day is the one his cycle puts
-  on that day, and a number he reports is an exercise of that day's session.
+- **A day with no sets reported is not taken for a missed one.** He may have trained and
+  said nothing. A session is moved when he says he misses it, and never before.
+- **Where a missed session goes is told by the days and not by the muscles.** Two days
+  running may train the same part of the body, with a routine that divides it. He is told
+  that they are running, and can name another day.
+- **A session is moved whole.** It is not shared out among the others, and one that finds
+  no day is let go.
 - **His progress is described and not judged.** `progreso` sets what he reported side
   by side over twelve weeks. It calls nothing good or bad and sets nothing against an
   aim: there is no aim for his weight or his measures until the nutrition is built. It
@@ -495,6 +544,10 @@ other (`af spend`). Words and short measures cost nothing.
 - [tests/unit/test_trainer_schedule.py](../tests/unit/test_trainer_schedule.py): where the
   sessions go, the plan that comes of a profile, and a change from four days on and four
   off to a week from Monday to Friday.
+- [tests/unit/test_trainer_moves.py](../tests/unit/test_trainer_moves.py): which day a
+  missed session goes to, that the rule holds over many shapes of shifts, minutes and
+  routines, what is said of a day he names, moving it again and back, and that a move
+  means nothing once the plan has changed under it.
 - [tests/unit/test_trainer_words.py](../tests/unit/test_trainer_words.py): that there is a
   word for everything code can say, and that every answer fits a reply.
 - [tests/unit/test_trainer_measures.py](../tests/unit/test_trainer_measures.py): the short
@@ -530,7 +583,8 @@ other (`af spend`). Words and short measures cost nothing.
   shadow mode, and that neither his words nor the answer's are left in the record. The
   plan and the session of the day, a day with less time, what a sentence left unclear,
   another job from the first sentence to the new plan, and what follows the lifting from
-  the sentence that names a tight muscle to the session that stretches it.
+  the sentence that names a tight muscle to the session that stretches it. And a missed
+  session from the sentence to the day it is done on, with his yes and without it.
 - [tests/db/workflows/test_trainer_reading.py](../tests/db/workflows/test_trainer_reading.py):
   a real run of each reader, started at once, with a stand-in for the model: the two
   answers joined, and one reader refused by the provider leaving nothing kept.

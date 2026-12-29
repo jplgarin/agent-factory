@@ -278,7 +278,9 @@ async def _mail_action(conn: asyncpg.Connection, space: Space) -> None:
     )
 
 
-# A day of its own for each seeded message: one space says one thing about one day.
+# A day of its own for each seeded message: one space says one thing about one day. They
+# start before any day tests/db/days.py gives out, and before what a test adds to one.
+_FIRST_DAY = date(1900, 1, 1)
 _DAYS = count()
 
 
@@ -303,7 +305,7 @@ async def _outbound_message(conn: asyncpg.Connection, space: Space) -> None:
         " VALUES ($1, $2, 'telegram', 'brief', $3, 'Mail of a day.')",
         space.value,
         uuid.uuid4(),
-        date(2026, 1, 1) + timedelta(days=next(_DAYS)),
+        _FIRST_DAY + timedelta(days=next(_DAYS)),
     )
 
 
@@ -312,7 +314,7 @@ async def _news_brief(conn: asyncpg.Connection, space: Space) -> None:
         "INSERT INTO news_briefs (space, id, day, slot) VALUES ($1, $2, $3, 0)",
         space.value,
         uuid.uuid4(),
-        date(2026, 1, 1) + timedelta(days=next(_DAYS)),
+        _FIRST_DAY + timedelta(days=next(_DAYS)),
     )
 
 
@@ -321,7 +323,7 @@ async def _market_brief(conn: asyncpg.Connection, space: Space) -> None:
         "INSERT INTO market_briefs (space, id, day, slot) VALUES ($1, $2, $3, 0)",
         space.value,
         uuid.uuid4(),
-        date(2026, 1, 1) + timedelta(days=next(_DAYS)),
+        _FIRST_DAY + timedelta(days=next(_DAYS)),
     )
 
 
@@ -330,7 +332,7 @@ async def _fact(conn: asyncpg.Connection, space: Space) -> None:
         "INSERT INTO facts (space, id, day, slot, topic) VALUES ($1, $2, $3, 0, 'history')",
         space.value,
         uuid.uuid4(),
-        date(2026, 1, 1) + timedelta(days=next(_DAYS)),
+        _FIRST_DAY + timedelta(days=next(_DAYS)),
     )
 
 

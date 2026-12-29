@@ -17,7 +17,17 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from core.trainer.models import MAX_FOCUS, MAX_TIGHT, Cycle, Profile, ProfilePatch, Shifts
+from core.trainer.models import (
+    MAX_FOCUS,
+    MAX_MOVES,
+    MAX_TIGHT,
+    MOVE_KEPT,
+    Cycle,
+    Move,
+    Profile,
+    ProfilePatch,
+    Shifts,
+)
 
 
 class Topic(StrEnum):
@@ -44,6 +54,8 @@ class Topic(StrEnum):
     AEROBIC_SESSION = "aerobic_session_minutes"
     # A muscle he says is tight.
     TIGHT = "tight"
+    # A session done on another date.
+    MOVE = "move"
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +219,9 @@ def change(profile: Profile, patch: ProfilePatch) -> Change:
             took.append(Said(Topic.NO_LIMITATIONS, True))
     if gone:
         waits["limitations_remove"] = tuple(gone)
+    if patch.move is not None:
+        # His plan as he knows it changes for two dates, so he is asked.
+        waits["move"] = patch.move
     if fields.get("cycle") is not None:
         # The day arrived: the shifts that waited for it are part of the cycle now.
         fields["shifts"] = None
@@ -227,7 +242,18 @@ def asked_about(asks: ProfilePatch) -> tuple[Said, ...]:
         if getattr(asks, name) is not None
     ]
     lifted = [Said(Topic.LIMITATION, one, removed=True) for one in asks.limitations_remove]
-    return (*replaced, *lifted)
+    moved = [] if asks.move is None else [Said(Topic.MOVE, asks.move)]
+    return (*replaced, *lifted, *moved)
+
+
+def with_move(moves: tuple[Move, ...], new: Move) -> tuple[Move, ...]:
+    """His moved sessions with one more. One session has one place, so a second move of
+    it takes the place of the first, and one that takes it back to its own day leaves
+    none. The ones that are long past go."""
+    kept = [
+        one for one in moves if one.day != new.day and max(one.day, one.to) >= new.day - MOVE_KEPT
+    ]
+    return tuple(kept if new.to == new.day else [*kept, new])[-MAX_MOVES:]
 
 
 def confirmed(profile: Profile, asks: ProfilePatch) -> Profile:
@@ -237,6 +263,10 @@ def confirmed(profile: Profile, asks: ProfilePatch) -> Profile:
     }
     if fields.get("cycle") is not None:
         fields["shifts"] = None
+        # They were dates of the plan he had. The new one has sessions of its own.
+        fields["moves"] = ()
+    if asks.move is not None:
+        fields["moves"] = with_move(profile.moves, asks.move)
     if asks.limitations_remove:
         fields["limitations"] = tuple(
             one for one in profile.limitations if one not in asks.limitations_remove

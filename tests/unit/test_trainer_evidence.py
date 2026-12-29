@@ -5,7 +5,7 @@ together."""
 from collections import Counter
 from datetime import date
 
-from core.trainer import conditioning, log, plan, progression, schedule
+from core.trainer import conditioning, log, moves, plan, progression, schedule
 from core.trainer.evidence import READ_ON, RULES, SOURCES, ReadAs, rule
 from core.trainer.exercises import BY_ID, GYM, LIBRARY, MAIN, Muscle, Pattern, available, choices
 from core.trainer.models import Area, Equipment
@@ -50,6 +50,7 @@ def test_the_code_applies_every_rule_and_no_rule_that_is_not_written_down() -> N
         *schedule.USES,
         *log.USES,
         *conditioning.USES,
+        *moves.USES,
     ]
     assert set(applied) == set(RULES)
     assert Counter(applied).most_common(1)[0][1] == 1

@@ -461,6 +461,16 @@ RULES: dict[str, Rule] = {
         " are ours. The studies of training on days running lasted eight to twelve"
         " weeks, and none was of four days on and four off.",
     ),
+    "moved_session": Rule(
+        does="A session he misses goes, once he says yes, to the day within a week of its"
+        " own with the most rest on both sides. The trainer never offers a day that would"
+        " leave more days running than his plan has, or than three where it has fewer. He"
+        " can name another day, up to that session's next turn.",
+        sources=("yang_2018",),
+        ours="The choice of the day and the week are ours. Three days running are what the"
+        " study trained on, every week and with the whole body. It did not try a session"
+        " that was moved for once.",
+    ),
     "smallest_step": Rule(
         does="The least that is added to a load is 2.5 kg on a barbell or a cable, 2 kg"
         " on a dumbbell, 4 kg on a kettlebell and 5 kg on a machine.",

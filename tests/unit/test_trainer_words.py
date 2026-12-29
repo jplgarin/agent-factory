@@ -1,7 +1,9 @@
 """What the trainer says: fixed sentences that fit what a reply can carry, with a word
 for everything code can put in them (docs/TRAINER.md)."""
 
-from datetime import date
+import textwrap
+from dataclasses import replace
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -22,12 +24,14 @@ from core.trainer.models import (
     Experience,
     Goal,
     Limitation,
+    Move,
     Profile,
     Routine,
     Shifts,
     Side,
     Tight,
 )
+from core.trainer.moves import Offer, Why
 from core.trainer.plan import MOST_SLOTS, Kind, Split, shortened
 from core.trainer.planning import CyclePlan, cycle_plan
 from core.trainer.profile import ASKED_IN_ORDER, Said, Topic, missing
@@ -65,6 +69,10 @@ STRETCHED = OFF_DAYS.model_copy(
         "aerobic_session_minutes": 20,
     }
 )
+
+
+MOVED = Move(day=TODAY, to=TODAY + timedelta(days=5))
+CROWDED = Offer(move=MOVED, missed=TODAY, kind=Kind.UPPER, running=5, crowded=True, cut_to=45)
 
 
 def planned(profile: Profile) -> CyclePlan:
@@ -145,6 +153,24 @@ def test_every_answer_fits_what_a_reply_can_carry() -> None:
             )
         ),
         words.doubt_lines([Topic.FOCUS, Topic.TIGHT, Topic.AEROBIC]),
+        words.MOVE_GONE,
+        # The fullest plan with a week of sessions out of their place, and a session that
+        # was moved here and cut.
+        words.plan_lines(STRETCHED, planned(STRETCHED), moves=(MOVED,) * 4),
+        words.session_lines(
+            planned(STRETCHED).strength.sessions[0],
+            cut_to=10,
+            follows=planned(STRETCHED).conditioning.sessions[0],
+            planned=TODAY,
+        ),
+        *(
+            [*words.today_lines(EVERYTHING, TODAY, day_of(CYCLE, TODAY)), *lines]
+            for lines in (
+                [words.moved_away(MOVED)],
+                [words.SKIPPED_TODAY, *words.offer_lines(CROWDED, TODAY)],
+                *(words.not_moved_lines(why, TODAY, None, TODAY) for why in Why),
+            )
+        ),
     ]
     for lines in answers:
         fitted = words.fitted(lines)
@@ -516,3 +542,72 @@ def test_the_trainers_words_are_words_of_the_bots_list() -> None:
     # And nothing that the bot already took was taken away from it.
     assert understand("ayuda") is Command.HELP
     assert understand("estado") is Command.STATUS
+
+
+def test_a_moved_session_is_told_by_its_days_and_asked_about_before_it_is() -> None:
+    assert words.weekday(TODAY) == "viernes 25 dic"
+    assert words.said(Said(Topic.MOVE, MOVED)) == (
+        "- sesión movida: la del viernes 25 dic pasa al miércoles 30 dic"
+    )
+    back = Move(day=TODAY, to=TODAY)
+    assert words.said(Said(Topic.MOVE, back)) == (
+        "- sesión movida: la del viernes 25 dic vuelve a su día"
+    )
+    plain = replace(CROWDED, running=1, crowded=False, cut_to=None)
+    asks = "Contesta sí para moverla o no para dejarla como está. Espero diez minutos."
+    assert words.offer_lines(plain, TODAY) == [
+        "Puedo pasar la sesión de hoy (torso) al miércoles 30 dic.",
+        asks,
+        words.OTHER_DAY,
+    ]
+    # Two days running are said with what the sources say of them, and more than the
+    # trainer would choose without it: no source was read for that.
+    two = words.offer_lines(replace(plain, running=2), TODAY)
+    assert two[1:3] == ["Entrenarías 2 días seguidos.", words.DAYS_RUNNING[1]]
+    five = words.offer_lines(CROWDED, TODAY)
+    assert five[1:3] == [
+        "Entrenarías 5 días seguidos, más de los que yo te pondría.",
+        "Ese día tienes 45 minutos, así que iría recortada.",
+    ]
+    assert words.DAYS_RUNNING[1] not in five
+    # Seen the day after: the session was yesterday's and can be done today.
+    late = replace(plain, move=Move(day=TODAY, to=TODAY + timedelta(days=1)))
+    assert words.offer_lines(late, TODAY + timedelta(days=1))[0] == (
+        "Puedo pasar la sesión del viernes 25 dic (torso) a hoy."
+    )
+
+
+def test_every_reason_not_to_move_a_session_has_its_words_and_names_the_day() -> None:
+    monday = date(2026, 12, 28)
+    said = {why: words.not_moved_lines(why, monday, None, TODAY) for why in Why}
+    assert all(lines[0].endswith(".") for lines in said.values())
+    # What is wrong with a day he named comes with how to name another.
+    named = {Why.PAST, Why.TAKEN, Why.NO_TIME, Why.TOO_FAR}
+    assert {why for why, lines in said.items() if words.OTHER_DAY in lines} == named
+    assert len({lines[0] for lines in said.values()}) == len(Why)
+    assert said[Why.NO_SESSION][0].startswith("El lunes 28 dic no te toca entrenar")
+    assert words.not_moved_lines(Why.NO_SESSION, TODAY, None, TODAY)[0].startswith("Hoy no te toca")
+    assert words.not_moved_lines(Why.TAKEN, TODAY, monday, TODAY)[0].startswith(
+        "El lunes 28 dic ya tiene una sesión"
+    )
+    assert words.not_moved_lines(Why.NO_TIME, TODAY, monday, TODAY)[0].startswith(
+        "Según tu perfil, el lunes 28 dic no tienes tiempo"
+    )
+
+
+def test_a_plan_with_moved_sessions_is_whole_in_a_reply() -> None:
+    plan = planned(STRETCHED)
+    told = words.plan_lines(STRETCHED, plan, moves=(MOVED,))
+    assert "Sesiones movidas: la del viernes 25 dic pasa al miércoles 30 dic." in told
+    assert not any(
+        line.startswith("Sesiones movidas") for line in words.plan_lines(STRETCHED, plan)
+    )
+    # Nothing is cut off the end, with as many as a cycle can hold of them.
+    full = words.plan_lines(STRETCHED, plan, moves=(MOVED,) * 4)
+    session = words.session_lines(
+        plan.strength.sessions[0], follows=plan.conditioning.sessions[0], planned=TODAY
+    )
+    for lines in (full, session):
+        last = textwrap.wrap(lines[-1], MAX_LINE_CHARS)
+        assert list(words.fitted(lines)[-len(last) :]) == last
+    assert session[1] == "Es la sesión del viernes 25 dic, que moviste a hoy."

@@ -52,8 +52,9 @@ from core.trainer.log import (
 )
 from core.trainer.measures import WEEK, Measure, Measurement, quick, week_mean
 from core.trainer.models import Profile, ProfilePatch, Shifts
+from core.trainer.moves import Offer, Why, held_on, holds, moved, moved_from, to_come
 from core.trainer.plan import Session, top_of
-from core.trainer.planning import cycle_plan, day_in_cycle
+from core.trainer.planning import CyclePlan, cycle_plan
 from core.trainer.profile import (
     MAX_QUESTIONS,
     Topic,
@@ -262,10 +263,10 @@ def _still_missing(profile: Profile) -> list[str]:
 
 
 def _session(profile: Profile, today: date, cycles_done: int) -> Session | None:
-    """The session his plan puts on a day, or None if it puts none there."""
-    place = day_in_cycle(profile, today)
+    """The session he does on a day, moved there or not, or None if he does none."""
     plan = cycle_plan(profile, cycles_done=cycles_done)
-    return None if place is None or plan is None else plan.session_at(place)
+    held = None if plan is None else held_on(profile, plan, today)
+    return None if held is None else held.session
 
 
 def _proposals(
@@ -292,37 +293,78 @@ def _today(
     """Where today falls in his cycle and what he does on it. `minutes`: what he has
     today, when it is not what his days usually give."""
     lines = words.today_lines(profile, today, _where(profile, today))
-    place = day_in_cycle(profile, today)
-    if place is None:
+    if profile.cycle is None:
         return lines
     plan = cycle_plan(profile, cycles_done=record.cycles_done)
     if plan is None:
         return [*lines, *_still_missing(profile)]
     if not plan.strength.sessions:
         return [*lines, *words.NO_DAYS]
-    session = plan.session_at(place)
-    if session is None:
-        return [*lines, words.REST_DAY]
+    held = held_on(profile, plan, today, minutes=minutes or None)
+    if held is None:
+        gone = moved_from(profile, plan, today)
+        return [*lines, words.REST_DAY if gone is None else words.moved_away(gone)]
     if minutes == 0:
         return [*lines, words.SKIPPED_TODAY]
-    follows = plan.follows_at(place)
-    cut = minutes is not None and minutes < session.minutes + follows.minutes
-    if cut and minutes is not None:
-        session, follows = plan.cut_to(place, minutes)
-    found, _ = _proposals(profile, record.entries, [slot.exercise for slot in session.slots])
+    found, _ = _proposals(profile, record.entries, [slot.exercise for slot in held.session.slots])
     return [
         *lines,
         *words.session_lines(
-            session, cut_to=minutes if cut else None, found=found, follows=follows
+            held.session,
+            cut_to=held.cut_to,
+            found=found,
+            follows=held.follows,
+            planned=None if held.planned == today else held.planned,
         ),
     ]
 
 
-def _plan(profile: Profile, cycles_done: int = 0) -> list[str]:
+def _plan(profile: Profile, today: date, cycles_done: int = 0) -> list[str]:
     plan = cycle_plan(profile, cycles_done=cycles_done)
     if plan is None:
         return _still_missing(profile)
-    return words.plan_lines(profile, plan, cycles_done=cycles_done)
+    return words.plan_lines(
+        profile, plan, cycles_done=cycles_done, moves=to_come(profile, plan, today)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Missed:
+    """What became of a session he cannot do on its day."""
+
+    # The move he is asked about, or None if there is none to ask about.
+    offer: Offer | None = None
+    lines: tuple[str, ...] = ()
+
+
+def _missed(
+    profile: Profile,
+    plan: CyclePlan | None,
+    got: Understood,
+    *,
+    today: date,
+    trained: Sequence[date],
+    waits: bool,
+) -> _Missed:
+    """Where the session of a day he misses can go. `trained`: the days he reported sets
+    on. `waits`: something else this message said already waits for his yes."""
+    first, *others = got.missed
+    if plan is None or not plan.strength.sessions:
+        if got.minutes_today == 0:
+            # What the plan lacks has just been said, with where today falls in it.
+            return _Missed()
+        lacks = _still_missing(profile) if plan is None else words.NO_DAYS
+        return _Missed(lines=tuple(lacks))
+    found = moved(
+        profile, plan, missed=first, today=today, to=got.move_to, trained=trained, barred=others
+    )
+    if isinstance(found, Offer) and not waits:
+        return _Missed(found, tuple(words.offer_lines(found, today)))
+    why = Why.WAITS if isinstance(found, Offer) else found
+    if why is Why.NO_SESSION and got.minutes_today == 0 and first == today:
+        # That today is a day of rest has just been said.
+        return _Missed()
+    return _Missed(lines=tuple(words.not_moved_lines(why, first, got.move_to, today)))
 
 
 class TrainerDesk:
@@ -594,7 +636,8 @@ class TrainerDesk:
             elif asks_him:
                 ask, questions = _asking(profile)
                 if word is Word.PLAN:
-                    lines = _plan(profile, await self._cycles(conn, user, profile, turn.today))
+                    cycles_done = await self._cycles(conn, user, profile, turn.today)
+                    lines = _plan(profile, turn.today, cycles_done)
                 else:
                     lines = list(words.HELP) if word is Word.HELP else words.profile_lines(profile)
                     lines += questions
@@ -637,6 +680,15 @@ class TrainerDesk:
         )
         return ProfilePatch.model_validate_json(opened)
 
+    @staticmethod
+    def _still_fits(profile: Profile, asks: ProfilePatch) -> bool:
+        """Whether a move that waits for his yes can still be made: what he said since
+        may have given that day a session of its own, or left him no time on it."""
+        if asks.move is None or asks.move.to == asks.move.day:
+            return True
+        plan = cycle_plan(profile)
+        return plan is not None and holds(profile, plan, asks.move)
+
     async def _answered(
         self,
         conn: AsyncConnection,
@@ -658,8 +710,9 @@ class TrainerDesk:
             left = turned_down(profile, self._asks(turn, pending))
             if left != profile:
                 await self._keep_profile(conn, turn, user, left, version + 1)
+        elif not self._still_fits(profile, asks := self._asks(turn, pending)):
+            how, lines = store.EXPIRED, list(words.MOVE_GONE)
         else:
-            asks = self._asks(turn, pending)
             before, profile = profile, confirmed(profile, asks)
             await self._keep_profile(conn, turn, user, profile, version + 1)
             cycles_done = await self._cycles(conn, user, profile, turn.today)
@@ -726,8 +779,14 @@ class TrainerDesk:
                 return words.ALREADY
             profile, version = await self._profile(conn, turn, user)
             ask: tuple[Topic, ...] = ()
-            if got.patch is not None:
-                result = change(profile, got.patch)
+            patch, missed = got.patch, _Missed()
+            if got.missed:
+                missed = await self._recover(conn, turn, user, profile, got)
+                if missed.offer is not None:
+                    move = {"move": missed.offer.move}
+                    patch = (patch or ProfilePatch()).model_copy(update=move)
+            if patch is not None:
+                result = change(profile, patch)
                 before = profile
                 cycles_done = await self._cycles(conn, user, result.now, turn.today)
                 if result.now != profile:
@@ -739,7 +798,8 @@ class TrainerDesk:
                 if result.asks is not None:
                     kept = True
                     await self._keep_pending(conn, turn, user, result.asks)
-                    lines += words.asking_lines(result.asking)
+                    if missed.offer is None:
+                        lines += words.asking_lines(result.asking)
                 elif result.took:
                     ask, questions = _asking(profile, before=before, cycles_done=cycles_done)
                     lines += questions
@@ -773,16 +833,43 @@ class TrainerDesk:
             elif got.wants is Wants.TODAY:
                 lines += _today(profile, turn.today, record=record)
             elif got.wants is Wants.PLAN:
-                lines += _plan(profile, record.cycles_done)
+                lines += _plan(profile, turn.today, record.cycles_done)
             elif got.wants is Wants.PROFILE:
                 lines += words.profile_lines(profile)
             elif got.wants is Wants.HELP:
                 lines += words.HELP
+            # Last, so that what he is asked is what he reads last.
+            lines += missed.lines
             await self._asked(conn, turn, user, ask)
         if turn.shadow and kept:
             lines.append(words.SHADOW)
         self._said(how, kept=kept, shadow=turn.shadow)
         return lines or words.NOT_UNDERSTOOD
+
+    async def _recover(
+        self,
+        conn: AsyncConnection,
+        turn: _Turn,
+        user: store.User | None,
+        profile: Profile,
+        got: Understood,
+    ) -> _Missed:
+        """Look for another day for a session he misses, by what is known of him once the
+        rest of his message is taken. Nothing is written here."""
+        told = None if got.patch is None else change(profile, got.patch)
+        known = profile if told is None else told.now
+        cycles_done = await self._cycles(conn, user, known, turn.today)
+        return _missed(
+            known,
+            cycle_plan(known, cycles_done=cycles_done),
+            got,
+            today=turn.today,
+            # Told by the days alone: nothing he reported is opened.
+            trained=(
+                [] if user is None else await store.days_with_sets(conn, self._space, user.id)
+            ),
+            waits=told is not None and told.asks is not None,
+        )
 
     async def _keep_pending(
         self, conn: AsyncConnection, turn: _Turn, user: store.User | None, asks: ProfilePatch
