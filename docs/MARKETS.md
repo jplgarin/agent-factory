@@ -86,7 +86,10 @@ it out.
 What could not be checked is not told. An official figure that cannot be read is not
 replaced by one that is not official. Nothing older than ten days is told.
 
-Brent is usually published once a week, so most days its line has a day of its own.
+Brent is usually published once a week, so most days its line has a day of its own. It is
+the spot price, what a barrel is sold for now. The one the news gives is that of a
+future, a barrel for a later month, and the two can be several dollars apart. So the line
+says spot.
 
 ## What is kept, and what may not be
 
