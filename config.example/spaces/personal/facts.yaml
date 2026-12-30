@@ -11,7 +11,8 @@ enabled: false
 # messaging.yaml has its own `shadow: true`, nothing is sent either.
 shadow: true
 
-# When, in London time. Up to six. A change here needs `make up`; the rest of this file
+# When, in London time. Up to six. A change here needs
+# `docker compose restart worker-personal`; the rest of this file
 # is read every time.
 at: ["10:30", "14:00", "19:30"]
 

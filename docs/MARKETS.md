@@ -31,8 +31,8 @@ and only the personal space's worker is given them:
 | `AF_EIA_API_KEY_PERSONAL` | Brent | eia.gov/opendata |
 
 Without a key the rest is told, and the message says what was not. The hour and the keys
-are read when the worker starts, so changing them needs `make up`; the rest of the file is
-read each time.
+are read when the worker starts. A new hour needs `docker compose restart worker-personal`,
+and a new key in `.env` needs `make up`; the rest of the file is read each time.
 
 ```
 af --space personal markets        # the figures, how each was checked, where to look it up

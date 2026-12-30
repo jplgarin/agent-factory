@@ -31,7 +31,8 @@ outlets:                     # in your order
 
 The grouper needs its prompt, `prompts/news_grouper.md`, copied from
 `config.example/spaces/personal/prompts/`. The hours are read when the worker starts, so
-changing them needs `make up`; everything else, outlets included, is read each time.
+changing them needs `docker compose restart worker-personal`;
+everything else, outlets included, is read each time.
 
 ```
 af --space personal news feeds     # how each feed answers now: try this first
