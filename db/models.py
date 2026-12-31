@@ -1252,3 +1252,60 @@ class TrainerPendingRow(_EnvelopeColumns, Base):
     expires_at: Mapped[datetime] = mapped_column(TIMESTAMP)
     closed_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     closed_as: Mapped[str | None] = mapped_column(Text)
+
+
+class BrainEntryRow(_EnvelopeColumns, Base):
+    """One thing the owner told his agents to keep in mind (docs/BRAIN.md).
+
+    His words are sealed. What kind of thing it is and which work it is for are not:
+    they are what an agent's entries are picked by. An entry is never changed. One he
+    takes back is marked, stays out of everything from then on, and is deleted by the
+    retention sweep 30 days later.
+    """
+
+    __tablename__ = "brain_entries"
+    __table_args__ = (
+        UniqueConstraint("seq"),
+        CheckConstraint("kind IN ('about', 'preference')", name="kind"),
+        CheckConstraint(
+            "cardinality(areas) BETWEEN 1 AND 8"
+            " AND array_to_string(areas, ',') ~ '^[a-z][a-z_]{0,31}(,[a-z][a-z_]{0,31})*$'",
+            name="areas",
+        ),
+        *_envelope_checks(),
+    )
+
+    space: Mapped[Space] = mapped_column(SPACE, primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    # The order the entries were kept in, which is the order they are numbered in.
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True))
+    kind: Mapped[str] = mapped_column(Text)
+    areas: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    retired_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class BrainOrderRow(Base):
+    """One order of the owner's to change his brain: to keep one entry, or to take one
+    back (docs/BRAIN.md). Only a space's gateway role writes one; a worker can mark one
+    as used, once, and changes nothing in the brain without one. The seal is a hash
+    over the whole request and a number that is stored nowhere, so it says nothing of
+    the line."""
+
+    __tablename__ = "brain_orders"
+    __table_args__ = (
+        CheckConstraint("action IN ('keep', 'forget')", name="action"),
+        CheckConstraint("seal ~ '^[0-9a-f]{64}$'", name="seal_shape"),
+        CheckConstraint("char_length(asked_by) BETWEEN 1 AND 100", name="asked_by_length"),
+        CheckConstraint("used_at IS NULL OR used_at >= asked_at", name="used_after_asked"),
+        Index(None, "space", "entry_id", "asked_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    space: Mapped[Space] = mapped_column(SPACE)
+    entry_id: Mapped[UUID] = mapped_column()
+    action: Mapped[str] = mapped_column(Text)
+    seal: Mapped[str] = mapped_column(Text)
+    asked_by: Mapped[str] = mapped_column(Text)
+    asked_at: Mapped[datetime] = mapped_column(TIMESTAMP, server_default=func.now())
+    used_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)

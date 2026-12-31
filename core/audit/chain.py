@@ -41,6 +41,8 @@ class AuditEventType(StrEnum):
     MAIL_RULES = "mail_rules"
     # Code put a reply the email writer drafted among a mailbox's drafts.
     MAIL_DRAFT = "mail_draft"
+    # The owner kept a line in his brain, or took one back. Never the line itself.
+    BRAIN = "brain"
 
 
 def canonical_json(value: dict[str, JsonValue]) -> str:

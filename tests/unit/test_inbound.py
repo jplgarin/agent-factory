@@ -96,6 +96,9 @@ def test_what_could_not_be_read_is_a_strangers() -> None:
         ("candidaturas", Command.JOBS),
         ("Excel", Command.JOBS),
         ("/jobs", Command.JOBS),
+        ("cerebro", Command.BRAIN),
+        ("Cerebro.", Command.BRAIN),
+        ("/brain", Command.BRAIN),
     ],
 )
 def test_a_word_of_the_list_is_understood_however_it_is_typed(text: str, command: Command) -> None:

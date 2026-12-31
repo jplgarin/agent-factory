@@ -1929,6 +1929,7 @@ async def reading(
                 mail_auth.facts,
                 mail_auth.news,
                 mail_auth.markets,
+                mail_auth.brain,
             ):
                 changed = vars(bench) | {"catalog": catalog, "activities": activities}
                 yield Harness(**changed, env=env, client=env.client)

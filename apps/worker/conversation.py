@@ -40,6 +40,7 @@ from apps.shared.conversation import Conversation
 from apps.shared.messaging import OFF as NO_CHANNEL
 from apps.shared.messaging import ZONE, Messaging
 from apps.shared.space_config import ConfigFileError
+from apps.worker.brain import BrainActivities
 from apps.worker.jobs import JobTrackerActivities
 from apps.worker.mail_digest import MailDigestActivities
 from apps.worker.mail_digest_messages import DigestRequest
@@ -52,6 +53,7 @@ from apps.worker.news_messages import ListNews
 from apps.worker.spend import SpendActivities
 from apps.worker.spend_messages import SpendRequest
 from apps.worker.trainer import Claim, TrainerDesk
+from core.brain.words_es import OFF as BRAIN_OFF
 from core.domain.agent import instance_id
 from core.domain.space import Space
 from core.domain.task import TaskOrigin
@@ -148,6 +150,7 @@ class Answers:
         jobs: JobTrackerActivities,
         channel: Callable[[], Messaging],
         conversation: Callable[[], Conversation],
+        brain: BrainActivities | None = None,
         now: Callable[[], datetime] = _utc_now,
     ) -> None:
         self._space = space
@@ -157,6 +160,7 @@ class Answers:
         self._news = news
         self._markets = markets
         self._jobs = jobs
+        self._brain = brain
         self._channel = channel
         self._conversation = conversation
         self._now = now
@@ -181,6 +185,12 @@ class Answers:
                 # Not built here: the listening hands what is the trainer's to its desk
                 # (apps/worker/trainer.py). This is what is said where there is none.
                 return Reply(lines=TRAINER_OFF)
+            case Command.BRAIN:
+                # The one answer that holds lines of his own. He typed each of them at
+                # his terminal, and it is shown under its number and never acted on.
+                if self._brain is None:
+                    return Reply(lines=BRAIN_OFF)
+                return await self._brain.answer()
 
     async def _applications(self) -> Message:
         """The report of his job applications as a file, made now from the record.

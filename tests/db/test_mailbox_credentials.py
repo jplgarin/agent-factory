@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.domain.space import Space
+from db.brain import ENTRIES_TABLE as BRAIN_TABLE
 from db.engine import create_engine
 from db.mailbox_credentials import (
     AUTH_FLOWS_TABLE,
@@ -189,7 +190,7 @@ async def test_no_column_of_the_schema_is_named_for_a_plain_secret(
             }, table
             assert found["key_version"] == "integer", table
     sealed = {table for table, found in columns.items() if "ciphertext" in found}
-    assert sealed == {*TABLES, *TRAINER_TABLES}
+    assert sealed == {*TABLES, *TRAINER_TABLES, BRAIN_TABLE}
 
 
 @pytest.mark.parametrize(

@@ -38,6 +38,14 @@ application to another and no command puts it back:
     af --space personal jobs
     af --space personal jobs set <id> rejected
     af --space personal jobs merge
+
+Your brain is what you told your agents to keep in mind, a line at a time and in your own
+words. A line is kept only if it passes the rules, and `forget` shows you the line and
+takes it back once you type the word:
+
+    af --space personal brain
+    af --space personal brain add preference "Firmo siempre como Alex" --area mail_writing
+    af --space personal brain forget 3
 """
 
 import argparse
@@ -55,6 +63,14 @@ from typing import Any
 import httpx
 
 from apps.cli.loopback import LoopbackListener
+from core.brain.models import (
+    MAX_ACTIVE_PER_AREA,
+    MAX_TEXT_CHARS,
+    MAX_WHY_CHARS,
+    TOLD_ABOUT_HIM,
+    Area,
+    Kind,
+)
 from core.domain.space import Space
 from core.markets.models import Reading
 from core.markets.telling import FRED_NOTICE, NAMED, PAGES, PUBLISHERS, line_of, origin_of
@@ -80,6 +96,8 @@ SEND_WORD = "send"
 # What you type to have the applications read as one job joined. A join moves the mail of
 # one application onto another and no command undoes it, so it is asked for in words.
 MERGE_WORD = "join"
+# What you type to have an entry of your brain taken back.
+FORGET_WORD = "forget"
 RULE = "-" * 60
 Printer = Callable[[str], None]
 Asker = Callable[[str], str]
@@ -164,6 +182,27 @@ def _parser() -> argparse.ArgumentParser:
     job.add_parser(
         "merge", help="read which applications are the same job and, if you say so, join them"
     )
+    brain = commands.add_parser(
+        "brain", help="what you told your agents to keep in mind, in your own words"
+    )
+    brains = brain.add_subparsers(dest="action")
+    add = brains.add_parser("add", help="keep one line, if it passes the rules")
+    add.add_argument(
+        "kind",
+        choices=[kind.value for kind in Kind],
+        help="about: something true of you. preference: how you want a thing done",
+    )
+    add.add_argument("text", help=f"one line in quotes, up to {MAX_TEXT_CHARS} characters")
+    add.add_argument(
+        "--area",
+        action="append",
+        required=True,
+        choices=[area.value for area in Area],
+        help="the work it is for. Give it once for each area",
+    )
+    add.add_argument("--why", help=f"why, kept beside the line. Up to {MAX_WHY_CHARS} characters")
+    forget = brains.add_parser("forget", help="read one entry and, if you say so, take it back")
+    forget.add_argument("number", type=int, help="its number in `af brain`")
     digest = commands.add_parser(
         "digest", help="a day of your mail: what needs you, what was filed"
     )
@@ -283,6 +322,13 @@ def _request(args: argparse.Namespace) -> tuple[str, str, dict[str, Any] | None]
         return "POST", "/jobs/merge?apply=false", None
     if args.command == "jobs":
         return "GET", "/jobs", None
+    if args.command == "brain" and args.action == "add":
+        body = {"kind": args.kind, "areas": args.area, "text": args.text}
+        if args.why:
+            body["why"] = args.why
+        return "POST", "/brain", body
+    if args.command == "brain":
+        return "GET", "/brain", None
     if args.command == "digest":
         return "GET", "/mail/digest?now=true" if args.now else "/mail/digest", None
     if args.command == "brief" and args.action == "sent":
@@ -1331,6 +1377,12 @@ def _lines(args: argparse.Namespace, answer: Any) -> list[str]:
         return _status_lines(args, answer)
     if args.command == "jobs":
         return _jobs_lines(answer)
+    if args.command == "brain" and args.action == "add":
+        return _kept_lines(args, answer)
+    if args.command == "brain" and args.action == "forget":
+        return _forgotten_lines(answer)
+    if args.command == "brain":
+        return _brain_lines(args, answer)
     if args.command == "digest":
         return _digest_lines(answer)
     if args.command == "brief" and args.action == "sent":
@@ -1550,6 +1602,142 @@ def _merge_applications(
     return http.post("/jobs/merge?apply=true", headers=headers, timeout=TIMEOUT_S)
 
 
+_BRAIN_NOT_USED = "No agent reads them yet: for now they are kept and shown."
+_BRAIN_PROBLEMS = {
+    "empty": "it is empty",
+    "too_long": f"it is longer than {MAX_TEXT_CHARS} characters",
+    "several_lines": "it is more than one line",
+    "hidden": "it holds a character that does not show",
+    "link": "it holds a link. A line is your own words, with no address to follow",
+    "key_or_number": (
+        "it looks as if it holds a key, a card or an account number. Those are never kept here"
+    ),
+    "why_too_long": f"the reason is longer than {MAX_WHY_CHARS} characters",
+    "no_area": "it names no area",
+    "not_told_about_him": (
+        "a line about you is kept only for "
+        + ", ".join(area.value for area in Area if area in TOLD_ABOUT_HIM)
+        + ". The agents of the other areas are told your name and nothing else of you"
+    ),
+}
+
+
+def _brain_state_lines(args: argparse.Namespace, state: str) -> list[str]:
+    """Why there is no brain to work with, and what puts that right."""
+    if state == "off":
+        return [
+            "The brain is switched off for this space. It is switched on with"
+            " `enabled: true` in brain.yaml, next to mailboxes.yaml."
+        ]
+    if state == "no_key":
+        return [
+            f"The worker has no key to seal with. Set AF_KEK_{args.space.upper()} in .env,"
+            " then `make up`."
+        ]
+    return [
+        "brain.yaml cannot be read. The worker's log names the field:"
+        f" docker compose logs worker-{args.space}"
+    ]
+
+
+def _brain_entry_lines(entry: dict[str, Any]) -> list[str]:
+    """One entry: your line, then what it is and what it is for."""
+    text = entry.get("text")
+    shown = "(it does not open with the keys this worker holds)" if text is None else text
+    lines = [
+        f"{entry['number']:>3}. {_visible(shown)}",
+        f"     {entry['kind']}; for {', '.join(entry['areas'])}; kept {entry['kept_at'][:10]}",
+    ]
+    if entry.get("why"):
+        lines.append(f"     why: {_visible(entry['why'])}")
+    return lines
+
+
+def _brain_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
+    if answer["state"] != "on":
+        return _brain_state_lines(args, answer["state"])
+    entries = answer["entries"]
+    if not entries:
+        return [
+            "Your brain is empty. Keep a line with, for example:",
+            f'  af --space {args.space} brain add preference "..." --area mail_writing',
+        ]
+    count = "1 entry" if len(entries) == 1 else f"{len(entries)} entries"
+    lines = [f"Your brain: {count}. {_BRAIN_NOT_USED}"]
+    for entry in entries:
+        lines += _brain_entry_lines(entry)
+    return lines
+
+
+def _kept_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
+    """What came of giving the brain one line."""
+    outcome = answer["outcome"]
+    if outcome == "kept":
+        return [f"Kept as entry {answer['number']}. {_BRAIN_NOT_USED}"]
+    if outcome == "refused":
+        return ["Not kept:"] + [
+            f"- {_BRAIN_PROBLEMS.get(problem) or problem}" for problem in answer["problems"]
+        ]
+    if outcome == "full":
+        return [
+            f"Not kept: {', '.join(answer['full'])} already holds {MAX_ACTIVE_PER_AREA}"
+            " entries, which is as many as an area takes. Take one back first:"
+            f" af --space {args.space} brain forget N"
+        ]
+    if outcome == "not_ordered":
+        return ["Not kept: the worker found no order of yours for it. Ask again."]
+    return ["Not kept.", *_brain_state_lines(args, outcome)]
+
+
+def _forgotten_lines(answer: dict[str, Any]) -> list[str]:
+    outcome = answer["outcome"]
+    if outcome == "forgotten":
+        return [
+            "Taken back. It is in nothing from now on, and it is deleted for good 30 days from now."
+        ]
+    if outcome == "not_ordered":
+        return ["Not taken back: the worker found no order of yours for it. Ask again."]
+    return ["Not taken back: no entry stands under that number any more."]
+
+
+def _forget_entry(
+    args: argparse.Namespace,
+    http: httpx.Client,
+    headers: dict[str, str],
+    out: Printer,
+    ask: Asker,
+) -> httpx.Response | None:
+    """Show the entry that has this number and take it back if the owner says so. None
+    if he left it.
+
+    Asked in words and not with a flag: a number is easy to get wrong, and the one thing
+    that tells which line it is, is the line."""
+    if args.json:
+        raise CliError("`brain forget` asks you in words, so it has no --json")
+    looked = http.get("/brain", headers=headers, timeout=TIMEOUT_S)
+    if looked.status_code >= 400:
+        return looked
+    brain = looked.json()
+    if brain["state"] != "on":
+        raise FailedError("\n".join(_brain_state_lines(args, brain["state"])))
+    entry = next((one for one in brain["entries"] if one["number"] == args.number), None)
+    if entry is None:
+        raise FailedError(
+            f"No entry has the number {args.number}. `af --space {args.space} brain` lists them."
+        )
+    for line in _brain_entry_lines(entry):
+        out(line)
+    out(RULE)
+    out("Taken back, it is in nothing from then on and is deleted for good 30 days later.")
+    answer = ask(f"Type {FORGET_WORD} to take it back: ")
+    if answer.strip() != FORGET_WORD:
+        out("not taken back: left as it is")
+        return None
+    return http.post(
+        "/brain/forget", json={"entry_id": entry["id"]}, headers=headers, timeout=TIMEOUT_S
+    )
+
+
 def _inside_wsl(release: str | None = None, environ: Mapping[str, str] | None = None) -> bool:
     """Whether this is Linux running inside Windows (WSL). It has no browser of its own:
     trying to open one only prints a failure. The address is copied into the browser of
@@ -1584,6 +1772,11 @@ def main(
                 response = answered
             elif args.command == "jobs" and args.action == "merge" and not args.json:
                 answered = _merge_applications(http, headers, out, ask)
+                if answered is None:
+                    return 0
+                response = answered
+            elif args.command == "brain" and args.action == "forget":
+                answered = _forget_entry(args, http, headers, out, ask)
                 if answered is None:
                     return 0
                 response = answered
@@ -1624,6 +1817,10 @@ def main(
     if args.command == "jobs" and args.action == "merge":
         # The gateway answered, and the answer may be that the tracker is off.
         return 0 if isinstance(answer, dict) and answer.get("outcome") == "ok" else 1
+    if args.command == "brain" and args.action in ("add", "forget"):
+        # The gateway answered, and the answer may be that nothing was changed.
+        changed = isinstance(answer, dict) and answer.get("outcome") in ("kept", "forgotten")
+        return 0 if changed else 1
     if args.command == "mailbox" and args.action == "check":
         # The gateway answered, and the answer may be that the server said no.
         usable = isinstance(answer, dict) and (answer.get("outcome"), answer.get("sent"))

@@ -427,6 +427,41 @@ async def _mail_send_order(conn: asyncpg.Connection, space: Space) -> None:
     await mail_send_order(conn, space)
 
 
+async def brain_order(
+    conn: asyncpg.Connection,
+    space: Space,
+    entry_id: uuid.UUID | None = None,
+    action: str = "keep",
+    seal: str | None = None,
+) -> uuid.UUID:
+    """The owner's order to change his brain, as the gateway writes it."""
+    order_id = uuid.uuid4()
+    await conn.execute(
+        "INSERT INTO brain_orders (id, space, entry_id, action, seal, asked_by)"
+        " VALUES ($1, $2, $3, $4, $5, 'owner')",
+        order_id,
+        space.value,
+        entry_id or uuid.uuid4(),
+        action,
+        seal or uuid.uuid4().hex + uuid.uuid4().hex,
+    )
+    return order_id
+
+
+async def _brain_order(conn: asyncpg.Connection, space: Space) -> None:
+    await brain_order(conn, space)
+
+
+async def _brain_entry(conn: asyncpg.Connection, space: Space) -> None:
+    await conn.execute(
+        f"INSERT INTO brain_entries (space, id, kind, areas, {ENVELOPE_COLUMNS})"
+        " VALUES ($1, $2, 'preference', '{mail}', $3, $4, $5, $6)",
+        space.value,
+        uuid.uuid4(),
+        *envelope_values(),
+    )
+
+
 async def trainer_user(conn: asyncpg.Connection, space: Space) -> uuid.UUID:
     user_id = uuid.uuid4()
     await conn.execute(
@@ -496,6 +531,7 @@ async def _trainer_pending(conn: asyncpg.Connection, space: Space) -> None:
 GATEWAY_SEEDS: dict[str, Seed] = {
     "agent_pauses": _agent_pause,
     "mail_send_orders": _mail_send_order,
+    "brain_orders": _brain_order,
 }
 
 SEEDS: dict[str, Seed] = {
@@ -529,5 +565,6 @@ SEEDS: dict[str, Seed] = {
     "trainer_profiles": _trainer_profile,
     "trainer_measurements": _trainer_measurement,
     "trainer_sets": _trainer_sets,
+    "brain_entries": _brain_entry,
     "trainer_pending": _trainer_pending,
 }

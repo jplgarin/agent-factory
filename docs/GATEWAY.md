@@ -60,6 +60,9 @@ know what an agent may touch.
 | `GET /jobs` | The job applications the personal space's worker has on record, each with how it stands today, and how many messages wait to be read ([JOB_TRACKER.md](JOB_TRACKER.md)). `404` in a space that has no job tracker. |
 | `POST /jobs/status` | Write the status the owner gives one job application, which wins over what its mail says, or clear it ([JOB_TRACKER.md](JOB_TRACKER.md#saying-how-an-application-stands)). The application is named by the first 8 characters of its id or more; the answer says whether exactly one begins with that (`ok`, `not_found`, `ambiguous`), and which one it was. `404` in a space that has no job tracker. |
 | `POST /jobs/merge` | Join the job applications that are now read as one employer and one job ([JOB_TRACKER.md](JOB_TRACKER.md#joining-what-is-read-as-one-job)). Without `apply=true` nothing is changed and the answer says what would be joined: each group, which application the messages would end up on, and how many would move. A group the owner set a status on in more than one place is shown as `left_alone` and never joined. `af jobs merge` reads this first, asks the owner for the word, and only then sends `apply=true`; `--json` never does. `404` in a space that has no job tracker. |
+| `GET /brain` | What the owner told the agents of the token's space to keep in mind: every entry that stands, in his own words, under the number he calls it by, and whether the space has a brain at all ([BRAIN.md](BRAIN.md)). The gateway holds none of it and no key. It asks the space's worker. |
+| `POST /brain` | Give the brain one line: `{"kind": "about" or "preference", "areas": [...], "text": "...", "why": "..."}`. The gateway writes the owner's order with its own database role and then asks the worker, which keeps nothing without that order ([BRAIN.md](BRAIN.md#the-path-of-one-line)). The answer says whether it was kept and, if not, each rule it broke. |
+| `POST /brain/forget` | Take one entry back: `{"entry_id": "..."}`, the id that `GET /brain` gave. Under an order of its own, like keeping. |
 | `POST /brief` | Say the owner's brief of the last whole day through the channel his space switched on, which is what the morning schedule does ([MESSAGING.md](MESSAGING.md)). With `dry_run=true` the brief is built and given back and nothing is recorded or carried. The answer says how it ended, and nothing here can say a second brief for a day. |
 | `GET /brief` | What the channel to the owner has done in this space, the latest first: the day each message was about, how the attempt ended, and the message as it was built. It is what shadow mode is read with. |
 | `GET /facts` | The facts told to the space's owner, the latest first, at most `limit` (10 by default, 30 at most): the claim, each sentence with the sites that state it or why it was left out, the pages found with their words, and the claims that were proposed and dropped, with why, the sites found and their words. It is what their shadow mode is read with ([FACTS.md](FACTS.md)). |
@@ -197,12 +200,18 @@ af --space personal mailbox check personal_icloud
 af --space personal mailboxes
 af --space personal mail drafts
 af --space personal mail send <draft id>
+af --space personal brain
+af --space personal brain add preference "Firmo siempre como Alex" --area mail_writing
+af --space personal brain forget <number>
 ```
 
-Every command is one request, except two. `mailbox auth` opens Google's consent page in your
+Every command is one request, except the ones that ask you something first. `mailbox auth` opens Google's consent page in your
 browser and waits on your machine for the answer, so it needs a browser on the machine it
 runs on. `mail send` asks for one draft, shows it, and asks for the send only after you
-typed `send` ([MAIL_SENDING.md](MAIL_SENDING.md)). `mailbox check` waits up to 90 seconds, because the worker logs in to a mail server,
+typed `send` ([MAIL_SENDING.md](MAIL_SENDING.md)). `brain forget` asks for your brain, shows
+the entry that has that number, and asks for it to be taken back only after you typed
+`forget` ([BRAIN.md](BRAIN.md#taking-one-back)). `jobs merge` shows what it would join and
+asks for the word `join`. `mailbox check` waits up to 90 seconds, because the worker logs in to a mail server,
 and exits with 1 unless the server took the password and a folder of sent mail was found.
 
 `AF_SPACE` sets the default space. `--json` prints the gateway's answer as it is. An agent

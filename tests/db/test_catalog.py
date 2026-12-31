@@ -34,6 +34,11 @@ FUNCTIONS = {
     "mail_send_step",
     "retention_sweep",
     "retention_sweep_content",
+    # The sweep as it was before the brain's entries joined it (migration 0032).
+    "retention_sweep_expired",
+    # An entry of the brain is taken back once, and an order to change it is used once.
+    "brain_entry_retired_once",
+    "brain_order_used_once",
 }
 
 

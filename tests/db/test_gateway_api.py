@@ -21,6 +21,20 @@ from apps.gateway import api as gateway_api
 from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
+from apps.worker.brain_messages import (
+    MAX_SENT_CHARS,
+    BrainShown,
+    BrainState,
+    EntryForgotten,
+    EntryKept,
+    ForgetEntry,
+    ForgetOutcome,
+    KeepEntry,
+    KeepOutcome,
+    ShowBrain,
+    ShownEntry,
+    seal_of,
+)
 from apps.worker.facts_messages import MAX_LISTED, FactsListed, ListFacts, MakeFact
 from apps.worker.jobs_messages import (
     ApplicationsMerged,
@@ -85,6 +99,7 @@ from apps.worker.news_messages import (
 )
 from apps.worker.spend_messages import SpendRead, SpendRequest
 from core.audit.chain import ChainHead
+from core.brain.models import Area, Kind
 from core.domain.mail import MailProviderKind
 from core.domain.space import Space
 from core.jobs.reading import JobEvent
@@ -138,6 +153,16 @@ SHOWN = DraftShown(
 )
 
 
+BRAIN_ENTRY = ShownEntry(
+    number=1,
+    id=uuid.UUID("b1b2c3d4-0000-4000-8000-000000000001"),
+    kind=Kind.PREFERENCE,
+    areas=(Area.MAIL_WRITING,),
+    text="Firmo siempre como Alex.",
+    kept_at=datetime(2026, 12, 31, 9, 0, tzinfo=UTC),
+)
+
+
 class FakeRuns:
     """Stands in for Temporal: records what the gateway asked it to start and to signal."""
 
@@ -151,6 +176,9 @@ class FakeRuns:
         self.auth_completed: list[CompleteMailboxAuth] = []
         self.job_status_asked: list[SetJobStatus] = []
         self.merges_asked: list[MergeApplications] = []
+        self.brain_asked: list[ShowBrain] = []
+        self.brain_kept: list[KeepEntry] = []
+        self.brain_forgotten: list[ForgetEntry] = []
         self.briefs_asked: list[SendBrief] = []
         self.said_asked: list[RecentMessages] = []
         self.spend_asked: list[SpendRequest] = []
@@ -282,6 +310,25 @@ class FakeRuns:
             found=1,
         )
 
+    async def show_brain(self, request: ShowBrain) -> BrainShown:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.brain_asked.append(request)
+        return BrainShown(state=BrainState.ON, entries=(BRAIN_ENTRY,))
+
+    async def keep_in_brain(self, request: KeepEntry) -> EntryKept:
+        if self.fail:
+            # What went wrong may hold the line. It must not reach a log.
+            raise ConnectionError(f"temporal is away with {request.text}")
+        self.brain_kept.append(request)
+        return EntryKept(outcome=KeepOutcome.KEPT, number=2)
+
+    async def forget_from_brain(self, request: ForgetEntry) -> EntryForgotten:
+        if self.fail:
+            raise ConnectionError("temporal is away")
+        self.brain_forgotten.append(request)
+        return EntryForgotten(outcome=ForgetOutcome.FORGOTTEN)
+
     async def merge_job_applications(self, request: MergeApplications) -> ApplicationsMerged:
         if self.fail:
             raise ConnectionError("temporal is away")
@@ -402,6 +449,9 @@ class FakeRuns:
             or self.triage_asked
             or self.digest_asked
             or self.jobs_asked
+            or self.brain_asked
+            or self.brain_kept
+            or self.brain_forgotten
             or self.reports_asked
             or self.shadow_asked
             or self.show_asked
@@ -521,6 +571,9 @@ ROUTES = [
     ("POST", "/jobs/export"),
     ("POST", "/jobs/status"),
     ("POST", "/jobs/merge"),
+    ("GET", "/brain"),
+    ("POST", "/brain"),
+    ("POST", "/brain/forget"),
     ("GET", "/mail/shadow"),
     ("GET", "/mail/drafts/{draft_id}"),
     ("POST", "/mail/drafts/{draft_id}/send"),
@@ -2157,3 +2210,119 @@ async def test_news_is_not_started_where_it_would_come_to_nothing(api: Api) -> N
         await api.get("/news/feeds", space=Space.PERSONAL),
     ):
         assert away.status_code == 503
+
+
+# The brain
+
+LINE = {"kind": "preference", "areas": ["mail_writing"], "text": "Firmo siempre como Alex."}
+BRAIN_ORDERS = (
+    "SELECT space::text, action, seal, asked_by, used_at FROM brain_orders WHERE entry_id = $1"
+)
+
+
+async def test_the_brain_is_shown_by_the_worker_of_the_tokens_space(api: Api) -> None:
+    response = await api.get("/brain")
+    assert response.status_code == 200
+    answer = response.json()
+    assert answer["state"] == "on"
+    assert answer["entries"] == [
+        {
+            "number": 1,
+            "id": str(BRAIN_ENTRY.id),
+            "kind": "preference",
+            "areas": ["mail_writing"],
+            "text": "Firmo siempre como Alex.",
+            "why": None,
+            "kept_at": "2026-12-31T09:00:00Z",
+        }
+    ]
+    assert api.runs[OWN].brain_asked == [ShowBrain(space=OWN)]
+    assert api.runs[OTHER].brain_asked == []
+    # The other space's token asks the other space's worker, and no other.
+    await api.get("/brain", OTHER)
+    assert api.runs[OTHER].brain_asked == [ShowBrain(space=OTHER)]
+    assert len(api.runs[OWN].brain_asked) == 1
+    api.runs[OWN].fail = True
+    away = await api.get("/brain")
+    assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
+
+
+async def test_a_line_is_kept_under_an_order_the_gateway_writes_first(api: Api) -> None:
+    """A worker changes the brain only under an order the gateway's role wrote. The
+    order is for exactly this request: it holds the hash of all of it."""
+    response = await api.post("/brain", LINE | {"why": "así me conocen"})
+    assert (response.status_code, response.json()["outcome"]) == (200, "kept")
+    assert response.json()["number"] == 2
+    (asked,) = api.runs[OWN].brain_kept
+    assert (asked.space, asked.kind, asked.areas) == (OWN, Kind.PREFERENCE, (Area.MAIL_WRITING,))
+    assert (asked.text, asked.why) == ("Firmo siempre como Alex.", "así me conocen")
+    assert asked.requested_by == "owner"
+    assert api.runs[OTHER].brain_kept == []
+    (order,) = await api.workers[OWN].fetch(BRAIN_ORDERS, asked.entry_id)
+    assert tuple(order) == ("personal", "keep", seal_of(asked), "owner", None)
+    # Nothing of the line is in the order, and the other space sees no order at all.
+    assert "Alex" not in str(tuple(order))
+    assert await api.workers[OTHER].fetch(BRAIN_ORDERS, asked.entry_id) == []
+    # Each request is an entry of its own, with a number of its own that is drawn for
+    # it, so the same line asked for twice is two orders that share nothing.
+    await api.post("/brain", LINE | {"why": "así me conocen"})
+    again = api.runs[OWN].brain_kept[-1]
+    assert again.entry_id != asked.entry_id
+    assert again.nonce != asked.nonce
+    assert seal_of(again) != seal_of(asked)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        LINE | {"kind": "rule"},
+        LINE | {"areas": []},
+        LINE | {"areas": ["everything"]},
+        LINE | {"text": ""},
+        LINE | {"text": "x" * (MAX_SENT_CHARS + 1)},
+        LINE | {"why": "y" * (MAX_SENT_CHARS + 1)},
+        LINE | {"entry_id": str(uuid.uuid4())},
+        LINE | {"requested_by": "somebody"},
+    ],
+)
+async def test_a_line_that_is_not_a_line_is_not_ordered_and_nobody_is_asked(
+    api: Api, body: dict[str, Any]
+) -> None:
+    before = await api.workers[OWN].fetchval("SELECT count(*) FROM brain_orders")
+    assert (await api.post("/brain", body)).status_code == 422
+    assert api.runs[OWN].brain_kept == []
+    assert await api.workers[OWN].fetchval("SELECT count(*) FROM brain_orders") == before
+
+
+async def test_a_line_longer_than_the_brain_keeps_still_reaches_the_worker(api: Api) -> None:
+    """So that he is told which rule it broke, and not that his request had no form."""
+    long = "x" * 400
+    assert (await api.post("/brain", LINE | {"text": long})).status_code == 200
+    assert api.runs[OWN].brain_kept[0].text == long
+
+
+async def test_a_worker_that_does_not_answer_a_line_leaves_nothing_of_it_in_the_log(
+    api: Api, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api.runs[OWN].fail = True
+    away = await api.post("/brain", LINE)
+    assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})
+    logged = capsys.readouterr()
+    assert "Alex" not in logged.out + logged.err
+
+
+async def test_an_entry_is_taken_back_under_an_order_of_its_own(api: Api) -> None:
+    entry_id = uuid.uuid4()
+    response = await api.post("/brain/forget", {"entry_id": str(entry_id)})
+    assert (response.status_code, response.json()) == (200, {"outcome": "forgotten"})
+    (asked,) = api.runs[OWN].brain_forgotten
+    assert (asked.space, asked.entry_id, asked.requested_by) == (OWN, entry_id, "owner")
+    (order,) = await api.workers[OWN].fetch(BRAIN_ORDERS, entry_id)
+    assert tuple(order) == ("personal", "forget", seal_of(asked), "owner", None)
+    assert api.runs[OTHER].brain_forgotten == []
+    for refused in ({}, {"entry_id": "3"}, {"entry_id": str(entry_id), "number": 3}):
+        assert (await api.post("/brain/forget", refused)).status_code == 422
+    api.runs[OWN].fail = True
+    away = await api.post("/brain/forget", {"entry_id": str(entry_id)})
+    assert (away.status_code, away.json()) == (503, {"detail": "the space's worker did not answer"})

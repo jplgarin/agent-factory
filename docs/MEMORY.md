@@ -232,6 +232,11 @@ builds a context without deciding. Today the writer of replies is the one agent 
 
 ## Profile, preferences and prompts
 
+What the owner tells his agents to keep in mind is moving out of these files and into
+the brain, a line at a time ([BRAIN.md](BRAIN.md)). The first delivery of it keeps and
+shows his lines and gives them to no agent, so everything below is still how an agent is
+told who he is.
+
 These are files in the private configuration directory (`AF_CONFIG_DIR`), read each time a context
 is built and never copied into the database, so there is one source of truth (PLAN G15).
 `load_space_config` reads `spaces/<space>/profile.yaml` and `preferences.yaml`, and

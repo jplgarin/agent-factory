@@ -9,6 +9,17 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from apps.worker.brain_messages import (
+    BRAIN_FORGET_WORKFLOW,
+    BRAIN_KEEP_WORKFLOW,
+    BRAIN_SHOW_WORKFLOW,
+    BrainShown,
+    EntryForgotten,
+    EntryKept,
+    ForgetEntry,
+    KeepEntry,
+    ShowBrain,
+)
 from apps.worker.facts_messages import (
     FACT_WORKFLOW,
     FACTS_LIST_WORKFLOW,
@@ -220,6 +231,18 @@ class Runs(Protocol):
 
     async def merge_job_applications(self, request: MergeApplications) -> ApplicationsMerged:
         """Ask the space's worker which job applications are the same one."""
+        ...
+
+    async def show_brain(self, request: ShowBrain) -> BrainShown:
+        """Ask the space's worker what its owner told his agents to keep in mind."""
+        ...
+
+    async def keep_in_brain(self, request: KeepEntry) -> EntryKept:
+        """Have the space's worker keep one line of the owner's, if its rules let it."""
+        ...
+
+    async def forget_from_brain(self, request: ForgetEntry) -> EntryForgotten:
+        """Have the space's worker take one entry of the brain back."""
         ...
 
     async def show_draft(self, request: ShowDraft) -> DraftShown:
@@ -562,4 +585,41 @@ class TemporalRuns:
             task_queue=self._space.task_queue,
             result_type=DraftSent,
             execution_timeout=MAIL_SEND_TIMEOUT,
+        )
+
+    async def show_brain(self, request: ShowBrain) -> BrainShown:
+        if request.space is not self._space:
+            raise ValueError("a space's brain is shown in that space")
+        return await self._client.execute_workflow(
+            BRAIN_SHOW_WORKFLOW,
+            request,
+            id=f"brain-shown-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=BrainShown,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def keep_in_brain(self, request: KeepEntry) -> EntryKept:
+        if request.space is not self._space:
+            raise ValueError("a line is kept in the brain of its own space")
+        return await self._client.execute_workflow(
+            BRAIN_KEEP_WORKFLOW,
+            request,
+            # The entry's own id: the same request sent twice is one workflow.
+            id=f"brain-entry-kept-{request.entry_id}",
+            task_queue=self._space.task_queue,
+            result_type=EntryKept,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
+        )
+
+    async def forget_from_brain(self, request: ForgetEntry) -> EntryForgotten:
+        if request.space is not self._space:
+            raise ValueError("an entry is taken back in the brain of its own space")
+        return await self._client.execute_workflow(
+            BRAIN_FORGET_WORKFLOW,
+            request,
+            id=f"brain-entry-forgotten-{uuid4()}",
+            task_queue=self._space.task_queue,
+            result_type=EntryForgotten,
+            execution_timeout=MAIL_DRAFTS_TIMEOUT,
         )
