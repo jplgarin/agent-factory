@@ -11,7 +11,8 @@ enabled: false
 shadow: true
 
 # When, in London time, from Tuesday to Saturday: the morning after each day the markets
-# open. A change here needs `make up`; the rest of this file is read every time.
+# open. A change here needs `docker compose restart worker-personal`; the rest of
+# this file is read every time.
 at: "08:30"
 
 # What is told, in this order within each section. Take out what you do not want.

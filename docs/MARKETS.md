@@ -31,8 +31,8 @@ and only the personal space's worker is given them:
 | `AF_EIA_API_KEY_PERSONAL` | Brent | eia.gov/opendata |
 
 Without a key the rest is told, and the message says what was not. The hour and the keys
-are read when the worker starts, so changing them needs `make up`; the rest of the file is
-read each time.
+are read when the worker starts. A new hour needs `docker compose restart worker-personal`,
+and a new key in `.env` needs `make up`; the rest of the file is read each time.
 
 ```
 af --space personal markets        # the figures, how each was checked, where to look it up
@@ -86,7 +86,10 @@ it out.
 What could not be checked is not told. An official figure that cannot be read is not
 replaced by one that is not official. Nothing older than ten days is told.
 
-Brent is usually published once a week, so most days its line has a day of its own.
+Brent is usually published once a week, so most days its line has a day of its own. It is
+the spot price, what a barrel is sold for now. The one the news gives is that of a
+future, a barrel for a later month, and the two can be several dollars apart. So the line
+says spot.
 
 ## What is kept, and what may not be
 

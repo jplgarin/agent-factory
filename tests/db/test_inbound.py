@@ -22,6 +22,7 @@ from db.engine import create_engine
 from db.inbound import Received, finish_inbound, receive_message
 from tests.db.catalog import sqlstate
 from tests.db.conftest import Database
+from tests.db.days import unused_day
 
 OWN, OTHER = Space.PERSONAL, Space.SYNAPTION
 CHECK, DENIED, UNIQUE = "23514", "42501", "23505"
@@ -47,8 +48,7 @@ async def engine(database: Database) -> AsyncIterator[AsyncEngine]:
 
 @pytest.fixture
 def day() -> date:
-    # Far enough from any other test's day that the places of the day are this test's own.
-    return date(1960, 1, 1) + timedelta(days=uuid.uuid4().int % 10_000)
+    return unused_day()
 
 
 def number() -> int:

@@ -68,7 +68,7 @@ def test_what_is_not_told_says_why_and_which_document_was_missing() -> None:
         "    Nasdaq Composite: what it is checked against could not be read, or is too far behind"
         in out
     )
-    assert "    Brent oil: http_418" in out
+    assert "    Brent spot: http_418" in out
     assert "  2 of 16 documents could not be read:" in out
     assert "    the St. Louis Fed, fred_nasdaq: there is no key for it in .env" in out
 

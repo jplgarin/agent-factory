@@ -25,8 +25,9 @@ topics: [art, cinema, history]     # taken in turn; left out, eleven of them
 
 The two agents need their prompts, `prompts/fact_writer.md` and `prompts/fact_checker.md`,
 copied from `config.example/spaces/personal/prompts/`. The hours are read when the worker
-starts, so changing them needs `make up`; the rest is read each time. The search runs with
-the key the agents already use. Web search is on for an organization unless somebody
+starts, so changing them needs `docker compose restart worker-personal`: `make up` leaves
+a worker running when nothing but this file changed. The rest is read each time. The
+search runs with the key the agents already use. Web search is on for an organization unless somebody
 switched it off in the provider's console.
 
 ```

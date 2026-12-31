@@ -30,7 +30,7 @@ NAMED: dict[Instrument, Named] = {
     Instrument.IBEX35: Named("IBEX 35", INDICES, 2),
     Instrument.EUROSTOXX50: Named("Euro Stoxx 50", INDICES, 2),
     Instrument.GOLD: Named("Gold", COMMODITIES, 2, "USD an ounce"),
-    Instrument.BRENT: Named("Brent oil", COMMODITIES, 2, "USD a barrel"),
+    Instrument.BRENT: Named("Brent spot", COMMODITIES, 2, "USD a barrel"),
     Instrument.EURUSD: Named("EUR/USD", CURRENCIES, 4),
     Instrument.GBPUSD: Named("GBP/USD", CURRENCIES, 4),
     Instrument.EURGBP: Named("EUR/GBP", CURRENCIES, 4),
