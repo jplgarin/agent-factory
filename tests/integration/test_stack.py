@@ -25,6 +25,7 @@ from core.domain.space import Space
 from core.domain.task import RunStatus, TaskOrigin
 from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
+from tests.db.catalog import SWEPT
 from tests.unit.test_compose_ports import ROOT, port_violations
 
 pytestmark = pytest.mark.integration
@@ -542,16 +543,7 @@ def test_the_retention_job_has_swept_and_its_role_can_do_nothing_else() -> None:
     ).stdout
     swept = [json.loads(line) for line in logs.splitlines() if '"retention_swept"' in line]
     assert swept, logs[-2000:]
-    assert set(swept[0]["cleared"]) == {
-        "message_content",
-        "tasks.input",
-        "runs.result",
-        "tool_effects.output",
-        "approvals.payload",
-        "memory_episodes",
-        "memory_items",
-        "mailbox_auth_flows",
-    }
+    assert set(swept[0]["cleared"]) == SWEPT
     assert '"retention_failed"' not in logs
     # From inside its own container, with its own password, it can read no table.
     tried = subprocess.run(

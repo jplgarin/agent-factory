@@ -27,7 +27,7 @@ from core.runtime.budget import RunUsage
 from core.runtime.state import RunResult
 from db.engine import create_engine
 from tests.db import seeds
-from tests.db.catalog import sqlstate
+from tests.db.catalog import SWEPT, sqlstate
 from tests.db.conftest import Database
 
 DENIED, CHECK = "42501", "23514"
@@ -198,17 +198,7 @@ async def test_a_sweep_clears_what_is_older_than_thirty_days_and_nothing_younger
     before = await held(superuser, young)
 
     counts = await swept(database)
-    assert set(counts) == {
-        "message_content",
-        "tasks.input",
-        "runs.result",
-        "tool_effects.output",
-        "approvals.payload",
-        "memory_episodes",
-        "memory_items",
-        "mailbox_auth_flows",
-        "brain_entries",
-    }
+    assert set(counts) == SWEPT
     assert all(count >= 2 for name, count in counts.items() if name not in EXPIRED_ONLY)
 
     for made in (old, other_space):
