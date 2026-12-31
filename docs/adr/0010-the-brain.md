@@ -49,17 +49,24 @@ question is who can write it and what a line can be.
    used once. It is the rule approvals and sends already follow.
 7. **Every change is in the audit log**: which entry, what became of it, who asked and
    how. Never the line.
-8. **It is shown to him and to nobody else yet**: `af brain` in a terminal, and the word
-   `cerebro` to the bot, whose answer is carried and not written down.
+8. **It is shown to him**: `af brain` in a terminal, and the word `cerebro` to the bot,
+   whose answer is carried and not written down.
 9. **An entry is never a permission.** What an agent may do stays in code: its tools,
    its approvals, shadow mode, what it may send. A line of the brain can say how a reply
    should sound. It cannot grant a tool, lift an approval or switch anything on. This
    holds for every later delivery that gives the lines to an agent.
 10. **It starts off**, in each space, until the owner's own file says otherwise.
 
-This is the first delivery. No agent reads the brain yet, and the two files stay as they
-are until one does. What comes next, and in what order, is in
-[BRAIN.md](../BRAIN.md#what-comes-next).
+11. **An agent is given the lines of its own work, by code, with its instructions**
+    (added 2026-12-31, the second delivery). Its spec names its areas. The worker reads
+    the lines when a run begins and puts them in the system part, under words that say
+    whose they are, that they are no permission, and that they are not to be repeated.
+    A fact about him goes only to an agent that is shown his profile. Why he kept a line
+    goes to no agent. The record of the run names each line by id and hash.
+
+The two agents of his mail are given their lines. The other areas are kept and read by
+nobody yet, and the two files of the profile stay as they are. What comes next, and in
+what order, is in [BRAIN.md](../BRAIN.md#what-comes-next).
 
 ## Alternatives considered
 
@@ -88,6 +95,14 @@ are until one does. What comes next, and in what order, is in
 - A line passes through the gateway and through Temporal's history in the clear, where
   it stays for 7 days like a brief. Sealing protects the copy that lasts.
 - The check for secrets is a net. A password written as a plain word passes it.
+- A line now reaches a model that reads mail a stranger wrote. The sorter's answer is a
+  form that code reads, and goes to the owner. The writer's answer is a text meant for
+  the stranger, so a line of its area could be repeated in a draft. It is given no fact
+  about him, it is told not to quote his lines, and the draft goes nowhere without his
+  `send`. Whether the real model holds to that is measured by `make redteam-live`, and
+  had not been run when this was written.
+- A line he writes badly makes an agent work badly, at once and for every message, until
+  he takes it back.
 - The answer to `cerebro` is the first answer that holds lines of the owner's. Until now
   nothing he wrote was repeated in one ([ADR 0008](0008-listening-to-the-owner.md)).
   These are not words he wrote to the bot: he typed each at his terminal, it passed the

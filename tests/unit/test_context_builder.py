@@ -43,7 +43,7 @@ PROMPT = "You are the email agent. Triage each message.\n"
 # The hash of the context built from `_request()`. It changes whenever the rendering of any
 # block changes, which changes what every agent reads: update it only on purpose. A pydantic
 # release that alters `model_json_schema()` output changes it too, through the tools block.
-GOLDEN_SHA256 = "d3d4a04f6848154e4e16cc017f12a3cc1b7526b9320d4dd0a82d7ac2125643fd"
+GOLDEN_SHA256 = "4859da43f74fd2724be47bbb304ad71b2ba6571fb5cc3d581b4b4f52fe52d655"
 
 
 def _sha(text: str) -> str:

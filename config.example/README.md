@@ -162,7 +162,8 @@ A space can keep what its owner told his agents to keep in mind, one line at a t
 (docs/BRAIN.md). It is off unless a file `brain.yaml`, next to `messaging.yaml`, says
 `enabled: true`. The file holds that switch and nothing else: the lines themselves are
 not in a file. You type them with `af brain add`, and they are kept sealed in the
-database with the space's key (`AF_KEK_PERSONAL` in `.env`). No agent reads them yet.
+database with the space's key (`AF_KEK_PERSONAL` in `.env`). The agents of your mail are
+given the lines you keep for `mail` and `mail_writing`.
 
 ## Agent permissions
 

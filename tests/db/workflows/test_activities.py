@@ -22,6 +22,7 @@ from apps.worker.messages import (
     ToolCall,
 )
 from core.audit.chain import AuditEventDraft, AuditEventType
+from core.context.builder import BlockKind
 from core.domain.agent import AgentSpec, OwnerData
 from core.domain.approval import ApprovalStatus
 from core.domain.space import Space
@@ -233,13 +234,13 @@ async def test_a_clean_run_is_not_shown_untrusted_memory_and_a_tainted_one_is(
     brief = TaskBrief(objective=f"zebra {marker} invoice")
     _, _, clean = await begun(bench, brief=brief)
     assert clean.context is not None
-    memory = clean.context.block(clean.context.blocks[3].kind).text
+    memory = clean.context.block(BlockKind.MEMORY).text
     assert "owner said the invoice is paid" in memory
     assert "unpaid" not in memory
     assert clean.context.contains_untrusted is False
     _, _, tainted = await begun(bench, brief=brief, tainted_brief=True)
     assert tainted.context is not None
-    assert "unpaid" in tainted.context.blocks[3].text
+    assert "unpaid" in tainted.context.block(BlockKind.MEMORY).text
     assert tainted.context.contains_untrusted is True
 
 

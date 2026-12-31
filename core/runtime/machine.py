@@ -329,7 +329,14 @@ class AgentRuntime:
             )
         system = "\n\n".join(
             text
-            for kind in (BlockKind.SYSTEM_PROMPT, BlockKind.PROFILE, BlockKind.PREFERENCES)
+            for kind in (
+                BlockKind.SYSTEM_PROMPT,
+                BlockKind.PROFILE,
+                BlockKind.PREFERENCES,
+                # With the instructions and never with the task: the task may hold a
+                # message somebody else wrote, and these lines are the owner's.
+                BlockKind.BRAIN,
+            )
             if (text := context.block(kind).text)
         )
         brief = "\n\n".join(

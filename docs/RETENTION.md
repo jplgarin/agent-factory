@@ -51,8 +51,9 @@ Three kinds of row carry their own end, and the same sweep deletes them once it 
 Two things outside the database:
 
 - **Temporal** keeps the history of each workflow, which includes the brief, for 7 days
-  (`infra/temporal/create-namespaces.sh`). A line the owner gives his brain, and the
-  list he is shown of it, pass through a workflow too and are there for the same 7 days.
+  (`infra/temporal/create-namespaces.sh`). A line the owner gives his brain, the
+  list he is shown of it, and the lines an agent is given for a run pass through a
+  workflow too and are there for the same 7 days.
 - **The Excel report** is a file in the owner's folder. Nothing here deletes it.
 - **Backups** are kept for 30 days ([BACKUP.md](BACKUP.md)). So what the database cleared
   is still in a backup for at most 30 days more.

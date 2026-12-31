@@ -14,7 +14,10 @@ from tests.unit.test_cli_mail_send import Gateway, Typed, run
 TOKEN = "personal-token"
 FIRST = "a1b2c3d4-0000-4000-8000-000000000001"
 SECOND = "a1b2c3d4-0000-4000-8000-000000000002"
-NOT_USED = "No agent reads them yet: for now they are kept and shown."
+READ_TODAY = (
+    "Read today by the agents of: mail, mail_writing."
+    " What you keep for the other areas is not read yet."
+)
 
 
 @pytest.fixture(autouse=True)
@@ -67,14 +70,26 @@ def test_each_entry_is_shown_under_its_number_with_what_it_is_for() -> None:
     code, out, err = run(brain(entry(), about), "brain")
     assert (code, err) == (0, [])
     assert out == [
-        f"Your brain: 2 entries. {NOT_USED}",
+        "Your brain: 2 entries.",
+        READ_TODAY,
         "  1. Firmo siempre como Alex.",
         "     preference; for mail_writing; kept 2026-12-31",
         "  2. Trabajo a turnos de doce horas.",
         "     about; for mail, jobs; kept 2026-12-31",
         "     why: para que nadie espere respuesta en el día",
     ]
-    assert run(brain(entry()), "brain")[1][0] == f"Your brain: 1 entry. {NOT_USED}"
+    assert run(brain(entry()), "brain")[1][:2] == ["Your brain: 1 entry.", READ_TODAY]
+
+
+def test_a_line_for_an_area_no_agent_reads_says_so() -> None:
+    """Three of the five areas are kept and not given to any agent yet. He is told which
+    of his lines that is true of, where he reads them."""
+    unread = entry(1, areas=["jobs", "tasks"], kind="about", text="Busco trabajo en Londres.")
+    half = entry(2, id=SECOND, areas=["mail", "jobs"], kind="about", text="Trabajo a turnos.")
+    _, out, _ = run(brain(unread, half), "brain")
+    assert out[3] == "     about; for jobs, tasks; kept 2026-12-31; no agent reads it yet"
+    # One of its areas is read, so it is.
+    assert out[5] == "     about; for mail, jobs; kept 2026-12-31"
 
 
 def test_an_empty_brain_says_how_a_line_is_kept() -> None:
@@ -103,15 +118,15 @@ def test_a_space_without_a_brain_says_what_is_missing(state: str, said: str) -> 
 
 def test_an_entry_that_does_not_open_is_still_listed() -> None:
     _, out, _ = run(brain(entry(text=None)), "brain")
-    assert out[1] == "  1. (it does not open with the keys this worker holds)"
+    assert out[2] == "  1. (it does not open with the keys this worker holds)"
 
 
 def test_nothing_in_a_line_reaches_the_terminal_as_an_order() -> None:
     """A line is checked before it is kept. What is printed is checked again here: the
     terminal is the last thing that would act on it."""
     _, out, _ = run(brain(entry(text="Firmo\x1b[2J como Alex", why="por\u202eque")), "brain")
-    assert out[1] == "  1. Firmo\\u001b[2J como Alex"
-    assert out[3] == "     why: por\\u202eque"
+    assert out[2] == "  1. Firmo\\u001b[2J como Alex"
+    assert out[4] == "     why: por\\u202eque"
 
 
 def test_a_line_is_sent_with_its_kind_its_areas_and_its_reason() -> None:
@@ -129,7 +144,13 @@ def test_a_line_is_sent_with_its_kind_its_areas_and_its_reason() -> None:
         "--why",
         "por los horarios",
     )
-    assert (code, out) == (0, [f"Kept as entry 4. {NOT_USED}"])
+    assert (code, out) == (
+        0,
+        [
+            "Kept as entry 4. The agents of mail are given it from their next run."
+            " No agent reads jobs yet."
+        ],
+    )
     (request,) = gateway.requests
     assert (request.method, request.url.path) == ("POST", "/brain")
     assert request.headers["authorization"] == f"Bearer {TOKEN}"
@@ -140,6 +161,10 @@ def test_a_line_is_sent_with_its_kind_its_areas_and_its_reason() -> None:
         "why": "por los horarios",
     }
     # With no reason, none is sent.
+    _, out, _ = run(gateway, "brain", "add", "preference", "Corto", "--area", "mail")
+    assert out == ["Kept as entry 4. The agents of mail are given it from their next run."]
+    _, out, _ = run(gateway, "brain", "add", "preference", "Corto", "--area", "facts")
+    assert out == ["Kept as entry 4. No agent reads facts yet."]
     run(gateway, "brain", "add", "preference", "Corto", "--area", "mail")
     assert json.loads(gateway.requests[-1].content) == {
         "kind": "preference",

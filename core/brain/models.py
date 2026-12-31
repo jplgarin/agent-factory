@@ -46,6 +46,12 @@ class Area(StrEnum):
 TOLD_ABOUT_HIM = frozenset({Area.MAIL, Area.JOBS, Area.TASKS})
 
 
+# The areas an agent is given today (`brain_areas` in agents/*/spec.yaml). An entry for
+# any other area is kept and shown, and no agent reads it yet. A test holds this to the
+# agents' own files.
+READ_BY_AGENTS = frozenset({Area.MAIL, Area.MAIL_WRITING})
+
+
 def in_order(areas: Iterable[Area]) -> tuple[Area, ...]:
     """Areas once each, in the order of the list above."""
     named = set(areas)

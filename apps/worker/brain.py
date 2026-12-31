@@ -9,7 +9,9 @@ A change is made only under an order the gateway's role wrote in the database fo
 request that carried the space's token. What a workflow says the owner asked is not
 believed, because anything that reaches Temporal can start one.
 
-Nothing reads the entries yet but the owner himself.
+An agent is given the lines of its own areas when a run begins (`given`). That is the
+one way a line reaches a model: read here, by code, and put with the agent's
+instructions.
 """
 
 from collections.abc import Callable, Sequence
@@ -42,8 +44,9 @@ from apps.worker.brain_messages import (
 )
 from core.audit.chain import AuditEventDraft, AuditEventType
 from core.brain import words_es as words
-from core.brain.models import MAX_ACTIVE_PER_AREA, Entry, Note, in_order
+from core.brain.models import MAX_ACTIVE_PER_AREA, Entry, Kind, Note, in_order
 from core.brain.rules import problems, tidy
+from core.domain.agent import AgentInstance, OwnerData
 from core.domain.space import Space
 from core.messaging.models import Reply
 from db.audit import append_event
@@ -144,6 +147,29 @@ class BrainActivities:
         async with self._engine.connect() as conn:
             stored = await active_entries(conn, self._space)
         return state, tuple(self._opened(keys, one) for one in stored)
+
+    async def given(self, agent: AgentInstance) -> tuple[Entry, ...]:
+        """The lines an agent is given for a run: the ones that stand and open, of the
+        areas its spec names, oldest first. None where the space has no brain.
+
+        A fact about the owner goes only to an agent that is shown his profile. The
+        areas already keep that apart, and it is checked again here, on the kind of each
+        line, so that neither check stands alone."""
+        if not agent.brain_areas:
+            return ()
+        self._own(agent.space)
+        state, entries = await self.entries()
+        if state is not BrainState.ON:
+            return ()
+        wanted = set(agent.brain_areas)
+        whole = agent.owner_data is OwnerData.FULL
+        return tuple(
+            entry
+            for entry in entries
+            if entry.note is not None
+            and wanted.intersection(entry.areas)
+            and (whole or entry.kind is Kind.PREFERENCE)
+        )
 
     async def answer(self) -> Reply:
         """What the owner is told when he asks the bot for his brain. The answer holds

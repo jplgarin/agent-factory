@@ -71,9 +71,11 @@ one line at a time and in his own words. He types a line at his terminal, code c
 (one line, no link, nothing that looks like a key or a card), and what passes is sealed
 with the space's key. No model writes a line, and a worker changes nothing without an
 order the gateway's own database role wrote for that request. He sees his lines with
-`af brain` or by writing `cerebro` to the bot. **No agent reads them yet**: that is the
-next delivery, and until then what agents are told still comes from two files of his
-private configuration.
+`af brain` or by writing `cerebro` to the bot. The two agents of his mail are given the
+lines of their own work when a run begins, with their instructions and never with the
+message they read: the sorter facts about him and how he wants his mail sorted, the
+writer how he wants replies written and nothing about him. A line changes how the work
+is done and is never a permission. The record of each run names the lines it was given.
 
 Through the day it can also tell him **something worth knowing**
 ([docs/FACTS.md](docs/FACTS.md)). A model proposes a fact and the story behind it, code

@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from agents.outputs import Triage
 from apps.shared.agent_specs import load_agent_specs
 from apps.worker.activities import CONTEXT_BUDGET, ConfigDirContexts
+from core.brain.models import Entry
 from core.context.builder import BuiltContext, ContextRequest, build_context
 from core.domain.agent import AgentInstance
 from core.domain.budget import Budget
@@ -265,10 +266,12 @@ def context_of(
     *,
     config_dir: Path = EXAMPLE_CONFIG,
     registry: ToolRegistry | None = None,
+    brain: tuple[Entry, ...] = (),
 ) -> tuple[AgentInstance, BuiltContext]:
     """A shipped agent and what it is shown for `brief`, built as the worker builds it:
     from the agent's own spec and the prompt, profile and preferences of `config_dir`.
-    The memory of a space is in its database and is not part of this."""
+    The memory of a space and the owner's brain are in its database and are not part of
+    this: `brain` is the lines the agent is to be given, for a run that tests them."""
     spec = next(spec for spec in load_agent_specs() if spec.id == agent_id)
     agent = spec.instantiate(space)
     config, prompt = ConfigDirContexts(config_dir).load(space, agent)
@@ -284,6 +287,7 @@ def context_of(
             owner_data=agent.owner_data,
             preferences=config.preferences,
             preferences_source=config.preferences_source,
+            brain=brain,
             task_brief=brief,
             tools=known.select(agent.tools),
             budget=CONTEXT_BUDGET,
@@ -303,12 +307,15 @@ async def run_agent(
     config_dir: Path = EXAMPLE_CONFIG,
     registry: ToolRegistry | None = None,
     tools: ToolExecutor | None = None,
+    brain: tuple[Entry, ...] = (),
 ) -> RunResult:
     """One run of a shipped agent as the worker runs it: its spec, the prompt and the
     profile of `config_dir`, the runtime, and a brief that holds mail, so the run is
     tainted from its start. Not durable, and nothing is recorded."""
     known = registry or ToolRegistry(space, ())
-    agent, context = context_of(space, agent_id, brief, config_dir=config_dir, registry=known)
+    agent, context = context_of(
+        space, agent_id, brief, config_dir=config_dir, registry=known, brain=brain
+    )
     runtime = AgentRuntime(
         RunConfig(
             space=space,

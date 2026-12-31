@@ -227,7 +227,7 @@ def test_every_problem_is_said_in_a_fixed_order() -> None:
 def test_an_empty_brain_says_how_a_line_is_kept() -> None:
     lines = words.shown_lines(())
     assert lines[0] == "Tu cerebro está vacío."
-    assert lines[-1] == words.NOT_USED_YET
+    assert lines[-1] == words.READ_TODAY
     Reply(lines=lines)
 
 
@@ -244,7 +244,7 @@ def test_each_entry_is_shown_under_its_number_with_what_it_is_for() -> None:
         "1. Trabajo a turnos de doce horas. (sobre ti; correo, empleo)",
         "2. Firmo siempre como Alex. (preferencia; redacción de correos)",
         f"3. {words.SEALED} (preferencia; redacción de correos)",
-        words.NOT_USED_YET,
+        words.READ_TODAY,
     )
     assert words.shown_lines((entry(),))[0] == "Tu cerebro: 1 anotación."
     assert set(words.AREAS) == set(Area)

@@ -6,7 +6,9 @@
 # by writing `cerebro` to the bot, and take one back with `af brain forget N`.
 # It needs this space's key (AF_KEK_PERSONAL), because every line is sealed with it.
 #
-# For now the lines are kept and shown, and no agent reads them yet.
+# The agent that sorts your mail is given the lines you keep for `mail`, and the one
+# that writes replies the lines for `mail_writing`. Lines for the other areas are kept
+# and shown, and no agent reads them yet.
 
 # Whether there is a brain at all.
 enabled: false
