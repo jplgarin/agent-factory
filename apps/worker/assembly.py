@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from temporalio.client import Client
 
 from apps.shared.agent_specs import load_agent_permissions, load_agent_specs, load_output_models
+from apps.shared.brain import load_brain
 from apps.shared.conversation import Conversation, load_conversation
 from apps.shared.facts import load_facts
 from apps.shared.job_tracker import load_job_tracking
@@ -28,6 +29,7 @@ from apps.shared.news import load_news
 from apps.shared.settings import WorkerSettings
 from apps.shared.trainer import load_trainer
 from apps.worker.activities import ConfigDirContexts, RunActivities
+from apps.worker.brain import BrainActivities
 from apps.worker.catalog import Catalog
 from apps.worker.conversation import Answers, Listening, ModelReading
 from apps.worker.facts import FactActivities
@@ -411,6 +413,18 @@ def build_markets(settings: WorkerSettings, engine: AsyncEngine) -> MarketsActiv
     )
 
 
+def build_brain(settings: WorkerSettings, engine: AsyncEngine) -> BrainActivities:
+    """What keeps and shows the lines the owner told this space's agents to keep in mind
+    (docs/BRAIN.md). Every line is sealed with the space's key. Without one it says so
+    and keeps nothing."""
+    return BrainActivities(
+        space=settings.space,
+        engine=engine,
+        keys=build_keys(settings),
+        settings=lambda: load_brain(settings.config_dir, settings.space),
+    )
+
+
 def build_listening(
     settings: WorkerSettings,
     engine: AsyncEngine,
@@ -421,6 +435,7 @@ def build_listening(
     news: NewsActivities,
     markets: MarketsActivities,
     jobs: JobTrackerActivities,
+    brain: BrainActivities,
     client: Client,
 ) -> Listening:
     """What reads the messages the owner writes to his space's bot (docs/CONVERSATION.md).
@@ -457,6 +472,7 @@ def build_listening(
             jobs=jobs,
             channel=channel,
             conversation=conversation,
+            brain=brain,
         ),
         conversation=conversation,
         channel=channel,

@@ -24,6 +24,7 @@ from apps.worker import catalog as worker_catalog
 from apps.worker.assembly import (
     GOOGLE_TIMEOUT_S,
     build_activities,
+    build_brain,
     build_catalog,
     build_engine,
     build_facts,
@@ -127,6 +128,7 @@ async def run(settings: WorkerSettings) -> None:
     spend = SpendActivities(space=space, engine=engine)
     news = build_news(settings, engine)
     markets = build_markets(settings, engine)
+    brain = build_brain(settings, engine)
     worker = build_worker(
         client,
         space,
@@ -143,6 +145,7 @@ async def run(settings: WorkerSettings) -> None:
         build_facts(settings, engine),
         news,
         markets,
+        brain,
     )
     listening = build_listening(
         settings,
@@ -153,6 +156,7 @@ async def run(settings: WorkerSettings) -> None:
         news=news,
         markets=markets,
         jobs=jobs,
+        brain=brain,
         client=client,
     )
     await set_up_lost_runs_schedule(client, space)

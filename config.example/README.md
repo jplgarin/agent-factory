@@ -156,6 +156,14 @@ figure is read from and how it is checked is in code. The three keys it uses are
 and are not here: they are `AF_EODHD_API_KEY_PERSONAL`, `AF_FRED_API_KEY_PERSONAL` and
 `AF_EIA_API_KEY_PERSONAL` in `.env`.
 
+## The brain
+
+A space can keep what its owner told his agents to keep in mind, one line at a time
+(docs/BRAIN.md). It is off unless a file `brain.yaml`, next to `messaging.yaml`, says
+`enabled: true`. The file holds that switch and nothing else: the lines themselves are
+not in a file. You type them with `af brain add`, and they are kept sealed in the
+database with the space's key (`AF_KEK_PERSONAL` in `.env`). No agent reads them yet.
+
 ## Agent permissions
 
 `agents.yaml` is optional. It holds what an agent may touch in this space, which is private

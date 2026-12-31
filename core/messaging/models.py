@@ -234,8 +234,10 @@ class Markets(_Model):
 class Reply(_Model):
     """An answer to something the owner wrote: a few lines of the system's own words.
 
-    Nothing he wrote is repeated in it, so nothing that reached the bot can come back out
-    of it as the assistant's own words ([inbound.py](inbound.py))."""
+    Nothing he wrote to the bot is repeated in it, so nothing that reached the bot can
+    come back out of it as the assistant's own words ([inbound.py](inbound.py)). One
+    answer holds lines of his own: the brain's, which he typed at his terminal and which
+    passed its rules before they were kept (docs/BRAIN.md)."""
 
     lines: tuple[ReplyLine, ...] = Field(min_length=1, max_length=MAX_REPLY_LINES)
     # It is carried and its words are not written down: the record keeps that an answer

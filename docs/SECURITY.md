@@ -173,6 +173,7 @@ on, that was a send the owner never ordered. What stands in the way now:
 | `make up` publishes the gateway and nothing else. The database, Redis and Temporal answer the containers of the stack only, and Temporal's web page is not part of it | `infra/docker-compose.yml`, `tests/unit/test_compose_ports.py` |
 | A worker sends nothing without the owner's order, and the order is a row only the space's gateway role can write. It is for one draft under one seal, stands for five minutes and is used once. A workflow that says "send" is believed by nobody | [MAIL_SENDING.md](MAIL_SENDING.md#who-sends), migration `0018` |
 | An approval was already safe in this way: the tool activity reads the decision the gateway's role recorded, and not the signal | [ORCHESTRATION.md](ORCHESTRATION.md#approvals) |
+| A worker changes nothing in the owner's brain without his order, written by the space's gateway role in the same way: for one request, by a hash over all of it, for five minutes, used once. A workflow that says "keep this line" is believed by nobody | [BRAIN.md](BRAIN.md#the-path-of-one-line), migration `0032`, `tests/db/test_brain.py` |
 | A run started from outside the gateway gets no more than the agent's own budget, and no agent has a tool | [RUNTIME.md](RUNTIME.md#budgets) |
 
 There is no public address, no webhook and no page for Google to call back: the Google
@@ -181,7 +182,9 @@ authorisation uses a loopback address on the owner's machine
 
 **What is left.** `make up-debug` publishes Temporal again, for developing and for the
 tests against the built stack: while it is up, what is written above about reading
-histories and starting workflows holds, except for the send. Inside the stack, every
+histories and starting workflows holds, except for the send and for a change to the
+brain. Reading is not stopped: a workflow that asks to be shown the owner's brain is
+answered, as one that asks for a draft is. Inside the stack, every
 container can reach Temporal, so a worker of one space could start a workflow of the
 other or read its histories: the two namespaces are no wall against code that runs in a
 worker, only against a mistake. Whoever can run `docker` on the machine has everything.
@@ -236,12 +239,13 @@ A bot can be written to by anybody who finds its name, and since
 | The model that reads a sentence for the trainer has no tools and answers with a form that has no field for free text. Code checks each number and decides what is kept | [TRAINER.md](TRAINER.md#the-path-of-one-message) |
 | What adds to what the trainer knows is kept at once. What replaces it or takes a limit away waits for the owner's yes | [TRAINER.md](TRAINER.md#the-one-thing-that-is-new) |
 | What the trainer keeps is sealed with the space's key and bound to its row. His words to it are emptied from the record and its answers are not written there | [TRAINER.md](TRAINER.md#what-is-kept-and-how) |
+| The word `brain` shows the lines of his brain and changes nothing. No line is kept through the bot: a line is typed at the terminal, with the space's gateway token | [BRAIN.md](BRAIN.md#seeing-it), [ADR 0010](adr/0010-the-brain.md) |
 
 **What is left.** Whoever writes from the owner's account is taken for him: his unlocked
 telephone in somebody's hand, or his Telegram account taken over. That gets them what the
 history of the chat shows already and, if the owner switched files on, the report of his
-job applications, which is why nothing that changes anything can be asked for through
-the channel. Whoever holds the bot's token can read what he
+job applications, and with a brain switched on the lines of his brain, which is why
+nothing that changes anything can be asked for through the channel. Whoever holds the bot's token can read what he
 writes to the bot, and can write to him as his assistant, which was so before. Another
 reader of the bot shows in the worker's log as a refusal that names the danger; nothing
 tells the owner on his telephone yet.

@@ -1,0 +1,12 @@
+# The brain of this space (docs/BRAIN.md): what you told your agents to keep in mind.
+# Copy this file to your private configuration to have one. Without the file there is
+# no brain.
+#
+# You keep a line from your terminal (`af brain add ...`), see them with `af brain` or
+# by writing `cerebro` to the bot, and take one back with `af brain forget N`.
+# It needs this space's key (AF_KEK_PERSONAL), because every line is sealed with it.
+#
+# For now the lines are kept and shown, and no agent reads them yet.
+
+# Whether there is a brain at all.
+enabled: false

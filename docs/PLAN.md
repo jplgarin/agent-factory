@@ -324,6 +324,13 @@ What M8 leaves for later, each its own decision and not a to-do:
   **A session he misses goes to another day**, which code chooses and he says yes to, or
   which he names ([TRAINER.md](TRAINER.md#when-he-misses-a-session)).
   Next: aerobic work on days with no lifting.
+- **A brain**, first delivery **BUILT** ([BRAIN.md](BRAIN.md),
+  [ADR 0010](adr/0010-the-brain.md)): what the owner told his agents to keep in mind,
+  one line of his own words at a time, checked by code and kept sealed. He keeps a line
+  and takes one back from his terminal, and sees them there or by a word to the bot. A
+  worker changes it only under an order the gateway's role wrote, as it sends a draft.
+  **No agent reads it yet.** Next: the agents that read and write his mail are given the
+  lines of their areas ([BRAIN.md](BRAIN.md#what-comes-next)).
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):
   the worker asks by long polling, so it takes no public endpoint. Only the owner's own

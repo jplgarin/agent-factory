@@ -27,7 +27,7 @@ from core.runtime.budget import RunUsage
 from core.runtime.state import RunResult
 from db.engine import create_engine
 from tests.db import seeds
-from tests.db.catalog import sqlstate
+from tests.db.catalog import SWEPT, sqlstate
 from tests.db.conftest import Database
 
 DENIED, CHECK = "42501", "23514"
@@ -176,7 +176,7 @@ async def held(conn: asyncpg.Connection, made: Seeded) -> dict[str, Any]:
 
 
 # What the sweep deletes because it has expired, and not because it is 30 days old.
-EXPIRED_ONLY = {"memory_items", "mailbox_auth_flows"}
+EXPIRED_ONLY = {"memory_items", "mailbox_auth_flows", "brain_entries"}
 
 
 async def swept(database: Database) -> dict[str, int]:
@@ -198,16 +198,7 @@ async def test_a_sweep_clears_what_is_older_than_thirty_days_and_nothing_younger
     before = await held(superuser, young)
 
     counts = await swept(database)
-    assert set(counts) == {
-        "message_content",
-        "tasks.input",
-        "runs.result",
-        "tool_effects.output",
-        "approvals.payload",
-        "memory_episodes",
-        "memory_items",
-        "mailbox_auth_flows",
-    }
+    assert set(counts) == SWEPT
     assert all(count >= 2 for name, count in counts.items() if name not in EXPIRED_ONLY)
 
     for made in (old, other_space):
@@ -264,6 +255,8 @@ TABLES = (
     "mailbox_credentials",
     "mailbox_auth_flows",
     "audit_events",
+    "brain_entries",
+    "brain_orders",
 )
 
 
@@ -504,14 +497,57 @@ async def test_a_sweep_deletes_what_has_expired_and_nothing_that_has_not(
     assert (again["memory_items"], again["mailbox_auth_flows"]) == (0, 0)
 
 
+ENTRY = (
+    f"INSERT INTO brain_entries (space, id, kind, areas, {seeds.ENVELOPE_COLUMNS}, created_at,"
+    " retired_at) VALUES ($1, $2, 'preference', '{mail}', $3, $4, $5, $6,"
+    " now() - interval '400 days', now() - $7::interval)"
+)
+
+
+async def test_a_sweep_deletes_an_entry_of_the_brain_thirty_days_after_it_was_taken_back(
+    database: Database, superuser: asyncpg.Connection
+) -> None:
+    """Taking a line back is not deleting it: for 30 days it is there, sealed and in
+    nothing. Then the sweep deletes it, which is the one way a row of the brain leaves.
+    A line that stands is never touched, however long ago it was kept."""
+
+    async def entry(space: Space, retired: timedelta | None) -> uuid.UUID:
+        made = uuid.uuid4()
+        await superuser.execute(ENTRY, space.value, made, *seeds.envelope_values(), retired)
+        return made
+
+    gone = [
+        await entry(Space.PERSONAL, timedelta(days=30, minutes=1)),
+        await entry(Space.SYNAPTION, timedelta(days=200)),
+    ]
+    kept = [
+        await entry(Space.PERSONAL, timedelta(days=29, hours=23)),
+        await entry(Space.SYNAPTION, timedelta(minutes=1)),
+        # Kept more than a year ago and never taken back.
+        await entry(Space.PERSONAL, None),
+        await entry(Space.SYNAPTION, None),
+    ]
+
+    async def left(ids: list[uuid.UUID]) -> int | None:
+        return await superuser.fetchval(
+            "SELECT count(*) FROM brain_entries WHERE id = ANY($1::uuid[])", ids
+        )
+
+    assert (await swept(database))["brain_entries"] == 2
+    assert (await left(gone), await left(kept)) == (0, 4)
+    assert (await swept(database))["brain_entries"] == 0
+    assert await left(kept) == 4
+
+
+@pytest.mark.parametrize("part", ["retention_sweep_content", "retention_sweep_expired"])
 async def test_the_part_of_the_sweep_that_was_renamed_is_nobodys_to_call(
-    database: Database,
+    database: Database, part: str
 ) -> None:
     for role in ("af_retention", "af_personal", "af_gateway_personal"):
         conn = await database.connect(role)
         try:
             with pytest.raises(asyncpg.PostgresError) as error:
-                await conn.fetch("SELECT * FROM retention_sweep_content()")
+                await conn.fetch(f"SELECT * FROM {part}()")
             assert sqlstate(error.value) == DENIED
         finally:
             await conn.close()

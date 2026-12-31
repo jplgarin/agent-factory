@@ -32,6 +32,7 @@ from apps.gateway.api import SpaceGateway
 from apps.gateway.app import create_app
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import TemporalRuns
+from apps.shared.brain import Brain
 from apps.shared.facts import Facts
 from apps.shared.job_tracker import JobTracking
 from apps.shared.markets import Markets
@@ -39,6 +40,7 @@ from apps.shared.messaging import Messaging
 from apps.shared.news import News
 from apps.worker import catalog as worker_catalog
 from apps.worker.activities import ConfigDirContexts, RunActivities
+from apps.worker.brain import BrainActivities
 from apps.worker.catalog import Catalog
 from apps.worker.facts import FactActivities
 from apps.worker.jobs import JobTrackerActivities
@@ -528,6 +530,10 @@ class MailAuth:
     markets: MarketsActivities
     market_settings: list[Markets]
     sources: FakeMarkets
+    # What keeps the lines the owner gives his brain, and what he decided about it. It
+    # is off, as it is without a file. A test changes the one entry of `brain_settings`.
+    brain: BrainActivities
+    brain_settings: list[Brain]
     # Where the tracker writes its report. The folder is not there until a test makes it.
     reports_dir: Path | None = None
     # The database, where a test has it, to log in to as the space's gateway role: the
@@ -736,6 +742,7 @@ def mail_auth_for(
     fact_settings, web = [Facts()], FakeWeb()
     news_settings, feeds = [News()], FakeFeeds()
     market_settings, sources = [Markets()], FakeMarkets()
+    brain_settings = [Brain()]
     digests = MailDigestActivities(space=space, engine=engine, sync=sync)
     return MailAuth(
         space,
@@ -801,6 +808,8 @@ def mail_auth_for(
         ),
         market_settings,
         sources,
+        BrainActivities(space=space, engine=engine, keys=keys, settings=lambda: brain_settings[0]),
+        brain_settings,
         reports_dir,
     )
 
@@ -838,6 +847,7 @@ async def harness(
             mail_auth.facts,
             mail_auth.news,
             mail_auth.markets,
+            mail_auth.brain,
         ):
             yield Harness(**vars(bench), env=env, client=env.client)
     finally:

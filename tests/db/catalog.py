@@ -1,5 +1,22 @@
 import asyncpg
 
+# What the retention sweep says it cleared (docs/RETENTION.md). One list for the test of
+# the function and the test of the built stack, which only CI runs: two copies once let a
+# new kind of row pass the first and fail the second.
+SWEPT = frozenset(
+    {
+        "message_content",
+        "tasks.input",
+        "runs.result",
+        "tool_effects.output",
+        "approvals.payload",
+        "memory_episodes",
+        "memory_items",
+        "mailbox_auth_flows",
+        "brain_entries",
+    }
+)
+
 SPACE_TABLES_QUERY = """
 SELECT c.relname
 FROM pg_class c

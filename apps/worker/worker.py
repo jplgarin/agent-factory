@@ -7,6 +7,12 @@ from temporalio.worker import Worker
 from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxRestrictions
 
 from apps.worker.activities import RunActivities, ping
+from apps.worker.brain import BrainActivities
+from apps.worker.brain_workflows import (
+    BrainEntryForgottenWorkflow,
+    BrainEntryKeptWorkflow,
+    BrainShownWorkflow,
+)
 from apps.worker.facts import FactActivities
 from apps.worker.facts_workflows import FactsListedWorkflow, FactWorkflow
 from apps.worker.jobs import JobTrackerActivities
@@ -75,6 +81,7 @@ PASSTHROUGH_MODULES = (
     "apps.worker.facts_messages",
     "apps.worker.news_messages",
     "apps.worker.markets_messages",
+    "apps.worker.brain_messages",
 )
 # Workflows, activities and clients all read and write the same models.
 DATA_CONVERTER: DataConverter = pydantic_data_converter
@@ -116,6 +123,9 @@ WORKFLOWS = (
     NewsFeedsReadWorkflow,
     MarketsWorkflow,
     MarketsListedWorkflow,
+    BrainShownWorkflow,
+    BrainEntryKeptWorkflow,
+    BrainEntryForgottenWorkflow,
 )
 
 
@@ -135,6 +145,7 @@ def build_worker(
     facts: FactActivities,
     news: NewsActivities,
     markets: MarketsActivities,
+    brain: BrainActivities,
 ) -> Worker:
     """A worker for one space. It polls that space's task queue and nothing else."""
     return Worker(
@@ -155,6 +166,7 @@ def build_worker(
             *facts.all(),
             *news.all(),
             *markets.all(),
+            *brain.all(),
             ping,
         ],
         workflow_runner=workflow_runner(),

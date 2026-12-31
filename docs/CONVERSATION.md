@@ -51,6 +51,7 @@ One word, in English or Spanish, with or without a slash in front:
 | `status` | `estado` | What the schedules said today, and whether a mailbox needs him |
 | `jobs` | `candidaturas`, `excel`, `applications` | The Excel report of his job applications, as a file, made now from the record ([below](#a-file)) |
 | `trainer` | `entrenador`, and its own words: `hoy`, `plan`, `rutina`, `perfil`, `progreso`, `deshacer`, `sí`, `no` | The owner's trainer, which answers in Spanish ([TRAINER.md](TRAINER.md)) |
+| `brain` | `cerebro` | What he told his agents to keep in mind, each line under its number, in Spanish ([BRAIN.md](BRAIN.md#seeing-it)) |
 | `help` | `ayuda`, `/start` | This list |
 
 An answer holds what the channel carries already and nothing more
@@ -59,8 +60,11 @@ exception that the owner switches on himself: [a file](#a-file). `news` and `mar
 answer from what was last told, whether or not those are being sent on their schedules:
 asking is the owner's own act.
 
-Nothing he wrote is repeated in an answer. What is said about a message that is not
-acted on is fixed words.
+Nothing he wrote to the bot is repeated in an answer. What is said about a message that
+is not acted on is fixed words. One answer holds lines of his own, and they are not words
+he wrote here: `brain` shows the lines he typed at his terminal, each of which passed the
+brain's rules before it was kept ([BRAIN.md](BRAIN.md#the-rules-a-line-passes)). It shows
+them and acts on none.
 
 Every one of these reads and changes nothing, **except the trainer**. What he tells it is
 kept, in its own tables and under its own rule
@@ -198,11 +202,15 @@ words of the trainer's answers are not kept at all: what he told it is sealed in
 trainer's own tables, and not a second time here in the clear
 ([TRAINER.md](TRAINER.md#what-is-kept-and-how)).
 
+The words of the answer to `brain` are not kept either, for the same reason: his lines
+are sealed in the brain's table and nowhere else ([BRAIN.md](BRAIN.md#what-is-kept-and-how)).
+
 ## What is left
 
 - **Whoever writes from his account is taken for him.** His unlocked telephone in
   somebody's hand, or his Telegram account taken over. That gets them what the chat's
-  history shows already and, with `files: true`, the report of his applications. It is the reason nothing that changes anything can be
+  history shows already and, with `files: true`, the report of his applications. With a brain switched on, it also gets them
+  the lines of his brain, by one word. It is the reason nothing that changes anything can be
   asked for here, and Telegram's two-step verification is worth switching on.
 - **Whoever holds the bot's token can read what he writes to the bot.** Commands, since
   that is all there is.

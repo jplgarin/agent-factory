@@ -5,6 +5,7 @@ Every route needs the bearer token of a space and acts in that space only. Somet
 other space is answered like something that does not exist.
 """
 
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,16 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from apps.gateway.auth import TokenAuth
 from apps.gateway.runs import Runs
+from apps.worker.brain_messages import (
+    MAX_SENT_CHARS,
+    BrainShown,
+    EntryForgotten,
+    EntryKept,
+    ForgetEntry,
+    KeepEntry,
+    ShowBrain,
+    seal_of,
+)
 from apps.worker.facts_messages import FACT_SPACES, SEARCH_AGENT, FactsListed, ListFacts, MakeFact
 from apps.worker.facts_messages import MAX_LISTED as MAX_LISTED_FACTS
 from apps.worker.jobs_messages import (
@@ -72,6 +83,7 @@ from apps.worker.news_messages import MAX_LISTED as MAX_LISTED_NEWS
 from apps.worker.news_messages import FeedsRead, ListNews, MakeNews, NewsListed, ReadFeeds
 from apps.worker.spend_messages import SpendRead, SpendRequest
 from core.audit.chain import verify_chain
+from core.brain.models import Area, Kind
 from core.domain.agent import instance_id
 from core.domain.approval import ApprovalStatus
 from core.domain.budget import Budget
@@ -84,6 +96,7 @@ from core.orchestration.registry import AgentRegistry
 from core.spend.models import DEFAULT_DAYS, DEFAULT_MONTHS, MAX_DAYS, MAX_MONTHS
 from db.approvals import ApprovalConflictError, ApprovalNotFoundError
 from db.audit import load_chain
+from db.brain import FORGET, KEEP, order_change
 from db.gateway import (
     OWNER,
     ApprovalView,
@@ -153,6 +166,22 @@ class SetJobStatusBody(_Body):
 
     id_prefix: str = Field(min_length=ID_PREFIX_CHARS, max_length=36, pattern=r"^[0-9a-fA-F-]+$")
     status: Status | None = None
+
+
+class KeepIn(_Body):
+    """One line the owner gives his brain: what kind of thing it is, which work it is
+    for, and his own words. Longer than a line may be is let through here, so that the
+    answer can say which rule it broke."""
+
+    kind: Kind
+    areas: tuple[Area, ...] = Field(min_length=1, max_length=len(Area))
+    text: str = Field(min_length=1, max_length=MAX_SENT_CHARS)
+    why: str | None = Field(default=None, max_length=MAX_SENT_CHARS)
+
+
+class ForgetIn(_Body):
+    # The entry's whole id, as the answer of `GET /brain` gives it.
+    entry_id: UUID
 
 
 class MailboxAuthStartIn(_Body):
@@ -905,3 +934,81 @@ async def send_mail_draft(
         raise _not_found("draft")
     # Every other ending is an answer to the question that was asked.
     return sent
+
+
+def _brain_unanswered(space: Space, what: str, error: Exception) -> HTTPException:
+    # Only that it failed and what kind of thing went wrong. A line of the owner's is in
+    # the request, and the log is no place for it.
+    log.error("brain_unanswered", space=space.value, what=what, error=type(error).__name__)
+    return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "the space's worker did not answer")
+
+
+@router.get("/brain")
+async def brain(gateway: Caller) -> BrainShown:
+    """What the owner told the agents of the token's space to keep in mind: every entry
+    that stands, in his own words, under the number he calls it by. The answer says
+    whether the space has a brain at all."""
+    try:
+        return await gateway.runs.show_brain(ShowBrain(space=gateway.space))
+    except Exception as error:
+        raise _brain_unanswered(gateway.space, "show", error) from None
+
+
+@router.post("/brain")
+async def keep_in_brain(body: KeepIn, gateway: Caller) -> EntryKept:
+    """Give the brain one line to keep, because the owner says so. The answer says
+    whether it was kept and, if not, which rule it broke. No agent can make this
+    request: it needs the space's token, which no agent holds."""
+    request = KeepEntry(
+        space=gateway.space,
+        entry_id=uuid4(),
+        kind=body.kind,
+        areas=body.areas,
+        text=body.text,
+        why=body.why,
+        requested_by=OWNER,
+        nonce=secrets.token_hex(32),
+    )
+    # The owner's order, written with this gateway's own role before the worker is asked.
+    # It is what the worker goes by: a workflow that says "keep this" is believed by
+    # nobody, because anything that reaches Temporal can start one (docs/BRAIN.md).
+    async with gateway.engine.begin() as conn:
+        await order_change(
+            conn,
+            gateway.space,
+            entry_id=request.entry_id,
+            action=KEEP,
+            seal=seal_of(request),
+            asked_by=OWNER,
+        )
+    try:
+        return await gateway.runs.keep_in_brain(request)
+    except Exception as error:
+        # The worker may have kept it all the same. Looking at the brain tells.
+        raise _brain_unanswered(gateway.space, "keep", error) from None
+
+
+@router.post("/brain/forget")
+async def forget_from_brain(body: ForgetIn, gateway: Caller) -> EntryForgotten:
+    """Take one entry of the brain back, because the owner says so. It is in nothing
+    from then on, and is deleted 30 days later. Like keeping, it is done under an order
+    this gateway writes first."""
+    request = ForgetEntry(
+        space=gateway.space,
+        entry_id=body.entry_id,
+        requested_by=OWNER,
+        nonce=secrets.token_hex(32),
+    )
+    async with gateway.engine.begin() as conn:
+        await order_change(
+            conn,
+            gateway.space,
+            entry_id=request.entry_id,
+            action=FORGET,
+            seal=seal_of(request),
+            asked_by=OWNER,
+        )
+    try:
+        return await gateway.runs.forget_from_brain(request)
+    except Exception as error:
+        raise _brain_unanswered(gateway.space, "forget", error) from None

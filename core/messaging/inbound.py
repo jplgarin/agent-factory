@@ -75,6 +75,8 @@ class Command(StrEnum):
     # Not a thing that is shown: what he tells his trainer is the trainer's to deal with,
     # and it is the one thing here that can write (docs/TRAINER.md).
     TRAINER = "trainer"
+    # What he told his agents to keep in mind, as he typed it (docs/BRAIN.md).
+    BRAIN = "brain"
 
 
 class Handled(StrEnum):
@@ -132,6 +134,8 @@ _WORDS: dict[str, Command] = {
     "candidaturas": Command.JOBS,
     "trabajos": Command.JOBS,
     **dict.fromkeys(TRAINER_WORDS, Command.TRAINER),
+    "brain": Command.BRAIN,
+    "cerebro": Command.BRAIN,
 }
 
 # What the owner is told he can ask for. The system's own words, the same every time.
@@ -143,6 +147,7 @@ HELP_LINES = (
     "- spend (gasto): what the agents cost",
     "- jobs (candidaturas): the Excel of your job applications, as it stands now",
     "- trainer (entrenador): your personal trainer, in Spanish. It says what it takes",
+    "- brain (cerebro): what you told your agents to keep in mind, in your own words",
     "- status (estado): what was said today and what needs you",
     "- help (ayuda): this list",
 )

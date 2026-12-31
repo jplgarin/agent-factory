@@ -67,6 +67,8 @@ def test_the_sentence_is_shown_as_something_to_sort_and_not_to_obey() -> None:
         assert f"{ask.value}: " in asked
     assert "asks for something to be done or changed" in asked
     assert "send my mail away" not in asked + brief.objective
+    # The brain's word shows it. Keeping a line is not something a sentence can ask for.
+    assert "something to be remembered, kept or forgotten asks for none" in asked
 
 
 def test_only_what_is_read_of_a_message_is_shown_and_it_costs_next_to_nothing() -> None:

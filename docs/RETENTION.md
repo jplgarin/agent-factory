@@ -20,12 +20,13 @@ they are. An episode of a run that read nothing untrusted is the agent's memory 
 
 ## What is deleted when it has expired
 
-Two kinds of row carry their own end, and the same sweep deletes them once it has passed:
+Three kinds of row carry their own end, and the same sweep deletes them once it has passed:
 
 | Where | When |
 |---|---|
 | `memory_items` with an `expires_at` | As soon as it has passed. Every search already ignored them |
 | `mailbox_auth_flows` | A day after the authorisation ended. One lives fifteen minutes at most and works once |
+| `brain_entries` that the owner took back | 30 days after he did. From the moment he takes one back it is shown nowhere and counted nowhere, and it stays sealed until it is deleted ([BRAIN.md](BRAIN.md#taking-one-back)) |
 
 ## What is kept, and why
 
@@ -40,6 +41,8 @@ Two kinds of row carry their own end, and the same sweep deletes them once it ha
 | `outbound_messages` | Every message to the owner as it was built. A brief holds counts and, if his file asks for it, the name and the site of who wrote what needed him. No subject and no text | It is his record of what was said to him, and what keeps a day from being said twice |
 | `inbound_messages` | What the owner wrote to the bot, up to 500 characters a message, and what became of it. Nothing anybody else wrote to the bot. The words of a message that was for the trainer are emptied once it is dealt with | It is his own words, it is what keeps a message from being answered twice, and it is how he finds out why one was not answered |
 | `trainer_users`, `trainer_profiles`, `trainer_measurements`, `trainer_sets`, `trainer_pending` | What the owner told his trainer: his goal, what he trains with, his shifts, what hurts, his weight and measures, and the sets he did. Sealed with the space's key, except who, when and how many | It is the trainer's whole memory of him: every version of the profile and every measure, so that a trend can be read and a wrong reading traced. Nothing sweeps it |
+| `brain_entries` that stand | What the owner told his agents to keep in mind, a line at a time. Sealed with the space's key, except its kind, its areas and its dates | It is his, and it stays until he takes it back |
+| `brain_orders` | That the owner ordered an entry kept or taken back, when, and a hash. Nothing of the line | The record of who changed the brain, with the audit log |
 | `mail_actions`, `mail_drafts`, `mail_sends` | What was done or would have been done to a message. No text of one | The record the owner decides by |
 | `steps` | Hashes, counts and names. No text | |
 | `audit_events` | Hashes and fixed fields | The audit log is never changed |
@@ -48,7 +51,8 @@ Two kinds of row carry their own end, and the same sweep deletes them once it ha
 Two things outside the database:
 
 - **Temporal** keeps the history of each workflow, which includes the brief, for 7 days
-  (`infra/temporal/create-namespaces.sh`).
+  (`infra/temporal/create-namespaces.sh`). A line the owner gives his brain, and the
+  list he is shown of it, pass through a workflow too and are there for the same 7 days.
 - **The Excel report** is a file in the owner's folder. Nothing here deletes it.
 - **Backups** are kept for 30 days ([BACKUP.md](BACKUP.md)). So what the database cleared
   is still in a backup for at most 30 days more.
@@ -100,6 +104,7 @@ The window is 30 days and is not a setting: changing it is a migration, on purpo
 | What | Where |
 |---|---|
 | Expired memory and ended authorisations are deleted in both spaces; what has not expired, or has no end, stays | `tests/db/test_retention.py` |
+| An entry of the brain is deleted 30 days after it was taken back, in both spaces; one taken back more recently, and one that stands however old, stay | `tests/db/test_retention.py` |
 | A sweep clears what is older than 30 days in both spaces and nothing younger; what is cleared is still a valid brief and a valid result; unfinished tasks, pending approvals and trusted episodes stay | `tests/db/test_retention.py` |
 | The role can call the sweep and do nothing else; no other role can call it | `tests/db/test_retention.py` |
 | A finished run and a finished tool call still refuse every other change | `tests/db/test_retention.py` |

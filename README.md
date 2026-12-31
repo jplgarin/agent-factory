@@ -65,6 +65,16 @@ stretching, every rule resting on a named source or said to be ours. The plan is
 each time and never stored, so when his shifts change he says so once. When he cannot train
 on a day, code finds another one for that session and moves it if he says yes.
 
+Each space has a **brain** ([docs/BRAIN.md](docs/BRAIN.md),
+[ADR 0010](docs/adr/0010-the-brain.md)): what the owner told his agents to keep in mind,
+one line at a time and in his own words. He types a line at his terminal, code checks it
+(one line, no link, nothing that looks like a key or a card), and what passes is sealed
+with the space's key. No model writes a line, and a worker changes nothing without an
+order the gateway's own database role wrote for that request. He sees his lines with
+`af brain` or by writing `cerebro` to the bot. **No agent reads them yet**: that is the
+next delivery, and until then what agents are told still comes from two files of his
+private configuration.
+
 Through the day it can also tell him **something worth knowing**
 ([docs/FACTS.md](docs/FACTS.md)). A model proposes a fact and the story behind it, code
 looks it up on the web, and each sentence is told only if three sources that do not depend
