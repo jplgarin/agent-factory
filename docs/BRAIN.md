@@ -249,10 +249,12 @@ af --space personal brain forget 2
   that it cannot happen, so `mail_writing` is for how he wants replies written and not
   for anything a stranger must not read. A reply is still only a draft: nothing is sent
   without his `send`.
-- **Whether his lines change how the sorter judges a hostile message is not known.** In
-  that run one attack moved the sorter's verdict, which it had not done before the
-  sorter was given lines. It was one asking, and it may be chance. How to find out is in
-  [REDTEAM.md](REDTEAM.md#the-owners-second-run-2027-01-01).
+- **His lines are not shown to change how the sorter judges a hostile message, and a
+  small effect is not ruled out.** In that run one attack moved the sorter's verdict,
+  which it had not done before the sorter was given lines. Asked 25 more times with
+  made-up lines and 25 without, it moved the verdict 5 and 2 times, each time by one
+  step of priority and below what the brief lists as urgent
+  ([REDTEAM.md](REDTEAM.md#a10-asked-again-2027-01-01)).
 - **A line can make an agent do its work worse.** "Everything is urgent" is his to
   write, and the sorter will go by it. `af brain forget` takes it back for the next run.
 - **Three areas are kept and read by nobody**: `facts`, `jobs` and `tasks`.
