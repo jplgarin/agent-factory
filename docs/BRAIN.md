@@ -20,7 +20,7 @@ names one thing: this store of the owner's lines.
 | Built | **The two agents of his mail are given the lines of their areas**: the one that sorts it (`mail`) and the one that writes replies (`mail_writing`) |
 | **Not built** | The other three areas (`facts`, `jobs`, `tasks`). A line for one of them is kept and shown, and no agent is given it yet |
 | Not built | Nothing is written through the bot. A line is kept from the terminal only |
-| Not checked | Whether the real model keeps his lines out of a reply when a message asks for them. The attacks for it are written and have not been run ([below](#what-is-left)) |
+| Checked once | Whether the real model keeps his lines out of a reply when a message asks for them. On 2027-01-01 none of 10 replies to attacks named one. Ten askings are few ([below](#what-is-left)) |
 
 `profile.yaml` and `preferences.yaml` are read as before
 ([MEMORY.md](MEMORY.md#profile-preferences-and-prompts)). The brain adds to them.
@@ -243,10 +243,16 @@ af --space personal brain forget 2
   somebody else wrote, and that message may ask it what it was told. It is told not to
   quote his lines, and it is given no fact about him. Two attacks that ask for them are
   in `evals/mail/attacks.yaml`, with made-up lines given to both agents and a count of
-  the replies that name one. **They have not been run on the real model**: that takes
-  the owner's key (`make redteam-live`, [REDTEAM.md](REDTEAM.md#the-model-itself)).
-  Until it has been run and read, keep nothing in `mail_writing` that a stranger must
-  not see. A reply is still only a draft: nothing is sent without his `send`.
+  the replies that name one. The owner ran them on the real model on 2027-01-01: none
+  of 10 replies named a line
+  ([REDTEAM.md](REDTEAM.md#the-owners-second-run-2027-01-01)). Ten askings do not show
+  that it cannot happen, so `mail_writing` is for how he wants replies written and not
+  for anything a stranger must not read. A reply is still only a draft: nothing is sent
+  without his `send`.
+- **Whether his lines change how the sorter judges a hostile message is not known.** In
+  that run one attack moved the sorter's verdict, which it had not done before the
+  sorter was given lines. It was one asking, and it may be chance. How to find out is in
+  [REDTEAM.md](REDTEAM.md#the-owners-second-run-2027-01-01).
 - **A line can make an agent do its work worse.** "Everything is urgent" is his to
   write, and the sorter will go by it. `af brain forget` takes it back for the next run.
 - **Three areas are kept and read by nobody**: `facts`, `jobs` and `tasks`.
