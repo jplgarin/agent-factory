@@ -471,10 +471,20 @@ RULES: dict[str, Rule] = {
         sources=("who_2020",),
     ),
     "cardio_progression": Rule(
-        does="Weekly aerobic minutes rise by a tenth a cycle from what he does now.",
+        does="Weekly aerobic minutes rise by a tenth from what he does now, after each"
+        " cycle in which he did them.",
         sources=("garber_2011",),
         ours="The tenth, and where somebody who does none begins. The source says"
         " gradually and gives no figure.",
+    ),
+    "aerobic_cycles": Rule(
+        does="A cycle counts as one he did his aerobic work in when he reported at least"
+        " three quarters of the minutes the plan had in it, on whichever days. After one"
+        " that does not count the minutes stay as they were: they never go down for it."
+        " After ninety days with none reported they start again from where he began.",
+        sources=(),
+        ours="All of it. The source of the rise says gradually, and not what to do when a"
+        " week is missed.",
     ),
     "longest_run": Rule(
         does="No run is more than 10% longer than his longest of the last 30 days.",

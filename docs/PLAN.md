@@ -315,8 +315,8 @@ What M8 leaves for later, each its own decision and not a to-do:
   ([TRAINER.md](TRAINER.md#when-his-life-changes)). **He reports the sets he does, and
   the load of each exercise and the weekly sets rise by that record.** **Aerobic work
   and stretching follow the lifting in every session**, in a quarter of its minutes,
-  rising with the cycles he trains in, and he can say how much of it he wants. **A
-  summary sets his weight, his measures and his loads side by side over twelve weeks.**
+  and he can say how much of it he wants. **A summary sets his weight, his measures, his
+  loads and his aerobic work side by side over twelve weeks.**
   A sentence is read by two small readers at once, since the provider refused the form
   of the one there was when it grew (2026-12-27,
   [TRAINER.md](TRAINER.md#why-there-are-two-readers)): a test now caps every agent's
@@ -324,8 +324,10 @@ What M8 leaves for later, each its own decision and not a to-do:
   **A session he misses goes to another day**, which code chooses and he says yes to, or
   which he names ([TRAINER.md](TRAINER.md#when-he-misses-a-session)). **Days with no
   lifting can hold aerobic work**, as many minutes as he says he can do on one, with a day
-  of every cycle left for rest ([TRAINER.md](TRAINER.md#how-a-plan-is-built)).
-  Left, each its own decision: recording the aerobic work he does, and the nutrition.
+  of every cycle left for rest ([TRAINER.md](TRAINER.md#how-a-plan-is-built)). **He
+  reports the aerobic work he does** by its minutes, and the minutes of his plan rise only
+  after a cycle in which he did them ([TRAINER.md](TRAINER.md#how-it-rises)).
+  Left, its own decision: the nutrition.
 - **A brain**, first delivery **BUILT** ([BRAIN.md](BRAIN.md),
   [ADR 0010](adr/0010-the-brain.md)): what the owner told his agents to keep in mind,
   one line of his own words at a time, checked by code and kept sealed. He keeps a line

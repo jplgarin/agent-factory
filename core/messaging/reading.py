@@ -63,10 +63,11 @@ _MEANS: dict[Command, str] = {
     Command.MARKETS: "how the markets closed: indices, gold, oil, currencies, bitcoin",
     Command.SPEND: "what his agents cost, in money",
     Command.JOBS: "the list or the Excel file of his job applications",
-    Command.TRAINER: "anything he tells or asks his personal trainer: his training, his plan"
-    " or routine, his body and its measures, an ache, a muscle that is tight, how much he"
-    " runs or cycles, what he has to train with, how long he has, a day he misses, a session"
-    " he wants on another day, and his shifts, his days off or the timetable of a new job",
+    Command.TRAINER: "anything he tells or asks his personal trainer: his training and what"
+    " he has done of it, his plan or routine, his body and its measures, an ache, a muscle"
+    " that is tight, how much he runs or cycles, what he has to train with, how long he has,"
+    " a day he misses, a session he wants on another day, and his shifts, his days off or the"
+    " timetable of a new job",
     Command.BRAIN: "to be shown what his agents were told to keep in mind: the notes of"
     " his brain, what they know of him and how he said he wants things done. Only to see"
     " it: a sentence that asks for something to be remembered, kept or forgotten asks for"

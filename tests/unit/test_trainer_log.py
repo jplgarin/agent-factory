@@ -1,6 +1,6 @@
-"""What he did in a session and the load that follows from it (docs/TRAINER.md). All of
-it is code: the short form he reports sets in, the day by day history of an exercise,
-and rule `progression` applied to it."""
+"""What he did and what follows from it (docs/TRAINER.md). All of it is code: the short
+forms he reports his sets and his aerobic work in, the day by day history of an exercise
+with rule `progression` applied to it, and which cycles his plan rises with."""
 
 from datetime import date, timedelta
 from decimal import Decimal
@@ -9,18 +9,27 @@ import pytest
 
 from core.trainer.exercises import BY_ID, LIBRARY, MAIN
 from core.trainer.log import (
+    BOUT_REACH,
     DAYS_FOR_A_CYCLE,
+    HISTORY,
+    MAX_BOUT_MIN,
     MAX_EXERCISES_REPORTED,
     MAX_SETS_REPORTED,
     OTHER_STEP_KG,
     STEP_KG,
+    Bout,
     Day,
     Done,
     Numbered,
+    Timed,
+    aerobic_by_cycle,
+    aerobic_this_cycle,
+    bout,
     cycles_trained,
     done,
     history,
     proposal,
+    quick_aerobic,
     quick_sets,
     step_of,
 )
@@ -84,6 +93,70 @@ def test_sets_are_reported_with_numbers_alone(
 )
 def test_anything_else_is_not_the_short_form(text: str) -> None:
     assert quick_sets(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes", "days_ago"),
+    [
+        ("cardio 30", 30, 0),
+        ("Cardio 30.", 30, 0),
+        ("cardio: 30 min", 30, 0),
+        ("cardio30", 30, 0),
+        ("  CARDIO   45 minutos ", 45, 0),
+        ("hoy cardio 30", 30, 0),
+        ("cardio 30 hoy", 30, 0),
+        ("cardio 30 ayer", 30, 1),
+        ("ayer cardio 30 min", 30, 1),
+        ("cardio 30 min yesterday", 30, 1),
+        # Whether so many can be right is decided after, so that he is told.
+        ("cardio 0", 0, 0),
+        ("cardio 3000", 3000, 0),
+    ],
+)
+def test_aerobic_work_is_reported_by_its_minutes(text: str, minutes: int, days_ago: int) -> None:
+    assert quick_aerobic(text) == Timed(minutes, days_ago)
+    # And it is nobody else's short form.
+    assert quick(text) is None
+    assert quick_sets(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cardio",
+        "30",
+        "30 minutos de cardio",
+        # What he wants, can do or does in a week is never taken for what he did.
+        "cardio 2 días sin pesas",
+        "cardio 30 min por sesión",
+        "cardio 60 a la semana",
+        "quiero cardio 30",
+        "no cardio 30",
+        "cardio 30 mañana",
+        "ayer cardio 30 hoy",
+        "cardio 1,5",
+        "cardio 1h",
+        "cardio 30 y peso 80",
+        "cardio 30000",
+        "",
+    ],
+)
+def test_what_is_not_the_short_form_of_aerobic_work_is_left_for_a_reader(text: str) -> None:
+    assert quick_aerobic(text) is None
+
+
+def test_aerobic_work_is_taken_only_if_its_day_and_its_minutes_can_be_right() -> None:
+    today = date(2027, 1, 20)
+    assert bout(today, 1, today=today) == Bout(day=today, minutes=1)
+    assert bout(today - BOUT_REACH, MAX_BOUT_MIN, today=today) is not None
+    for day, minutes in (
+        (today + timedelta(days=1), 30),
+        (today - BOUT_REACH - timedelta(days=1), 30),
+        (today, 0),
+        (today, -30),
+        (today, MAX_BOUT_MIN + 1),
+    ):
+        assert bout(day, minutes, today=today) is None
 
 
 def test_sets_that_cannot_have_been_done_are_not_taken() -> None:
@@ -177,3 +250,38 @@ def test_a_cycle_counts_when_he_trained_on_two_of_its_days() -> None:
     assert cycles_trained(FOUR_AND_FOUR, [day(12)], day(24), sessions=1) == 1
     assert cycles_trained(FOUR_AND_FOUR, [], day(24), sessions=4) == 0
     assert DAYS_FOR_A_CYCLE == 2
+
+
+def test_aerobic_minutes_are_added_up_by_the_cycle_their_day_falls_in() -> None:
+    first = FOUR_AND_FOUR.first_work_day
+
+    def did(*days_and_minutes: tuple[int, int]) -> list[Bout]:
+        return [Bout(day=first + timedelta(days=day), minutes=m) for day, m in days_and_minutes]
+
+    # The third cycle is the one today falls in: it is not over, so it does not count yet.
+    today = first + timedelta(days=17)
+    bouts = did((16, 25), (0, 20), (7, 15), (8, 30), (8, 10))
+    assert aerobic_by_cycle(FOUR_AND_FOUR, bouts, today) == (35, 40)
+    assert aerobic_this_cycle(FOUR_AND_FOUR, bouts, today) == 25
+    # A cycle with none is not there, and one from before he gave his shifts is.
+    early = did((-3, 50), (9, 30))
+    assert aerobic_by_cycle(FOUR_AND_FOUR, early, today) == (50, 30)
+    assert aerobic_this_cycle(FOUR_AND_FOUR, early, today) == 0
+    assert aerobic_by_cycle(FOUR_AND_FOUR, [], today) == ()
+
+
+def test_after_ninety_days_with_no_aerobic_work_it_starts_again() -> None:
+    """As an exercise does: three months without it is not where he left it."""
+    first, one_day = FOUR_AND_FOUR.first_work_day, timedelta(days=1)
+    before = [Bout(day=first + timedelta(days=8 * n), minutes=40) for n in range(3)]
+    last = before[-1].day
+    assert timedelta(days=90) == HISTORY
+    # As long as an exercise is remembered, and not a day more.
+    assert aerobic_by_cycle(FOUR_AND_FOUR, before, last + HISTORY) == (40, 40, 40)
+    assert aerobic_by_cycle(FOUR_AND_FOUR, before, last + HISTORY + one_day) == ()
+    # Back at it, only what came after the break counts, told in whatever order.
+    back = Bout(day=last + HISTORY + one_day, minutes=30)
+    later = back.day + timedelta(days=10)
+    assert aerobic_by_cycle(FOUR_AND_FOUR, [back, *before], later) == (30,)
+    near = Bout(day=last + HISTORY, minutes=30)
+    assert aerobic_by_cycle(FOUR_AND_FOUR, [near, *before], later) == (40, 40, 40, 30)

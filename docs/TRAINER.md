@@ -8,13 +8,13 @@ it, and gives him the session of the day.
 What the owner can use today through the bot: the profile, the cycle, the measurements,
 the plan of his cycle, the session of each day, another day for a session he misses, the
 record of the sets he does, from which the load of each exercise and the weekly sets rise,
-and a summary of how his weight, his measures and his loads have changed. A session is
-lifting, then aerobic work, then stretching for the muscles he says are tight. If he says
-how many aerobic minutes he can do on a day with no lifting, some of those days hold
-aerobic work and nothing else. Some of what is written is **not reachable from the bot
-yet**, and [the plan](#the-plan) says so where it describes it: agility and intervals are
-written and tested and have no place in his days. Nothing below describes something that
-is not built.
+the record of his aerobic work, from which its minutes rise, and a summary of how his
+weight, his measures, his loads and his aerobic work have changed. A session is lifting,
+then aerobic work, then stretching for the muscles he says are tight. If he says how many
+aerobic minutes he can do on a day with no lifting, some of those days hold aerobic work
+and nothing else. Some of what is written is **not reachable from the bot yet**, and
+[the plan](#the-plan) says so where it describes it: agility and intervals are written and
+tested and have no place in his days. Nothing below describes something that is not built.
 
 It speaks Spanish. The rest of the bot speaks English. What the trainer says lives in one
 module ([core/trainer/words_es.py](../core/trainer/words_es.py)), so another language is
@@ -32,7 +32,7 @@ he tells the trainer may be written **in the trainer's own tables**, under one r
 | What he says | Example | What happens |
 |---|---|---|
 | A question | `hoy`, `perfil`, `progreso` | It is answered. Nothing changes |
-| A fact of his diary | `peso 80,4`, `1 80 8 8 8 7` | It is kept at once and said back to him. `deshacer` takes it back |
+| A fact of his diary | `peso 80,4`, `1 80 8 8 8 7`, `cardio 30` | It is kept at once and said back to him. `deshacer` takes it back |
 | Something the trainer did not know, or that makes it go more carefully | "me duele la rodilla", "tengo mancuernas" | It is kept at once and said back to him |
 | How long he has, or how he likes to train | "los días libres tengo 60 minutos", "prefiero cuerpo completo", "tres días por ciclo", "quiero mejorar el pecho", "tengo los isquios acortados", "corro una hora a la semana", "los días de trabajo puedo hacer 30 minutos de cardio" | It is kept at once every time it changes, and said back to him. No limit of his hangs on it |
 | Something that replaces what he said before, or takes a limit away | "la rodilla ya está bien", a new goal | It is shown to him and kept only if he answers `sí` within ten minutes |
@@ -70,7 +70,8 @@ Four things hold for every write:
    `progreso`, `deshacer`, `sí`, `no`.
 4. **A measure in the short form is taken by code.** `peso 80,4`, or several joined by
    commas. No model, no cost, and nothing to read wrong. So are the sets of an exercise
-   reported with numbers alone: `1 80 8 8 8 7`.
+   reported with numbers alone, `1 80 8 8 8 7`, and the minutes of his aerobic work,
+   `cardio 30`.
 5. **Anything else is a sentence.** If the owner switched sentences on, the message reader
    says whose it is ([CONVERSATION.md](CONVERSATION.md#a-sentence)), and `trainer` is one
    of its answers. If the trainer asked him something in the last ten minutes and the
@@ -79,9 +80,10 @@ Four things hold for every write:
    once on the same sentence: `trainer_profile_reader` reads what lasts about him (his
    goal, what he trains with, how long he has, his shifts, what hurts, how he likes to
    train) and `trainer_day_reader` reads his day (what he asks to be shown, a measure,
-   the sets he did, the minutes he has today, a day he misses). The sentence is fenced and both runs are
-   tainted. The whole answer of each is a form in which no field takes free text: each is
-   a number, a date, a yes or no, or a word of a fixed list
+   the sets he did, the aerobic work he did, the minutes he has today, a day he misses).
+   The sentence is fenced and both runs are tainted. The whole answer of each is a form in
+   which no field takes free text: each is a number, a date, a yes or no, or a word of a
+   fixed list
    ([core/trainer/reading.py](../core/trainer/reading.py)). So nothing a sentence said
    can be kept and come back later as if it were the system's words. Code joins the two
    forms into one answer, and if either run gives none, nothing of the sentence is kept
@@ -100,9 +102,11 @@ Four things hold for every write:
 **What was not caught is said.** A sentence can speak of something without saying it
 clearly enough to fill in: "entre 75 y 90 minutos cada cuatro días" does not say which
 days. A reader marks that with a word of a fixed list (minutes, shifts, a measure, his
-equipment, his goal, his sets) and guesses nothing, and the answer names it with a way of
-saying it. Each reader can mark only what its own form holds, and is told to leave alone
-what the other one reads. A range of minutes is taken as its lower figure.
+equipment, his goal, his sets, his aerobic work) and guesses nothing, and the answer names
+it with a way of saying it. Each reader can mark only what its own form holds, and is told
+to leave alone what the other one reads. Aerobic work is read by both, each its own part:
+what he does in general, asks for or can do is the first one's, and what he has done is
+the second's. A range of minutes is taken as its lower figure.
 
 ### Why there are two readers
 
@@ -123,7 +127,7 @@ provider has stated: it may weigh other things, and it may change.
 
 What is done about it:
 
-- **Two small forms in place of one.** 28 fields for what lasts about him and 14 for his
+- **Two small forms in place of one.** 28 fields for what lasts about him and 17 for his
   day, so that either can grow without the other. The cost is a second small run for
   each sentence.
 - **What can be a list is one.** Every figure he gives of aerobic work goes in one list of
@@ -154,17 +158,19 @@ What is done about it:
 | `hoy` | Where today falls in his cycle, and the session of the day, its aerobic work if it is a day with no lifting that has some, or that it is a day of rest |
 | `plan`, `rutina` | The plan of his cycle: the routine, which day holds which session, which hold aerobic work alone, and what did not fit |
 | `perfil` | What it knows of him |
-| `progreso` | What he reported in the last twelve weeks, set side by side: his weight as the mean of a week, each measure the first time and the last, and each exercise he has repeated from its first day to its last |
+| `progreso` | What he reported in the last twelve weeks, set side by side: his weight as the mean of a week, each measure the first time and the last, each exercise he has repeated from its first day to its last, and his aerobic minutes a week at a time |
 | `peso 80,4` | Keeps the measure and says the week's mean weight |
 | `cintura 85, pecho 104` | Keeps both. Also `brazo`, `muslo`, `cadera`, `grasa`, `musculo`, `visceral` |
 | `1 80 8 8 8 7` | Keeps the sets of the first exercise of today's session: 80 kg, and the repetitions of each set. With no added weight the kilos are 0. Says the load for next time |
-| `deshacer` | Takes back the last thing he reported, the measures of a message or its sets, whichever came later |
+| `cardio 30`, `cardio 30 ayer` | Keeps the minutes of aerobic work he did today, or yesterday, and says how many of his plan's he has done in this cycle |
+| `deshacer` | Takes back the last thing he reported: the measures of a message, its sets or its aerobic work, whichever came last |
 | `sí`, `no` | Answers a change it asked him about |
 | A sentence | His goal, his experience, what he trains with, his minutes on a day of work and on a day off, a part that hurts, his shifts and the day they start, his height, on how many days he wants to train, a routine by its name, a muscle group to bring up, a muscle that is tight, how much aerobic work he does in a week, how much he wants in a session, how much he can do on a day of work or a day off with no lifting and on how many such days, a measure |
 | "hoy solo tengo 20 minutos" | Today's session cut to that, or today's aerobic work. Nothing of it is kept, and his days stay as they were |
 | "hoy no puedo entrenar", "ayer no entrené", "el jueves no puedo" | Offers another day for that session, and moves it if he answers `sí`. See [below](#when-he-misses-a-session) |
 | "mueve la sesión de hoy al sábado" | The same, for the day he names, or says why it cannot go there |
 | "press de banca 60 kg 8 8 7" | The sets of an exercise by its name, read by the reader. It names the exercise from the list in code and can name no other |
+| "ayer corrí 40 minutos", "he hecho 30 minutos de bici" | The aerobic work he did, with its day, read by the reader. If he does not say how long it was, he is asked: no minutes are worked out from a distance |
 
 It asks for what is missing three questions at a time, in one order.
 
@@ -187,7 +193,6 @@ next `plan` and the next `hoy` are made from it.
 | "corro una hora a la semana", "no hago nada de cardio" | Kept at once. It is where his aerobic work starts from. Until he says, it starts as for somebody who does none, and the plan says so |
 | "los días libres tengo 120 minutos" | Kept at once. Three quarters of it is lifting and a quarter is what follows |
 | "quiero 45 minutos de cardio por sesión", "no quiero cardio en mis sesiones" | Kept at once. It takes the place of the quarter: the aerobic work may rise that far, and the lifting gives its minutes up only as the aerobic work comes to need them. None is an answer |
-
 | "los días de trabajo puedo hacer 30 minutos de cardio", "no quiero cardio los días sin pesas" | Kept at once, by the kind of day. From then on the aerobic work goes first to days with no lifting, up to that many minutes on each. They are minutes of aerobic work alone: no session is put on a day because of them. None is an answer, and is what there is until he says |
 | "quiero cardio dos días sin pesas" | Kept at once: two of those days in a cycle at most. If he has not said how many minutes he can do on one, he is asked |
 
@@ -268,7 +273,7 @@ The plan of his cycle is reachable from the bot: `plan` and `hoy`, and so is how
 rises. It holds the lifting, the aerobic work that follows it, the stretching that ends a
 session, and the aerobic work of the days with no lifting. Agility and intervals are built
 and tested and **not reachable yet**. The rule for the longest run is told to him on a day
-of aerobic work and nothing works it out, since he does not report his runs.
+of aerobic work and nothing works it out, since he does not say how far he runs.
 
 A plan is made by code and never by a model ([core/trainer/plan.py](../core/trainer/plan.py)).
 The same person, with the same list of exercises, gets the same plan, and every choice in
@@ -297,7 +302,8 @@ names a source that is not there, or if a source is listed that no rule uses.
 | How long to rest | Two and a half to three minutes on the main lifts, a minute and a half on the rest | ACSM 2009; Singer et al. 2024 |
 | When the load goes up | By 2 to 10% after two sessions running at the top of the range | ACSM 2009 |
 | Weeks off | None planned | Coleman et al. 2024 |
-| Aerobic work | Toward 150 minutes of moderate effort a week, a tenth more each cycle | WHO 2020; Garber et al. 2011 |
+| Aerobic work | Toward 150 minutes of moderate effort a week, a tenth more after each cycle he did it in | WHO 2020; Garber et al. 2011. The tenth is ours |
+| Cycles of aerobic work that count | The ones in which he reported at least three quarters of the minutes his plan had, on whichever days. After another the minutes stay as they were, and after ninety days with none they start again | Ours |
 | The longest run | At most 10% longer than the longest of the last 30 days | Frandsen et al. 2025 |
 | Intervals | One session, once there is a base | Milanovic et al. 2015 |
 | How hard the aerobic work is | Moderate, told to him as 5 or 6 out of 10 of how hard it feels and, on a day of its own, as being able to talk and not to sing. A block of any length counts | WHO 2020; CDC 2025 |
@@ -399,7 +405,7 @@ why it goes first to days of its own when he has them.
 
    The quarter is ours, so it is his to change. When he says how many aerobic minutes he
    wants in a session, that is the room the aerobic work has, and the stretching is on
-   top of it. It is a ceiling and not a jump: the minutes still rise a tenth a cycle
+   top of it. It is a ceiling and not a jump: the minutes still rise a tenth at a time
    from where he is. The lifting keeps its three quarters while the aerobic work fits
    the quarter, and after that gives up a minute for every minute the aerobic work
    grows, down to the least a session needs. With 120 minutes and 45 asked for, the
@@ -462,13 +468,33 @@ he reports less, the next proposal goes by what he reported.
 cycles, to sixteen. A cycle counts when he reported sets on at least two of its days,
 so a fortnight away does not make the plan harder.
 
+**He reports his aerobic work** by its minutes: `cardio 30`, or `cardio 30 ayer` when it
+was yesterday. Code reads that. Or in a sentence, which can name a day of the last two
+weeks. Every minute counts, however short the block and however he did it. Each block is a
+sealed row, with its day in the clear, and its day is the day he did it and not the day he
+said so. The answer says how many minutes he has done in this cycle of the ones his plan
+has in it.
+
 **The aerobic minutes** start from what he says he does in a week now, or from 40 if he
-does none or has not said, and rise by a tenth for every cycle he trained in, toward 150
-a week or until there is no more room in his sessions and in the days with no lifting he
-gave minutes for. **The stretching** starts at 2 minutes a week for a muscle and rises by
-one a cycle to 8, given in whole holds, so a session's holds go up every cycle or two.
-Both go by the same count of cycles as the weekly sets. What he does of either is not
-recorded: only sets are.
+does none or has not said, and rise by a tenth after every cycle in which he did them,
+toward 150 a week or until there is no more room in his sessions and in the days with no
+lifting he gave minutes for.
+
+- He did them in a cycle when he reported at least three quarters of the minutes his plan
+  had in it. On which days does not matter.
+- After a cycle that does not count the minutes stay as they were. They never go down for
+  one.
+- Lifting does not raise them, and they do not raise the weekly sets: each goes by its own
+  record.
+- After ninety days with none reported they start again from where he began, as an exercise
+  does.
+
+So if he reports none they stay where they start, and the plan says what makes them rise
+and how to report them.
+
+**The stretching** starts at 2 minutes a week for a muscle and rises by one a cycle to 8,
+given in whole holds, so a session's holds go up every cycle or two. It goes by the same
+count of cycles as the weekly sets, since what he does of it is not recorded.
 
 Jumps and intervals have their rules written and tested in
 [core/trainer/progression.py](../core/trainer/progression.py), and no place in his days
@@ -488,6 +514,8 @@ is written.
 - **Each exercise he did on more than one day** is the best set of its first day and of
   its last, at the heaviest load of that day. The eight he did on most days are shown.
   The rest, and the ones he did on one day only, are counted.
+- **His aerobic work** is its minutes a week at a time, from the first week he reported any
+  in to the one that ends today. A week with none is a zero.
 - On how many of the last 28 days he reported sets, and the cycles he has trained in.
 
 What is missing is said to be missing: a week with no weigh-in is not filled in, and a
@@ -502,6 +530,7 @@ measure given once is shown alone.
 | `trainer_measurements` | One row for each measure. The day is in the clear, what was measured and its number are not | Yes |
 | `trainer_pending` | A change that waits for his yes, and how it ended | Yes |
 | `trainer_sets` | One row for the sets of each exercise he reported. The day is in the clear. Which exercise, the load and the repetitions are not | Yes |
+| `trainer_aerobic` | One row for each block of aerobic work he reported. The day he did it on is in the clear. Its minutes are not | Yes |
 
 Sealed means encrypted with the space's key before it reaches the database
 ([ADR 0005](adr/0005-secret-encryption.md)), and bound to its own row, so a row copied
@@ -575,9 +604,13 @@ other (`af spend`). Words and short measures cost nothing.
 - **He chooses how many of those days and not which.** He gives minutes by the kind of day,
   work or off, and a number of days. He cannot ask for a Tuesday, or for the day of rest to
   be another one.
-- **Aerobic work and stretching are not recorded.** He reports sets and nothing else, so
-  both rise with the cycles he lifted in, whether he did them or not. That holds for the
-  days of aerobic work alone too.
+- **Aerobic work he does not report counts as not done.** Its minutes then stay where they
+  are, and `progreso` shows a zero for a week in which he did some and said nothing.
+- **Every aerobic minute counts as one of moderate effort.** The WHO counts a vigorous one
+  as two, and the CDC gives running as vigorous. He does not say how hard it was, so
+  somebody who runs is told that he has done less than he has.
+- **Stretching is not recorded.** It rises with the cycles he lifted in, whether he did it
+  or not.
 - **How far he runs is not known.** On a day of aerobic work he is told not to run more
   than a tenth further than his longest run of the last month. He is the one who keeps to
   it.
@@ -609,8 +642,9 @@ other (`af spend`). Words and short measures cost nothing.
   the cycle, and shifts that come in one message or two and are never counted from a
   guessed day.
 - [tests/unit/test_trainer_log.py](../tests/unit/test_trainer_log.py): the short form of
-  a set, the day by day history of an exercise, when a load goes up and by how much, and
-  which cycles count.
+  a set and of aerobic work, and what is left for a reader, the day by day history of an
+  exercise, when a load goes up and by how much, which cycles count, and the minutes of
+  aerobic work of each.
 - [tests/unit/test_trainer_schedule.py](../tests/unit/test_trainer_schedule.py): where the
   sessions go, the plan that comes of a profile, and a change from four days on and four
   off to a week from Monday to Friday.

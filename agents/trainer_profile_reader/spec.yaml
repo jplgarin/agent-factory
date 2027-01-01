@@ -7,7 +7,7 @@
 id: trainer_profile_reader
 description: Fills in a form of numbers and fixed words with what a sentence of the owner's tells his trainer about who he is and how he trains.
 spaces: [personal]
-version: 0.2.0
+version: 0.3.0
 model: claude-sonnet-5-5
 system_prompt_path: prompts/trainer_profile_reader.md
 tools: []

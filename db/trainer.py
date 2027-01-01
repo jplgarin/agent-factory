@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from core.domain.space import Space
 from core.messaging.models import Channel
 from db.models import (
+    TrainerAerobicRow,
     TrainerMeasurementRow,
     TrainerPendingRow,
     TrainerProfileRow,
@@ -35,6 +36,7 @@ PROFILES_TABLE = "trainer_profiles"
 MEASUREMENTS_TABLE = "trainer_measurements"
 PENDING_TABLE = "trainer_pending"
 SETS_TABLE = "trainer_sets"
+AEROBIC_TABLE = "trainer_aerobic"
 
 YES, NO, EXPIRED, REPLACED = "yes", "no", "expired", "replaced"
 
@@ -62,8 +64,10 @@ class StoredMeasurement:
     at: datetime
 
 
-# The sets of an exercise are kept in rows of the same shape as a measure.
+# The sets of an exercise and the aerobic work are kept in rows of the same shape as a
+# measure.
 StoredSets = StoredMeasurement
+StoredBout = StoredMeasurement
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +134,13 @@ async def caused(conn: AsyncConnection, space: Space, cause: UUID) -> bool:
     """Whether a message of his has already written something."""
     found = [
         exists().where(row.space == space, row.cause == cause)
-        for row in (TrainerProfileRow, TrainerMeasurementRow, TrainerPendingRow, TrainerSetRow)
+        for row in (
+            TrainerProfileRow,
+            TrainerMeasurementRow,
+            TrainerPendingRow,
+            TrainerSetRow,
+            TrainerAerobicRow,
+        )
     ]
     return bool((await conn.execute(select(or_(*found)))).scalar_one())
 
@@ -180,12 +190,11 @@ async def _add(
     space: Space,
     *,
     user_id: UUID,
-    day: date,
     cause: UUID,
-    sealed: Sequence[tuple[UUID, Envelope]],
+    rows: Sequence[tuple[UUID, date, Envelope]],
 ) -> int:
     written = 0
-    for position, (row_id, envelope) in enumerate(sealed):
+    for position, (row_id, day, envelope) in enumerate(rows):
         result = await conn.execute(
             insert(model)
             .values(
@@ -214,9 +223,8 @@ async def add_measurements(
 ) -> int:
     """Write the measures one message gave, in the order it gave them. How many were
     written: none, if the message had already written its own."""
-    return await _add(
-        conn, TrainerMeasurementRow, space, user_id=user_id, day=day, cause=cause, sealed=sealed
-    )
+    rows = [(row_id, day, envelope) for row_id, envelope in sealed]
+    return await _add(conn, TrainerMeasurementRow, space, user_id=user_id, cause=cause, rows=rows)
 
 
 async def add_sets(
@@ -230,9 +238,21 @@ async def add_sets(
 ) -> int:
     """Write the sets one message reported, an exercise to a row, in its order. How many
     were written: none, if the message had already written its own."""
-    return await _add(
-        conn, TrainerSetRow, space, user_id=user_id, day=day, cause=cause, sealed=sealed
-    )
+    rows = [(row_id, day, envelope) for row_id, envelope in sealed]
+    return await _add(conn, TrainerSetRow, space, user_id=user_id, cause=cause, rows=rows)
+
+
+async def add_aerobic(
+    conn: AsyncConnection,
+    space: Space,
+    *,
+    user_id: UUID,
+    cause: UUID,
+    rows: Sequence[tuple[UUID, date, Envelope]],
+) -> int:
+    """Write the aerobic work one message reported, each bout with the day he did it on.
+    How many were written: none, if the message had already written its own."""
+    return await _add(conn, TrainerAerobicRow, space, user_id=user_id, cause=cause, rows=rows)
 
 
 def _stored(row: Any) -> StoredMeasurement:
@@ -240,16 +260,12 @@ def _stored(row: Any) -> StoredMeasurement:
 
 
 async def _since(
-    conn: AsyncConnection, model: Any, space: Space, user_id: UUID, since: date
+    conn: AsyncConnection, model: Any, space: Space, user_id: UUID, since: date | None
 ) -> list[StoredMeasurement]:
+    standing = and_(model.space == space, model.user_id == user_id, model.withdrawn_at.is_(None))
     rows = await conn.execute(
         select(model)
-        .where(
-            model.space == space,
-            model.user_id == user_id,
-            model.day >= since,
-            model.withdrawn_at.is_(None),
-        )
+        .where(standing if since is None else and_(standing, model.day >= since))
         .order_by(model.day, model.created_at, model.position)
     )
     return [_stored(row) for row in rows]
@@ -267,6 +283,12 @@ async def sets_since(
 ) -> list[StoredSets]:
     """The sets he reported from a day on and has not taken back, oldest first."""
     return await _since(conn, TrainerSetRow, space, user_id, since)
+
+
+async def aerobic_work(conn: AsyncConnection, space: Space, user_id: UUID) -> list[StoredBout]:
+    """All the aerobic work he reported and has not taken back, oldest first. All of it,
+    because what the next minutes rise from is every cycle he did his in."""
+    return await _since(conn, TrainerAerobicRow, space, user_id, None)
 
 
 async def days_with_sets(conn: AsyncConnection, space: Space, user_id: UUID) -> list[date]:
@@ -313,6 +335,12 @@ async def last_sets(conn: AsyncConnection, space: Space, user_id: UUID) -> list[
     return await _last(conn, TrainerSetRow, space, user_id)
 
 
+async def last_aerobic(conn: AsyncConnection, space: Space, user_id: UUID) -> list[StoredBout]:
+    """The aerobic work of the last message of his that reported any and that still
+    stands."""
+    return await _last(conn, TrainerAerobicRow, space, user_id)
+
+
 async def _withdraw(
     conn: AsyncConnection, model: Any, space: Space, ids: Sequence[UUID], now: datetime
 ) -> int:
@@ -338,6 +366,13 @@ async def withdraw_sets(
 ) -> int:
     """Mark reported sets as taken back. They stay, and are read by nothing."""
     return await _withdraw(conn, TrainerSetRow, space, ids, now)
+
+
+async def withdraw_aerobic(
+    conn: AsyncConnection, space: Space, ids: Sequence[UUID], *, now: datetime
+) -> int:
+    """Mark aerobic work as taken back. It stays, and is read by nothing."""
+    return await _withdraw(conn, TrainerAerobicRow, space, ids, now)
 
 
 async def open_pending(
@@ -446,6 +481,7 @@ async def rewrap_trainer(conn: AsyncConnection, keys: KeyRing) -> int:
         (TrainerMeasurementRow, MEASUREMENTS_TABLE),
         (TrainerPendingRow, PENDING_TABLE),
         (TrainerSetRow, SETS_TABLE),
+        (TrainerAerobicRow, AEROBIC_TABLE),
     )
     for model, table in by_id:
         rows = await conn.execute(

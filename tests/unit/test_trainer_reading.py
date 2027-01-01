@@ -13,7 +13,14 @@ from core.messaging.inbound import MAX_TEXT_CHARS
 from core.runtime.state import RunResult, RunUsage
 from core.trainer.conditioning import SHORTEST_BLOCK_MIN
 from core.trainer.exercises import BY_ID, LIBRARY
-from core.trainer.log import MAX_EXERCISES_REPORTED, Done
+from core.trainer.log import (
+    BOUT_REACH,
+    MAX_BOUT_MIN,
+    MAX_BOUTS_REPORTED,
+    MAX_EXERCISES_REPORTED,
+    Bout,
+    Done,
+)
 from core.trainer.measures import Measure
 from core.trainer.models import (
     MAX_AEROBIC_DAYS,
@@ -87,6 +94,7 @@ ASKS_NOTHING: dict[str, Any] = {
     "move_to": None,
     "unclear": [],
     "sets": [],
+    "aerobic_done": [],
 }
 
 
@@ -402,6 +410,35 @@ def test_sets_he_did_are_read_an_exercise_at_a_time_and_every_number_is_checked(
     assert len(read(sets=[bench] * 20).done) == MAX_EXERCISES_REPORTED
 
 
+def test_aerobic_work_he_did_is_read_with_its_day_and_kept_only_if_both_can_be_right() -> None:
+    def did(*bouts: tuple[date, int]) -> Understood:
+        told = [{"day": day.isoformat(), "minutes": minutes} for day, minutes in bouts]
+        return read(aerobic_done=told)
+
+    yesterday = TODAY - timedelta(days=1)
+    got = did((yesterday, 40), (TODAY, 20))
+    assert got.bouts == (Bout(day=yesterday, minutes=40), Bout(day=TODAY, minutes=20))
+    assert not got.nothing
+    # What he did says nothing of what he wants, can do or does in a week.
+    assert (got.patch, got.unclear, got.doubtful) == (None, (), ())
+    # A day that has not come, one too far back, and minutes nobody did are not kept, and
+    # he is told. What could be right in the same message is.
+    first, tomorrow = TODAY - BOUT_REACH, TODAY + timedelta(days=1)
+    assert did((first, 30)).bouts == (Bout(day=first, minutes=30),)
+    for wrong in (
+        (tomorrow, 30),
+        (first - timedelta(days=1), 30),
+        (TODAY, 0),
+        (TODAY, -20),
+        (TODAY, MAX_BOUT_MIN + 1),
+    ):
+        doubted = did(wrong, (TODAY, 15))
+        assert doubted.bouts == (Bout(day=TODAY, minutes=15),)
+        assert doubted.unclear == (Unclear.AEROBIC_DONE,)
+    # Only so much is taken from one message.
+    assert len(did(*((TODAY, 10),) * 20).bouts) == MAX_BOUTS_REPORTED
+
+
 def test_a_reader_can_name_no_exercise_that_is_not_on_the_list() -> None:
     with pytest.raises(ValidationError):
         TrainerRead.model_validate(
@@ -434,7 +471,7 @@ def test_each_brief_holds_whatever_is_known_of_him_at_once() -> None:
     bare_day = day_brief("hice banca", today=TODAY)
     assert len(about_him.constraints) - len(bare_him.constraints) == 2
     assert len(about_his_day.constraints) - len(bare_day.constraints) == len(session_told(longest))
-    assert (len(bare_him.constraints), len(bare_day.constraints)) == (16, 10)
+    assert (len(bare_him.constraints), len(bare_day.constraints)) == (16, 11)
 
 
 def test_each_reader_is_told_of_its_own_fields_and_that_the_rest_is_not_its_own() -> None:
@@ -451,9 +488,13 @@ def test_each_reader_is_told_of_its_own_fields_and_that_the_rest_is_not_its_own(
         assert f"{kind.value}: " in about_him, kind
     assert "alarm" in about_him
     # Neither is told how to fill in what the other fills in.
-    for name in ("minutes_today:", "sets:", "measurements:", "wants:", "missed_day:"):
+    for name in ("minutes_today:", "sets:", "measurements:", "wants:", "missed_day:", "_done:"):
         assert name not in about_him
     assert "profile." not in about_his_day
+    # Both speak of aerobic work, so each is told which part of it is its own: what he did
+    # on a day, or what he does in general and asks for.
+    assert "What he did today or on another day is none of these" in about_him
+    assert "What he wants to do, can do, or does in a week in general is not this" in about_his_day
     for told in (about_him, about_his_day):
         assert "read elsewhere" in told
         assert "do not put them in unclear" in told
@@ -482,6 +523,7 @@ def test_the_two_forms_join_into_one_answer() -> None:
             move_to="2026-12-30",
             measurements=[{"measure": "weight", "value": 80.4, "side": "unsaid"}],
             sets=[{"exercise": "bench_press", "load_kg": 60, "reps": [8, 8, 7]}],
+            aerobic_done=[{"day": "2026-12-24", "minutes": 30}],
             unclear=["sets", "measure"],
         )
     )
@@ -492,6 +534,7 @@ def test_the_two_forms_join_into_one_answer() -> None:
     assert (whole.missed_day, whole.move_to) == (date(2026, 12, 28), date(2026, 12, 30))
     assert [one.value for one in whole.measurements] == [80.4]
     assert [one.exercise for one in whole.sets] == ["bench_press"]
+    assert [(one.day, one.minutes) for one in whole.aerobic_done] == [(date(2026, 12, 24), 30)]
     # What each left unclear, in the one order the rest of the trainer names them in.
     assert whole.unclear == (Unclear.SHIFTS, Unclear.MEASURE, Unclear.SETS)
     assert not whole.alarm
@@ -576,6 +619,8 @@ def test_an_answer_about_him_that_is_not_the_form_is_no_answer(broken: dict[str,
         day_form(measurements=[{"measure": "mood", "value": 3, "side": "unsaid"}]),
         day_form(wants="everything"),
         day_form(sets=[{"exercise": "arm_wrestling", "load_kg": 10, "reps": [5]}]),
+        day_form(aerobic_done=[{"day": "2026-12-24", "minutes": 30, "how": "on my bicycle"}]),
+        day_form(aerobic_done=[{"day": "yesterday", "minutes": 30}]),
         # What the other reader fills in has no place in this form.
         day_form() | {"profile": None},
     ],

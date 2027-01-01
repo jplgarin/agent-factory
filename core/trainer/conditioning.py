@@ -2,9 +2,10 @@
 
 A quarter of the minutes of a session is kept for what follows the lifting. Stretching
 comes out of that quarter first, for the muscles he says are tight and for no other, and
-aerobic work has the rest. Both start low and rise with the cycles he trains in, by the
-rules of core/trainer/progression.py, until there is no more room. What does not fit is
-counted and told, and never squeezed in.
+aerobic work has the rest. Both start low and rise by the rules of
+core/trainer/progression.py until there is no more room: stretching with the cycles he
+trains in, and aerobic work after the ones he did it in. What does not fit is counted and
+told, and never squeezed in.
 
 The quarter is ours, so it is his to change: he can say how many aerobic minutes he
 wants in a session, more or fewer or none, and the lifting has what that leaves.
@@ -21,7 +22,13 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from core.trainer.models import DAYS_IN_A_WEEK, Area, Tight
-from core.trainer.progression import STRETCH_HOLD_S, cardio_end, cardio_minutes, stretch_holds
+from core.trainer.progression import (
+    STRETCH_HOLD_S,
+    cardio_end,
+    cardio_minutes,
+    kept_up,
+    stretch_holds,
+)
 from core.trainer.schedule import SHORTEST_SESSION_MIN, longest_run
 
 # The rules this module applies, by their names in core/trainer/evidence.py.
@@ -156,6 +163,13 @@ class Conditioning:
     in_the_end: tuple[int, ...] = field(compare=False)
     # He has not said how much he does now, so it starts as for somebody who does none.
     start_assumed: bool = field(compare=False)
+    # The cycles he did his aerobic work in, each of which raised it.
+    risen: int = field(compare=False)
+
+    @property
+    def a_cycle(self) -> int:
+        """The aerobic minutes of a whole cycle."""
+        return sum(one.aerobic_min for one in (*self.sessions, *self.days))
 
     def held(self, left: Sequence[int], *, cycle_days: int) -> "Conditioning":
         """The same, with each session held to the minutes its lifting leaves. Whether
@@ -245,7 +259,7 @@ def held_to(follows: Follows, room: int) -> Follows:
 
 def _a_week(sessions: Sequence[Follows], days: Sequence[OwnDay], cycle_days: int) -> int:
     """The aerobic minutes of a cycle as minutes a week."""
-    a_cycle = sum(one.aerobic_min for one in sessions) + sum(one.aerobic_min for one in days)
+    a_cycle = sum(one.aerobic_min for one in (*sessions, *days))
     return a_cycle * DAYS_IN_A_WEEK // max(cycle_days, 1)
 
 
@@ -334,15 +348,26 @@ def conditioning(
     now_a_week: int | None,
     asked: Wishes | None = None,
     own: OwnDays = NO_OWN_DAYS,
-    cycles_done: int = 0,
+    did: Sequence[int] = (),
 ) -> Conditioning:
     """The aerobic work and the stretching of his cycle. `rooms` are the most each
     session holds after its lifting, in order, as `most` gives it, and `own` the days
     with no lifting, as `own_days` does. `now_a_week` is the aerobic work he did before
-    the plan, or None if he has not said."""
-    week = cardio_minutes(now_a_week or 0, cycles_done)
+    the plan, or None if he has not said, and `did` the minutes he reported in each cycle
+    since, oldest first."""
     left, apart = [one.aerobic_min for one in rooms], [one.aerobic_min for one in own.rooms]
-    given, on_own = _laid_out(week * cycle_days // DAYS_IN_A_WEEK, left, apart)
+
+    def laid_out(risen: int) -> tuple[int, list[int], list[int]]:
+        week = cardio_minutes(now_a_week or 0, risen)
+        return week, *_laid_out(week * cycle_days // DAYS_IN_A_WEEK, left, apart)
+
+    # Rule `aerobic_cycles`: each cycle is set against what the plan had in it by then.
+    risen = 0
+    week, given, on_own = laid_out(risen)
+    for minutes in did:
+        if kept_up(minutes, sum(given) + sum(on_own)):
+            risen += 1
+            week, given, on_own = laid_out(risen)
     end = cardio_end(now_a_week or 0) * cycle_days // DAYS_IN_A_WEEK
     sessions = tuple(
         Follows(aerobic_min=aerobic, stretches=one.stretches)
@@ -362,4 +387,5 @@ def conditioning(
         own=own,
         in_the_end=tuple(_laid_out(end, left, apart)[0]),
         start_assumed=now_a_week is None,
+        risen=risen,
     )

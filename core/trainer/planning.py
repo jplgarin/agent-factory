@@ -30,6 +30,7 @@ from core.trainer.conditioning import (
     own_days,
     wishes,
 )
+from core.trainer.log import Bout, aerobic_by_cycle, cycles_trained
 from core.trainer.models import Profile, Routine
 from core.trainer.plan import Brief, Session, Split, StrengthPlan, shortened, strength_plan
 from core.trainer.profile import Topic, missing
@@ -138,24 +139,67 @@ def day_in_cycle(profile: Profile, on: date) -> int | None:
     return (on - profile.cycle.first_work_day).days % length
 
 
-def cycle_plan(profile: Profile, *, cycles_done: int = 0) -> CyclePlan | None:
-    """The plan of his cycle, or None while something of him is still missing.
-    `cycles_done`: the cycles he has trained in, which the weekly sets rise with."""
+def _placed(profile: Profile) -> Placement | None:
+    """The days of his cycle that hold a session, or None while something of him is still
+    missing."""
     if (
         lacks(profile)
         or profile.cycle is None
-        or profile.goal is None
-        or profile.experience is None
         or profile.work_day_minutes is None
         or profile.off_day_minutes is None
     ):
         return None
-    where = placement(
+    return placement(
         profile.cycle,
         work_minutes=profile.work_day_minutes,
         off_minutes=profile.off_day_minutes,
         wanted=profile.training_days,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Past:
+    """What he has done, as far as his plan rises with it."""
+
+    # The days he reported sets on.
+    trained: tuple[date, ...] = ()
+    # The aerobic work he reported.
+    bouts: tuple[Bout, ...] = ()
+
+
+NO_PAST = Past()
+
+
+def cycles_of(profile: Profile, past: Past, today: date) -> int:
+    """How many cycles before the one today falls in he trained in. Counted by the cycle
+    he has now."""
+    where = _placed(profile)
+    if profile.cycle is None or where is None:
+        return 0
+    return cycles_trained(profile.cycle, past.trained, today, sessions=len(where.days))
+
+
+def plan_of(profile: Profile, past: Past, today: date) -> CyclePlan | None:
+    """The plan of the cycle today falls in, risen with what he did in the ones before."""
+    if profile.cycle is None:
+        return None
+    return cycle_plan(
+        profile,
+        cycles_done=cycles_of(profile, past, today),
+        aerobic_done=aerobic_by_cycle(profile.cycle, past.bouts, today),
+    )
+
+
+def cycle_plan(
+    profile: Profile, *, cycles_done: int = 0, aerobic_done: Sequence[int] = ()
+) -> CyclePlan | None:
+    """The plan of his cycle, or None while something of him is still missing.
+    `cycles_done`: the cycles he has trained in, which the weekly sets and the stretching
+    rise with. `aerobic_done`: the aerobic minutes of each cycle he reported any in,
+    oldest first, which the aerobic work rises with."""
+    where = _placed(profile)
+    if where is None or profile.goal is None or profile.experience is None:
+        return None
     asked = wishes(
         aerobic=profile.aerobic_session_minutes,
         tight=profile.tight,
@@ -170,7 +214,7 @@ def cycle_plan(profile: Profile, *, cycles_done: int = 0) -> CyclePlan | None:
         now_a_week=profile.aerobic_week_minutes,
         asked=asked,
         own=_own_days(profile, where),
-        cycles_done=cycles_done,
+        did=aerobic_done,
     )
     brief = Brief(
         goal=profile.goal,

@@ -71,13 +71,14 @@ def test_one_step_of_his_plates_is_taken_even_where_it_is_more_than_a_tenth() ->
 def test_aerobic_minutes_rise_by_a_tenth_a_cycle_to_the_aim() -> None:
     from_nothing = [cardio_minutes(0, cycle) for cycle in range(16)]
     assert from_nothing[0] == 40
-    assert from_nothing == sorted(from_nothing)
     assert from_nothing[-1] == CARDIO_AIM_MIN
-    assert all(minutes % 5 == 0 for minutes in from_nothing)
-    for before, after in pairwise(from_nothing):
-        assert after <= before * 1.1 + 5
+    # Every cycle he did them in is seen in the next one, the first as well: a tenth, give
+    # or take the minute lost to whole ones.
+    for before, after in pairwise(from_nothing[:15]):
+        assert before < after <= min(before * 1.1 + 1, CARDIO_AIM_MIN)
+        assert after >= min(before * 1.1 - 1, CARDIO_AIM_MIN)
     assert cardio_minutes(60, 0) == 60
-    assert cardio_minutes(60, 3) == 75
+    assert cardio_minutes(60, 3) == 79
     # Somebody who already does more keeps what he does.
     assert cardio_minutes(200, 5) == 200
     assert cardio_minutes(60, -2) == 60
