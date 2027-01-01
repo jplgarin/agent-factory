@@ -24,6 +24,7 @@ from core.trainer.moves import (
     Held,
     Offer,
     Why,
+    aerobic_on,
     held_on,
     holds,
     in_force,
@@ -334,3 +335,66 @@ def test_only_the_moves_that_still_say_something_are_told_and_the_oldest_go() ->
         )
     assert len(many) == MAX_MOVES
     assert Profile(moves=many).moves == many
+
+
+# With aerobic work on days of its own: thirty minutes on the days with no session.
+WITH_AEROBIC = HIM.model_copy(
+    update={"aerobic_work_day_minutes": 30, "aerobic_off_day_minutes": 30, "training_days": 3}
+)
+
+
+def test_a_date_has_aerobic_work_of_its_own_only_when_it_holds_no_session() -> None:
+    plan = planned(WITH_AEROBIC)
+    days = {one.day: one.aerobic_min for one in plan.conditioning.days}
+    assert days
+    for ahead in range(16):
+        when = MONDAY + ahead * DAY
+        assert aerobic_on(WITH_AEROBIC, plan, when) == days.get(ahead % 8, 0)
+        assert aerobic_on(HIM, planned(HIM), when) == 0
+    # A session moved to such a day takes its place. The day it left has none.
+    first = MONDAY + plan.placement.days[0] * DAY
+    own = MONDAY + min(days) * DAY
+    his = after(WITH_AEROBIC, Move(day=first, to=own))
+    assert held_on(his, plan, own) is not None
+    assert aerobic_on(his, plan, own) == 0
+    assert aerobic_on(his, plan, first) == 0
+    # It is for once: in the next cycle that day has its aerobic work again.
+    assert aerobic_on(his, plan, own + 8 * DAY) == days[min(days)]
+
+
+def test_aerobic_work_he_cannot_do_is_let_go_and_never_moved() -> None:
+    plan = planned(WITH_AEROBIC)
+    own = MONDAY + plan.conditioning.days[0].day * DAY
+    assert moved(WITH_AEROBIC, plan, missed=own, today=own) is Why.AEROBIC
+    assert moved(WITH_AEROBIC, plan, missed=own, today=own, to=own + DAY) is Why.AEROBIC
+    # A day with nothing on it has nothing to move, as before.
+    busy = {*plan.placement.days, *(one.day for one in plan.conditioning.days)}
+    (rest, *_) = [day for day in range(8) if day not in busy]
+    nothing = moved(WITH_AEROBIC, plan, missed=MONDAY + rest * DAY, today=MONDAY)
+    assert nothing is Why.NO_SESSION
+
+
+def test_a_missed_session_goes_to_a_day_with_nothing_on_it_when_that_is_as_good() -> None:
+    # Two sessions in eight days and as long on every day of them. Knowing on the Sunday
+    # that he misses the Monday, that same Sunday is as good as the Tuesday and comes first.
+    two = HIM.model_copy(update={"training_days": 2, "off_day_minutes": 60})
+    monday = MONDAY + 8 * DAY
+    plan = cycle_plan(two, cycles_done=6)
+    assert plan is not None
+    usual = moved(two, plan, missed=monday, today=monday - DAY)
+    assert isinstance(usual, Offer)
+    assert (usual.move.to, usual.aerobic_min) == (monday - DAY, 0)
+    # Once the Sunday has aerobic work of its own and the Tuesday has nothing, it is the
+    # Tuesday, with no less rest, no more days running and no fewer minutes.
+    own = two.model_copy(update={"aerobic_work_day_minutes": 30, "aerobic_off_day_minutes": 30})
+    plan = cycle_plan(own, cycles_done=6)
+    assert plan is not None
+    assert aerobic_on(own, plan, monday - DAY) > 0 == aerobic_on(own, plan, monday + DAY)
+    found = moved(own, plan, missed=monday, today=monday - DAY)
+    assert isinstance(found, Offer)
+    assert (found.move.to, found.aerobic_min) == (monday + DAY, 0)
+    assert (found.running, found.cut_to) == (usual.running, usual.cut_to)
+    # To the day he names it goes all the same, and he is told what it takes the place of.
+    named = moved(own, plan, missed=monday, today=monday - DAY, to=monday - DAY)
+    assert isinstance(named, Offer)
+    assert named.aerobic_min == aerobic_on(own, plan, monday - DAY)

@@ -11,10 +11,12 @@ from pydantic import ValidationError
 from core.domain.task import RunStatus
 from core.messaging.inbound import MAX_TEXT_CHARS
 from core.runtime.state import RunResult, RunUsage
+from core.trainer.conditioning import SHORTEST_BLOCK_MIN
 from core.trainer.exercises import BY_ID, LIBRARY
 from core.trainer.log import MAX_EXERCISES_REPORTED, Done
 from core.trainer.measures import Measure
 from core.trainer.models import (
+    MAX_AEROBIC_DAYS,
     MAX_MINUTES,
     Area,
     Equipment,
@@ -36,6 +38,7 @@ from core.trainer.reading import (
     READ_BUDGET,
     SESSION_GOES_ON,
     SESSION_TOLD,
+    AerobicKind,
     DayForm,
     DayUnclear,
     ProfileForm,
@@ -71,8 +74,7 @@ NOTHING_OF_HIM: dict[str, Any] = {
     "routine": "unsaid",
     "focus_add": [],
     "focus_remove": [],
-    "aerobic_week_minutes": None,
-    "aerobic_session_minutes": None,
+    "aerobic": [],
     "tight_add": [],
     "tight_remove": [],
 }
@@ -98,6 +100,11 @@ def form(profile: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]
     """What the two readers say of a sentence, joined: every field of it."""
     said = None if profile is None else NOTHING_OF_HIM | profile
     return ASKS_NOTHING | {"profile": said} | fields
+
+
+def aerobic(**figures: int) -> dict[str, Any]:
+    """What the reader says of his aerobic work: each figure, with its kind."""
+    return {"aerobic": [{"kind": kind, "value": value} for kind, value in figures.items()]}
 
 
 def profile_form(profile: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
@@ -300,26 +307,79 @@ def test_a_tight_muscle_is_read_and_more_than_three_at_once_are_not() -> None:
 
 
 def test_the_aerobic_work_he_does_now_is_read_and_zero_is_an_answer() -> None:
-    assert read({"aerobic_week_minutes": 90}).patch == ProfilePatch(aerobic_week_minutes=90)
-    none = read({"aerobic_week_minutes": 0})
+    assert read(aerobic(week_now=90)).patch == ProfilePatch(aerobic_week_minutes=90)
+    none = read(aerobic(week_now=0))
     assert none.patch == ProfilePatch(aerobic_week_minutes=0)
     assert not none.nothing
     for wrong in (-5, 5000):
-        got = read({"aerobic_week_minutes": wrong})
+        got = read(aerobic(week_now=wrong))
         assert got.patch is None
         assert got.doubtful == (Topic.AEROBIC,)
 
 
 def test_the_aerobic_minutes_he_wants_in_a_session_are_read_apart_from_what_he_does() -> None:
-    got = read({"aerobic_session_minutes": 45})
+    got = read(aerobic(session=45))
     assert got.patch == ProfilePatch(aerobic_session_minutes=45)
-    assert read({"aerobic_session_minutes": 0}).patch == ProfilePatch(aerobic_session_minutes=0)
-    both = read({"aerobic_session_minutes": 40, "aerobic_week_minutes": 60})
+    assert read(aerobic(session=0)).patch == ProfilePatch(aerobic_session_minutes=0)
+    both = read(aerobic(session=40, week_now=60))
     assert both.patch == ProfilePatch(aerobic_session_minutes=40, aerobic_week_minutes=60)
     for wrong in (-1, MAX_MINUTES + 1):
-        got = read({"aerobic_session_minutes": wrong})
+        got = read(aerobic(session=wrong))
         assert got.patch is None
         assert got.doubtful == (Topic.AEROBIC_SESSION,)
+
+
+def test_what_he_can_do_on_days_with_no_lifting_is_read_by_the_kind_of_day() -> None:
+    worked = read(aerobic(work_day=30))
+    assert worked.patch == ProfilePatch(aerobic_work_day_minutes=30)
+    # They are no time for a session with weights, and never read as that.
+    assert worked.patch is not None
+    assert worked.patch.work_day_minutes is None
+    both = read(aerobic(work_day=20, off_day=45, days=2))
+    assert both.patch == ProfilePatch(
+        aerobic_work_day_minutes=20, aerobic_off_day_minutes=45, aerobic_days=2
+    )
+    # None is an answer, and on no day is the same one: no minutes on either kind.
+    none = ProfilePatch(aerobic_work_day_minutes=0, aerobic_off_day_minutes=0)
+    assert read(aerobic(work_day=0, off_day=0)).patch == none
+    assert read(aerobic(days=0)).patch == none
+    for kind, topic, most in (
+        ("work_day", Topic.AEROBIC_WORK_DAY, MAX_MINUTES),
+        ("off_day", Topic.AEROBIC_OFF_DAY, MAX_MINUTES),
+        ("days", Topic.AEROBIC_DAYS, MAX_AEROBIC_DAYS),
+    ):
+        for wrong in (-1, most + 1):
+            got = read(aerobic(**{kind: wrong}))
+            assert got.patch is None
+            assert got.doubtful == (topic,)
+    # A day of its own for two or three minutes is a figure that was misread.
+    assert read(aerobic(work_day=SHORTEST_BLOCK_MIN - 1)).doubtful == (Topic.AEROBIC_WORK_DAY,)
+    assert read(aerobic(work_day=SHORTEST_BLOCK_MIN)).doubtful == ()
+    assert read(aerobic(days=1)).doubtful == ()
+
+
+def test_two_figures_for_one_thing_are_none_and_the_rest_is_taken() -> None:
+    said = [
+        {"kind": "work_day", "value": 30},
+        {"kind": "work_day", "value": 40},
+        {"kind": "off_day", "value": 45},
+        {"kind": "off_day", "value": 45},
+    ]
+    got = read({"aerobic": said})
+    assert got.patch == ProfilePatch(aerobic_off_day_minutes=45)
+    assert got.doubtful == (Topic.AEROBIC_WORK_DAY,)
+
+
+def test_every_figure_of_aerobic_work_the_form_takes_is_kept_as_a_thing_of_its_own() -> None:
+    kept: set[str] = set()
+    for kind in AerobicKind:
+        patch = read(aerobic(**{kind.value: 10})).patch
+        assert patch is not None
+        (field,) = [name for name in ProfilePatch.model_fields if getattr(patch, name) == 10]
+        kept.add(field)
+    assert len(kept) == len(AerobicKind)
+    with pytest.raises(ValidationError):
+        TrainerRead.model_validate(form(aerobic(lifting=10)))
 
 
 def test_sets_he_did_are_read_an_exercise_at_a_time_and_every_number_is_checked() -> None:
@@ -374,7 +434,7 @@ def test_each_brief_holds_whatever_is_known_of_him_at_once() -> None:
     bare_day = day_brief("hice banca", today=TODAY)
     assert len(about_him.constraints) - len(bare_him.constraints) == 2
     assert len(about_his_day.constraints) - len(bare_day.constraints) == len(session_told(longest))
-    assert (len(bare_him.constraints), len(bare_day.constraints)) == (14, 10)
+    assert (len(bare_him.constraints), len(bare_day.constraints)) == (16, 10)
 
 
 def test_each_reader_is_told_of_its_own_fields_and_that_the_rest_is_not_its_own() -> None:
@@ -386,6 +446,9 @@ def test_each_reader_is_told_of_its_own_fields_and_that_the_rest_is_not_its_own(
         assert name in about_him, name
     for name in DayForm.model_fields:
         assert name in about_his_day, name
+    # And so is every kind of figure the list of his aerobic work can hold.
+    for kind in AerobicKind:
+        assert f"{kind.value}: " in about_him, kind
     assert "alarm" in about_him
     # Neither is told how to fill in what the other fills in.
     for name in ("minutes_today:", "sets:", "measurements:", "wants:", "missed_day:"):

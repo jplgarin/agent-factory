@@ -52,10 +52,19 @@ class Topic(StrEnum):
     AEROBIC = "aerobic_week_minutes"
     # The most aerobic minutes he wants in a session.
     AEROBIC_SESSION = "aerobic_session_minutes"
+    # The most he can do on a day of work, and on a day off, with no lifting.
+    AEROBIC_WORK_DAY = "aerobic_work_day_minutes"
+    AEROBIC_OFF_DAY = "aerobic_off_day_minutes"
+    # On how many of those days he wants it.
+    AEROBIC_DAYS = "aerobic_days"
     # A muscle he says is tight.
     TIGHT = "tight"
     # A session done on another date.
     MOVE = "move"
+
+
+# What he can say of aerobic work on the days with no lifting.
+OWN_DAY_TOPICS = (Topic.AEROBIC_WORK_DAY, Topic.AEROBIC_OFF_DAY, Topic.AEROBIC_DAYS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,8 +109,12 @@ _FIGURES = (
     ("routine", Topic.ROUTINE),
     # Where his aerobic work starts from. More or less of it takes no limit away.
     ("aerobic_week_minutes", Topic.AEROBIC),
-    # How a session of his is divided is how he likes to train.
+    # How a session of his is divided is how he likes to train, and so is what he does
+    # on the days with no session.
     ("aerobic_session_minutes", Topic.AEROBIC_SESSION),
+    ("aerobic_work_day_minutes", Topic.AEROBIC_WORK_DAY),
+    ("aerobic_off_day_minutes", Topic.AEROBIC_OFF_DAY),
+    ("aerobic_days", Topic.AEROBIC_DAYS),
 )
 # What he asks for a few of at a time: the field, what adds to it and what takes from
 # it, and how many it holds.

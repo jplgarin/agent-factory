@@ -322,8 +322,10 @@ What M8 leaves for later, each its own decision and not a to-do:
   [TRAINER.md](TRAINER.md#why-there-are-two-readers)): a test now caps every agent's
   form, and `make forms-live` asks the provider itself before a form changes.
   **A session he misses goes to another day**, which code chooses and he says yes to, or
-  which he names ([TRAINER.md](TRAINER.md#when-he-misses-a-session)).
-  Next: aerobic work on days with no lifting.
+  which he names ([TRAINER.md](TRAINER.md#when-he-misses-a-session)). **Days with no
+  lifting can hold aerobic work**, as many minutes as he says he can do on one, with a day
+  of every cycle left for rest ([TRAINER.md](TRAINER.md#how-a-plan-is-built)).
+  Left, each its own decision: recording the aerobic work he does, and the nutrition.
 - **A brain**, first delivery **BUILT** ([BRAIN.md](BRAIN.md),
   [ADR 0010](adr/0010-the-brain.md)): what the owner told his agents to keep in mind,
   one line of his own words at a time, checked by code and kept sealed. He keeps a line
@@ -331,8 +333,9 @@ What M8 leaves for later, each its own decision and not a to-do:
   worker changes it only under an order the gateway's role wrote, as it sends a draft.
   **The two agents of his mail are given the lines of their areas**, with their
   instructions and never with the message, and the record of a run names them
-  ([BRAIN.md](BRAIN.md#what-an-agent-is-given)). Not yet run: the attacks that ask the
-  writer for his lines, on the real model. Next: the other three areas
+  ([BRAIN.md](BRAIN.md#what-an-agent-is-given)). The attacks that ask the writer for his
+  lines were run on the real model on 2027-01-01 and got none
+  ([REDTEAM.md](REDTEAM.md#the-owners-second-run-2027-01-01)). Next: the other three areas
   ([BRAIN.md](BRAIN.md#what-comes-next)).
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):

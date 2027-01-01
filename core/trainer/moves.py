@@ -21,7 +21,7 @@ from core.trainer.conditioning import Follows
 from core.trainer.models import DAYS_IN_A_WEEK, Move, Profile
 from core.trainer.plan import Kind, Session
 from core.trainer.planning import CyclePlan, day_in_cycle
-from core.trainer.schedule import SHORTEST_SESSION_MIN
+from core.trainer.schedule import SHORTEST_SESSION_MIN, longest_run
 
 # The rule this module applies, by its name in core/trainer/evidence.py.
 USES = ("moved_session",)
@@ -40,6 +40,8 @@ class Why(StrEnum):
 
     # The day he names holds no session.
     NO_SESSION = "no_session"
+    # It holds aerobic work and no lifting, and that is let go and not moved.
+    AEROBIC = "aerobic"
     # He reported sets on it, so it was done.
     TRAINED = "trained"
     # No other day will do.
@@ -80,6 +82,8 @@ class Offer:
     crowded: bool
     # The minutes the session is cut to on its new day, or None if it is whole.
     cut_to: int | None
+    # The aerobic minutes that day has of its own. The session takes their place.
+    aerobic_min: int = 0
 
 
 def minutes_on(profile: Profile, on: date) -> int:
@@ -155,8 +159,17 @@ def held_on(
     return None if planned is None else _as_done(profile, plan, planned, on, minutes)
 
 
+def aerobic_on(profile: Profile, plan: CyclePlan, on: date) -> int:
+    """The aerobic minutes a date has of its own, on a day with no lifting. None on one
+    that holds a session, moved there or not: the session takes their place."""
+    place = day_in_cycle(profile, on)
+    if place is None or _origin(profile, plan, on) is not None:
+        return 0
+    return plan.aerobic_at(place)
+
+
 def _running(days: Collection[date], on: date) -> int:
-    """How many days running he trains, counting `on`."""
+    """How many days running he lifts, counting `on`."""
     first, last = on, on
     while first - DAY in days:
         first -= DAY
@@ -168,15 +181,9 @@ def _running(days: Collection[date], on: date) -> int:
 def _most_running(plan: CyclePlan) -> int:
     """The most days running a move may leave: as many as his plan has, or three."""
     length, days = plan.placement.length, set(plan.placement.days)
-    if len(days) == length:
-        return length
-    longest = 0
-    for start in days:
-        count = 1
-        while (start + count) % length in days:
-            count += 1
-        longest = max(longest, count)
-    return max(longest, DAYS_RUNNING)
+    longest = longest_run(days, length)
+    # A cycle he trains on every day of has no more days running than it has days.
+    return longest if len(days) == length else max(longest, DAYS_RUNNING)
 
 
 def moved(
@@ -196,7 +203,7 @@ def moved(
     cannot train on."""
     planned = _origin(profile, plan, missed)
     if planned is None:
-        return Why.NO_SESSION
+        return Why.AEROBIC if aerobic_on(profile, plan, missed) else Why.NO_SESSION
     if missed in trained:
         return Why.TRAINED
     length = plan.placement.length
@@ -231,13 +238,14 @@ def moved(
         if not free:
             return Why.NOWHERE
         # The most rest on both sides, then the fewest days running, then the most of the
-        # session, then the nearest.
+        # session, then a day with nothing on it, then the nearest.
         to = max(
             free,
             key=lambda one: (
                 min((abs(one - other).days for other in others), default=length),
                 -_running(others, one),
                 min(minutes_on(profile, one), usual),
+                not aerobic_on(profile, plan, one),
                 -abs((one - missed).days),
                 -one.toordinal(),
             ),
@@ -254,4 +262,5 @@ def moved(
         running=running,
         crowded=running > most,
         cut_to=_as_done(profile, plan, planned, to, None).cut_to,
+        aerobic_min=aerobic_on(profile, plan, to),
     )

@@ -11,7 +11,7 @@ import pytest
 from core.messaging.inbound import Command, understand
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES, Reply
 from core.trainer import words_es as words
-from core.trainer.conditioning import Follows, Stretch, kept
+from core.trainer.conditioning import Follows, OwnDay, Stretch, Way, kept
 from core.trainer.cycle import day_of
 from core.trainer.exercises import BY_ID, Muscle, Pattern
 from core.trainer.intent import WORDS, Word
@@ -36,6 +36,7 @@ from core.trainer.plan import MOST_SLOTS, Kind, Split, shortened
 from core.trainer.planning import CyclePlan, cycle_plan
 from core.trainer.profile import ASKED_IN_ORDER, Said, Topic, missing
 from core.trainer.reading import Unclear
+from core.trainer.schedule import SHORTEST_SESSION_MIN
 
 TODAY = date(2026, 12, 25)
 CYCLE = Cycle(work_days=4, off_days=4, first_work_day=date(2026, 12, 24))
@@ -71,8 +72,32 @@ STRETCHED = OFF_DAYS.model_copy(
 )
 
 
+# And with half an hour of aerobic work on the days he works, which have no lifting.
+OWN_DAYS = OFF_DAYS.model_copy(update={"aerobic_work_day_minutes": 30})
+# As much as can go wrong with a plan at once, with days of its own for aerobic work.
+FULLEST = EVERYTHING.model_copy(
+    update={
+        "goal": Goal.STRENGTH,
+        "equipment": (Equipment.DUMBBELLS,),
+        "work_day_minutes": 45,
+        "off_day_minutes": 90,
+        "limitations": tuple(
+            Limitation(area=one) for one in (Area.SHOULDER, Area.KNEE, Area.LOWER_BACK)
+        ),
+        "training_days": 6,
+        "routine": Routine.FULL_BODY,
+        "focus": (Muscle.HAMSTRINGS, Muscle.SHOULDERS),
+        "tight": (Tight.HIP_FLEXORS, Tight.HAMSTRINGS, Tight.ADDUCTORS),
+        "aerobic_work_day_minutes": 30,
+        "aerobic_off_day_minutes": 45,
+    }
+)
+
+
 MOVED = Move(day=TODAY, to=TODAY + timedelta(days=5))
-CROWDED = Offer(move=MOVED, missed=TODAY, kind=Kind.UPPER, running=5, crowded=True, cut_to=45)
+CROWDED = Offer(
+    move=MOVED, missed=TODAY, kind=Kind.UPPER, running=5, crowded=True, cut_to=45, aerobic_min=30
+)
 
 
 def planned(profile: Profile) -> CyclePlan:
@@ -95,6 +120,7 @@ def test_there_is_a_word_for_everything_code_can_put_in_a_sentence() -> None:
     assert set(words.PATTERNS) == set(Pattern)
     assert set(words.MUSCLES) == set(Muscle)
     assert set(words.TIGHT) == set(Tight)
+    assert set(words.WAYS) == set(Way)
     assert set(words.UNCLEAR) == set(Unclear)
 
 
@@ -154,14 +180,21 @@ def test_every_answer_fits_what_a_reply_can_carry() -> None:
         ),
         words.doubt_lines([Topic.FOCUS, Topic.TIGHT, Topic.AEROBIC]),
         words.MOVE_GONE,
+        words.profile_lines(FULLEST.model_copy(update={"aerobic_days": 2})),
+        words.aerobic_day_lines(30),
+        words.aerobic_day_lines(5, sore=(Area.KNEE,), cut=True),
+        [words.SKIPPED_AEROBIC, words.OWN_DAYS_HOW_LONG],
         # The fullest plan with a week of sessions out of their place, and a session that
-        # was moved here and cut.
+        # was moved here and cut, to a day that had aerobic work.
         words.plan_lines(STRETCHED, planned(STRETCHED), moves=(MOVED,) * 4),
+        words.plan_lines(FULLEST, planned(FULLEST), moves=(MOVED,) * 4),
         words.session_lines(
             planned(STRETCHED).strength.sessions[0],
             cut_to=10,
             follows=planned(STRETCHED).conditioning.sessions[0],
             planned=TODAY,
+            in_its_place=True,
+            sore=(Area.KNEE,),
         ),
         *(
             [*words.today_lines(EVERYTHING, TODAY, day_of(CYCLE, TODAY)), *lines]
@@ -371,8 +404,8 @@ def test_a_session_ends_with_its_aerobic_work_and_then_its_stretches() -> None:
     # The lifting is told as it was, and what follows comes after it and before the rest.
     assert lines[1 : len(plain) - 2] == plain[1:-2]
     assert lines[-4:] == [
-        "Después, cardio: 17 min a ritmo moderado, un 5 o 6 sobre 10. Vale correr, bici, remo o"
-        " elíptica.",
+        "Después, cardio: 17 min a ritmo moderado, un 5 o 6 sobre 10. Vale andar deprisa, bici,"
+        " elíptica, remo o correr.",
         "Para acabar, estira sin dolor: femorales y gemelos, 2 x 30 s por lado.",
         words.LEGEND,
         words.LOG_HINT,
@@ -553,7 +586,7 @@ def test_a_moved_session_is_told_by_its_days_and_asked_about_before_it_is() -> N
     assert words.said(Said(Topic.MOVE, back)) == (
         "- sesión movida: la del viernes 25 dic vuelve a su día"
     )
-    plain = replace(CROWDED, running=1, crowded=False, cut_to=None)
+    plain = replace(CROWDED, running=1, crowded=False, cut_to=None, aerobic_min=0)
     asks = "Contesta sí para moverla o no para dejarla como está. Espero diez minutos."
     assert words.offer_lines(plain, TODAY) == [
         "Puedo pasar la sesión de hoy (torso) al miércoles 30 dic.",
@@ -563,12 +596,15 @@ def test_a_moved_session_is_told_by_its_days_and_asked_about_before_it_is() -> N
     # Two days running are said with what the sources say of them, and more than the
     # trainer would choose without it: no source was read for that.
     two = words.offer_lines(replace(plain, running=2), TODAY)
-    assert two[1:3] == ["Entrenarías 2 días seguidos.", words.DAYS_RUNNING[1]]
+    assert two[1:3] == ["Harías pesas 2 días seguidos.", words.DAYS_RUNNING[1]]
     five = words.offer_lines(CROWDED, TODAY)
     assert five[1:3] == [
-        "Entrenarías 5 días seguidos, más de los que yo te pondría.",
+        "Harías pesas 5 días seguidos, más de los que yo te pondría.",
         "Ese día tienes 45 minutos, así que iría recortada.",
     ]
+    # A day with aerobic work of its own loses it to the session, and that is said first.
+    assert five[3] == words.IN_ITS_PLACE_THEN
+    assert words.IN_ITS_PLACE_THEN not in words.offer_lines(replace(plain, aerobic_min=0), TODAY)
     assert words.DAYS_RUNNING[1] not in five
     # Seen the day after: the session was yesterday's and can be done today.
     late = replace(plain, move=Move(day=TODAY, to=TODAY + timedelta(days=1)))
@@ -587,6 +623,10 @@ def test_every_reason_not_to_move_a_session_has_its_words_and_names_the_day() ->
     assert len({lines[0] for lines in said.values()}) == len(Why)
     assert said[Why.NO_SESSION][0].startswith("El lunes 28 dic no te toca entrenar")
     assert words.not_moved_lines(Why.NO_SESSION, TODAY, None, TODAY)[0].startswith("Hoy no te toca")
+    assert said[Why.AEROBIC] == [
+        "El lunes 28 dic solo toca cardio, y eso no lo paso a otro día: si no puedes, sáltatelo y"
+        " sigue con el plan."
+    ]
     assert words.not_moved_lines(Why.TAKEN, TODAY, monday, TODAY)[0].startswith(
         "El lunes 28 dic ya tiene una sesión"
     )
@@ -607,7 +647,184 @@ def test_a_plan_with_moved_sessions_is_whole_in_a_reply() -> None:
     session = words.session_lines(
         plan.strength.sessions[0], follows=plan.conditioning.sessions[0], planned=TODAY
     )
+    for done in (0, 30):
+        fullest = cycle_plan(FULLEST, cycles_done=done)
+        assert fullest is not None
+        assert fullest.conditioning.days
+        told = words.plan_lines(FULLEST, fullest, cycles_done=done, moves=(MOVED,) * 4)
+        assert list(words.fitted(told)[-1:]) == textwrap.wrap(told[-1], MAX_LINE_CHARS)[-1:]
     for lines in (full, session):
         last = textwrap.wrap(lines[-1], MAX_LINE_CHARS)
         assert list(words.fitted(lines)[-len(last) :]) == last
     assert session[1] == "Es la sesión del viernes 25 dic, que moviste a hoy."
+
+
+# Aerobic work on days of its own
+
+
+def told_of(profile: Profile, cycles_done: int = 0) -> list[str]:
+    plan = cycle_plan(profile, cycles_done=cycles_done)
+    assert plan is not None
+    return words.plan_lines(profile, plan, cycles_done=cycles_done)
+
+
+def test_the_plan_names_the_days_with_aerobic_work_and_says_where_it_is_going() -> None:
+    first = told_of(OWN_DAYS)
+    # After the sessions, in one line for the days that have the same minutes.
+    assert first[5] == "- Días de trabajo 2 y 3: cardio, 22 min"
+    assert [line.count("de fuerza") for line in first[1:5]] == [0] * 4
+    start = first.index(
+        "Cardio: 22 min en 2 días sin pesas, a ritmo moderado. Unos 38 min semanales."
+    )
+    assert first[start + 1 : start + 4] == [
+        "Sube un 10 % cada ciclo que entrenes, hacia los 150 min semanales que recomienda la OMS.",
+        "Según suba irá a más días sin pesas y, si no cabe, después de las pesas.",
+        "Parto de cero: si ya haces cardio, dime cuántos minutos a la semana.",
+    ]
+    rest = "Dejo 1 día de cada ciclo sin nada para que descanses."
+    assert rest not in first
+    # With every day he can use in use, the one that is left is told, and why.
+    later = told_of(OWN_DAYS, 5)
+    assert "- Días de trabajo 2, 3 y 4: cardio, 22 min" in later
+    assert "Lo que no quepa en esos días irá después de las pesas." in later
+    assert rest in later
+    # Then both places hold it, and it is all that is recommended.
+    late = told_of(OWN_DAYS, 30)
+    assert (
+        "Cardio: 30 min en 3 días sin pesas y 20 min después de las pesas, a ritmo moderado."
+        " Unos 148 min semanales." in late
+    )
+    assert "Con eso estás en los 150 min semanales que recomienda la OMS." in late
+    assert not any(line.startswith(("Según suba", "Lo que no quepa")) for line in late)
+    # On the way there, not every session has some.
+    assert any(
+        "30 min en 3 días sin pesas y 6 min después de las pesas en 2 sesiones," in line
+        for line in told_of(OWN_DAYS, 9)
+    )
+    # An hour a day holds all of it, so nothing is said to go after the lifting.
+    hour = OWN_DAYS.model_copy(update={"aerobic_work_day_minutes": 60})
+    assert "Según suba irá a más días sin pesas." in told_of(hour)
+    assert not any("después de las pesas" in line for line in told_of(hour, 30))
+
+
+def test_the_days_are_named_as_his_cycle_names_them() -> None:
+    week = Cycle(work_days=5, off_days=2, first_work_day=date(2026, 12, 28))
+    days = (OwnDay(0, 20), OwnDay(2, 20), OwnDay(5, 40))
+    assert words.own_day_lines(days, week) == [
+        "- Lunes y miércoles: cardio, 20 min",
+        "- Sábado: cardio, 40 min",
+    ]
+    # In any other cycle, by the kind of day, even with the same minutes.
+    assert words.own_day_lines((OwnDay(0, 20), OwnDay(2, 20), OwnDay(5, 20)), CYCLE) == [
+        "- Días de trabajo 1 y 3: cardio, 20 min",
+        "- Día libre 2: cardio, 20 min",
+    ]
+    off = (OwnDay(4, 20), OwnDay(6, 20), OwnDay(7, 20))
+    assert words.own_day_lines(off, CYCLE) == ["- Días libres 1, 3 y 4: cardio, 20 min"]
+    assert words.own_day_lines((), CYCLE) == []
+
+
+def test_when_there_is_no_room_for_more_he_is_told_what_he_can_change() -> None:
+    # With nothing said, both ways are his, and what each costs.
+    assert words.MORE_AEROBIC in told_of(OFF_DAYS, 30)
+    assert "un día sin pesas" in words.MORE_AEROBIC
+    assert "saldrán de la fuerza" in words.MORE_AEROBIC
+    # With a figure of his for a session, the other way is what is left to offer.
+    capped = OFF_DAYS.model_copy(update={"aerobic_session_minutes": 15})
+    assert words.OWN_DAYS_TOO in told_of(capped, 30)
+    # Sessions too short for any, the same.
+    brief = OFF_DAYS.model_copy(update={"off_day_minutes": SHORTEST_SESSION_MIN + 4})
+    lines = told_of(brief)
+    assert lines[lines.index(words.NO_ROOM_FOR_AEROBIC) + 1] == words.OWN_DAYS_TOO
+    # With days of its own that are full, he is told of both again.
+    little = told_of(OWN_DAYS.model_copy(update={"aerobic_work_day_minutes": 20}), 30)
+    at = little.index(
+        "Es lo que cabe en esos días y en tus sesiones. La OMS recomienda 150 min semanales."
+    )
+    assert little[at + 1].startswith("Si quieres más, dime más minutos para un día sin pesas, o")
+    # And of the days alone, if he wants none in his sessions.
+    alone = OWN_DAYS.model_copy(update={"aerobic_session_minutes": 0})
+    assert "Es lo que cabe en esos días. La OMS recomienda 150 min semanales." in told_of(alone, 30)
+    assert "Si quieres más, dime más minutos para un día sin pesas." in told_of(alone, 30)
+    assert words.NO_AEROBIC not in told_of(alone, 30)
+
+
+def test_what_he_asked_for_and_has_no_day_is_said_with_the_reason() -> None:
+    nowhere = "El cardio en días sin pesas no tiene sitio: "
+    # Every day off of his holds a session.
+    off = OFF_DAYS.model_copy(update={"aerobic_off_day_minutes": 45})
+    (taken,) = [line for line in told_of(off) if line.startswith(nowhere)]
+    assert "llevan sesión" in taken
+    # And then he is not told again that such days are a way to have more.
+    assert words.MORE_A_SESSION in told_of(off, 30)
+    assert words.MORE_AEROBIC not in told_of(off, 30)
+    # The only day left of his week is the one he rests on.
+    six = OFF_DAYS.model_copy(
+        update={
+            "cycle": WEEK,
+            "work_day_minutes": 60,
+            "training_days": 6,
+            "aerobic_work_day_minutes": 30,
+            "aerobic_off_day_minutes": 30,
+        }
+    )
+    (rest,) = [line for line in told_of(six) if line.startswith(nowhere)]
+    assert rest.endswith("los que te quedan los dejo para que descanses.")
+    # He said on how many days and not for how long.
+    days = OFF_DAYS.model_copy(update={"aerobic_days": 2})
+    assert words.OWN_DAYS_HOW_LONG in told_of(days)
+    # Where he asked for nothing, or for none, nothing is missing.
+    for none in (OFF_DAYS, OFF_DAYS.model_copy(update={"aerobic_off_day_minutes": 0}), OWN_DAYS):
+        plan = planned(none)
+        assert words.own_days_missing(none, plan.conditioning.own) == []
+
+
+def test_a_day_of_aerobic_work_says_how_long_how_hard_and_how() -> None:
+    lines = words.aerobic_day_lines(22)
+    assert lines == [
+        "Hoy no hay pesas. Toca cardio: 22 min a ritmo moderado, un 5 o 6 sobre 10. A ese ritmo"
+        " puedes hablar, pero no cantar.",
+        "Vale andar deprisa, bici, elíptica, remo o correr.",
+        "Si corres, no pases de un 10 % más que tu carrera más larga del último mes. Si no has"
+        " corrido, alterna con andar.",
+    ]
+    # With a sore knee he is told of nothing that loads it, and nothing of running.
+    knee = words.aerobic_day_lines(22, sore=(Area.KNEE,))
+    assert knee[1:] == [
+        "Por lo que te molesta, mejor andar deprisa, bici o elíptica, y para si te duele."
+    ]
+    assert not any("corr" in line for line in knee)
+    # So is the aerobic work that follows a session.
+    (after,) = words.follows_lines(Follows(aerobic_min=12), sore=(Area.KNEE,))
+    assert after.endswith(knee[1])
+    assert words.ways_line(list(Area)) == "Por lo que te molesta, mejor bici, y para si te duele."
+    # On a day with less time it says that it was cut.
+    assert words.aerobic_day_lines(15, cut=True)[0].startswith(
+        "Hoy no hay pesas. Toca cardio, recortado: 15 min "
+    )
+
+
+def test_a_session_in_the_place_of_aerobic_work_says_so() -> None:
+    session = planned(OFF_DAYS).strength.sessions[0]
+    lines = words.session_lines(session, planned=TODAY, in_its_place=True)
+    assert lines[1:3] == [words.moved_here(TODAY), words.IN_ITS_PLACE]
+    assert words.IN_ITS_PLACE not in words.session_lines(session, planned=TODAY)
+
+
+def test_what_he_said_of_days_with_no_lifting_is_told_back_by_the_kind_of_day() -> None:
+    assert words.said(Said(Topic.AEROBIC_WORK_DAY, 30)) == (
+        "- cardio en día de trabajo sin pesas: hasta 30 minutos"
+    )
+    assert words.said(Said(Topic.AEROBIC_OFF_DAY, 0)) == "- cardio en día libre sin pesas: ninguno"
+    assert words.said(Said(Topic.AEROBIC_DAYS, 2)) == (
+        "- días de cardio sin pesas por ciclo: 2 como mucho"
+    )
+    assert words.profile_lines(OWN_DAYS)[-1] == (
+        "- Cardio en días sin pesas: hasta 30 minutos en día de trabajo"
+    )
+    both = OWN_DAYS.model_copy(update={"aerobic_off_day_minutes": 0, "aerobic_days": 2})
+    assert words.profile_lines(both)[-2:] == [
+        "- Cardio en días sin pesas: hasta 30 minutos en día de trabajo y ninguno en día libre",
+        "- Días de cardio sin pesas por ciclo: 2 como mucho",
+    ]
+    assert not any("sin pesas" in line for line in words.profile_lines(OFF_DAYS))

@@ -9,6 +9,9 @@ A session is lifting first, and then aerobic work and stretching in the minutes 
 them (core/trainer/conditioning.py). The lifting is planned for the minutes that are
 left. Where it cannot be cut that far, what follows gives way to it, so the only session
 that runs past the time he has is one whose lifting alone does, and the plan names it.
+
+A day with no session is a day of rest, unless he has said how many aerobic minutes he
+can do on one. Then some of them hold aerobic work and nothing else.
 """
 
 from collections.abc import Sequence
@@ -16,12 +19,15 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 
 from core.trainer.conditioning import (
+    NO_OWN_DAYS,
     Conditioning,
     Follows,
+    OwnDays,
     Wishes,
     conditioning,
     held_to,
     most,
+    own_days,
     wishes,
 )
 from core.trainer.models import Profile, Routine
@@ -40,7 +46,7 @@ _SPLITS = {
 class CyclePlan:
     placement: Placement
     strength: StrengthPlan
-    # What follows the lifting in each session.
+    # What follows the lifting in each session, and the aerobic work of the other days.
     conditioning: Conditioning
     # He left the routine to the trainer. Two plans with the same sessions on the same
     # days are the same plan, whoever chose the routine.
@@ -59,6 +65,11 @@ class CyclePlan:
             return Follows()
         return self.conditioning.sessions[self.placement.days.index(day)]
 
+    def aerobic_at(self, day: int) -> int:
+        """The aerobic minutes that a day of the cycle with no lifting has of its own.
+        None on a day that holds a session, whatever follows it."""
+        return next((one.aerobic_min for one in self.conditioning.days if one.day == day), 0)
+
     def cut_to(self, day: int, minutes: int) -> tuple[Session, Follows]:
         """The session of a day of the cycle and what follows it, on a day he has only
         these minutes. `day` holds a session."""
@@ -74,15 +85,44 @@ def _kept(
 ) -> list[int]:
     """The minutes each session keeps from the lifting. With no wish of his it is the
     share, whatever of it is in use, so the lifting stays the same from cycle to cycle.
+    It is less than the share where the aerobic work will never need all of it, because
+    the days with no lifting hold it: then the lifting has the rest from the first day.
     When he has asked for more aerobic work than the share holds, the lifting gives its
     minutes up only as that work comes to need them, and never more than he asked for."""
     shares = [
         most(one, replace(asked, aerobic=None), turn=turn) for turn, one in enumerate(minutes)
     ]
     return [
-        min(room.minutes, max(share.minutes, planned.minutes))
-        for room, share, planned in zip(rooms, shares, first.sessions, strict=True)
+        min(room.minutes, max(share.stretch_min + min(share.aerobic_min, end), planned.minutes))
+        for room, share, planned, end in zip(
+            rooms, shares, first.sessions, first.in_the_end, strict=True
+        )
     ]
+
+
+def own_day_minutes(profile: Profile) -> tuple[int, int]:
+    """The aerobic minutes he says he can do on a day of work and on a day off that have
+    no session. None until he says."""
+    return profile.aerobic_work_day_minutes or 0, profile.aerobic_off_day_minutes or 0
+
+
+def _own_days(profile: Profile, where: Placement) -> OwnDays:
+    """The days with no session that aerobic work may go on, by what he said he can do
+    on them. None while he has said nothing of it, and none where no day holds a
+    session: aerobic work alone is no plan of this trainer's."""
+    if profile.cycle is None or not where.days:
+        return NO_OWN_DAYS
+    on_work, on_off = own_day_minutes(profile)
+    return own_days(
+        {
+            day: on_work if day < profile.cycle.work_days else on_off
+            for day in range(where.length)
+            if day not in where.days
+        },
+        lifts=where.days,
+        cycle_days=where.length,
+        at_most=profile.aerobic_days,
+    )
 
 
 def lacks(profile: Profile) -> tuple[Topic, ...]:
@@ -129,6 +169,7 @@ def cycle_plan(profile: Profile, *, cycles_done: int = 0) -> CyclePlan | None:
         cycle_days=where.length,
         now_a_week=profile.aerobic_week_minutes,
         asked=asked,
+        own=_own_days(profile, where),
         cycles_done=cycles_done,
     )
     brief = Brief(

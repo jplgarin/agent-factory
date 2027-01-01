@@ -92,6 +92,12 @@ def cardio_minutes(now_a_week: int, cycles_done: int) -> int:
     return min(max(rounded, start), CARDIO_AIM_MIN)
 
 
+def cardio_end(now_a_week: int) -> int:
+    """Where the weekly minutes stop rising: the aim, or what he did before the plan if
+    that was more."""
+    return max(now_a_week, CARDIO_AIM_MIN)
+
+
 def moderate_minutes(moderate: int, vigorous: int) -> int:
     """Minutes of both kinds as minutes of moderate effort."""
     return moderate + vigorous * VIGOROUS_COUNTS

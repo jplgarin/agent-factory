@@ -1,8 +1,10 @@
-"""What follows the lifting in a session: aerobic work and stretching, in the minutes
-kept for them, rising with the cycles he trains in and never past the time he has
-(docs/TRAINER.md)."""
+"""What he does besides lifting: aerobic work and stretching after it, in the minutes
+kept for them, and aerobic work on days of its own, rising with the cycles he trains in
+and never past the time he has (docs/TRAINER.md)."""
 
+from collections.abc import Iterator
 from datetime import date
+from itertools import combinations
 
 import pytest
 
@@ -14,18 +16,24 @@ from core.trainer.conditioning import (
     STRETCH_SHARE,
     Conditioning,
     Follows,
+    OwnDay,
     Stretch,
+    Way,
     Wishes,
     conditioning,
     held_to,
     kept,
     lifting,
     most,
+    own_days,
+    ways,
     wishes,
 )
 from core.trainer.models import (
+    DAYS_IN_A_WEEK,
     MAX_MINUTES,
     MAX_TIGHT,
+    Area,
     Cycle,
     Equipment,
     Experience,
@@ -33,7 +41,7 @@ from core.trainer.models import (
     Profile,
     Tight,
 )
-from core.trainer.planning import cycle_plan
+from core.trainer.planning import CyclePlan, cycle_plan, own_day_minutes
 from core.trainer.progression import (
     CARDIO_AIM_MIN,
     CARDIO_FROM_NOTHING_MIN,
@@ -42,7 +50,7 @@ from core.trainer.progression import (
     STRETCH_WEEK_MAX_MIN,
     cardio_minutes,
 )
-from core.trainer.schedule import SHORTEST_SESSION_MIN
+from core.trainer.schedule import SHORTEST_SESSION_MIN, longest_run
 
 MONDAY = date(2026, 12, 28)
 # Somebody who works four days and has four off, and trains on the days off.
@@ -370,3 +378,241 @@ def test_what_follows_gives_way_aerobic_work_first() -> None:
 
 def test_moderate_is_told_as_the_source_gives_it() -> None:
     assert MODERATE == (5, 6)
+
+
+# Days of its own
+
+
+def planned(cycles_done: int = 0, **changed: object) -> CyclePlan:
+    plan = cycle_plan(HIM.model_copy(update=changed), cycles_done=cycles_done)
+    assert plan is not None
+    return plan
+
+
+def test_a_day_with_no_lifting_is_a_day_of_rest_until_he_says_otherwise() -> None:
+    for done in (0, 30):
+        plan = planned(done)
+        assert plan.conditioning.days == ()
+        assert [plan.aerobic_at(day) for day in range(8)] == [0] * 8
+    # None is an answer, and it is the same plan. So is a number of days with no minutes.
+    usual = planned()
+    assert planned(aerobic_work_day_minutes=0, aerobic_off_day_minutes=0) == usual
+    assert planned(aerobic_days=2) == usual
+    assert own_day_minutes(HIM) == (0, 0)
+
+
+def test_aerobic_work_goes_first_to_the_days_he_gives_it_and_then_after_the_lifting() -> None:
+    first = planned(aerobic_work_day_minutes=30)
+    # The same minutes a week as with no such day: what changes is where they go.
+    assert first.conditioning.asked_week == planned().conditioning.asked_week
+    assert first.conditioning.days == (OwnDay(1, 22), OwnDay(2, 22))
+    assert [one.aerobic_min for one in first.conditioning.sessions] == [0] * 4
+    assert [first.aerobic_at(day) for day in range(8)] == [0, 22, 22, 0, 0, 0, 0, 0]
+    assert first.conditioning.held_week == 44 * 7 // 8
+    # Once the days are full, what they do not hold follows the lifting.
+    late = planned(30, aerobic_work_day_minutes=30)
+    assert late.conditioning.days == (OwnDay(1, 30), OwnDay(2, 30), OwnDay(3, 30))
+    assert [one.aerobic_min for one in late.conditioning.sessions] == [20] * 4
+    # Which is the whole of what is recommended, where his sessions alone held half.
+    assert late.conditioning.held_week >= CARDIO_AIM_MIN - 4
+    assert planned(30).conditioning.held_week == 77
+    # A day that holds a session has none of its own.
+    assert all(late.aerobic_at(day) == 0 for day in late.placement.days)
+
+
+def test_the_days_come_into_use_one_at_a_time_and_none_is_dropped_for_another() -> None:
+    before: set[int] = set()
+    held = 0
+    for done in range(20):
+        after = planned(done, aerobic_work_day_minutes=30).conditioning
+        days = {one.day for one in after.days}
+        assert before <= days
+        assert after.held_week >= held
+        # Never more than the rule gives this far in, and never more on a day than he can.
+        assert after.held_week <= cardio_minutes(0, done)
+        for one in after.days:
+            assert SHORTEST_SESSION_MIN <= one.aerobic_min <= 30
+        before, held = days, after.held_week
+    assert len(before) == 3
+
+
+def test_the_days_leave_the_fewest_running_and_rest_follows_the_last_lifting() -> None:
+    # Four days of lifting running, at the end of eight. Of the other four the first to
+    # be used are the two that touch none of them, and the last is the day after them.
+    lifts = (4, 5, 6, 7)
+    found = own_days(dict.fromkeys(range(4), 30), lifts=lifts, cycle_days=8)
+    assert [one.day for one in found.rooms] == [2, 1, 3]
+    assert found.rest == 1
+    # In a week with sessions on Tuesday, Thursday, Saturday and Sunday: Wednesday joins
+    # two days of lifting into three, and any other would make four.
+    week = own_days({0: 40, 2: 40, 4: 40}, lifts=(1, 3, 5, 6), cycle_days=7)
+    assert [one.day for one in week.rooms] == [2, 0]
+    # Where it leaves the same, the day with more time goes first.
+    assert [one.day for one in own_days({1: 20, 3: 60}, lifts=(0, 2), cycle_days=8).rooms] == [3, 1]
+
+
+def _shapes() -> Iterator[tuple[CyclePlan, Profile]]:
+    for work, off in ((4, 4), (5, 2), (2, 1), (1, 1), (3, 5), (14, 14)):
+        cycle = Cycle(work_days=work, off_days=off, first_work_day=MONDAY)
+        for worked, free in ((0, 90), (60, 90), (0, 24)):
+            for on_work, on_off, days in ((30, None, None), (20, 60, None), (10, 240, 3)):
+                profile = HIM.model_copy(
+                    update={
+                        "cycle": cycle,
+                        "work_day_minutes": worked,
+                        "off_day_minutes": free,
+                        "aerobic_work_day_minutes": on_work,
+                        "aerobic_off_day_minutes": on_off,
+                        "aerobic_days": days,
+                        "training_days": 2 if work == 3 else None,
+                    }
+                )
+                for done in (0, 6, 30):
+                    plan = cycle_plan(profile, cycles_done=done)
+                    assert plan is not None
+                    yield plan, profile
+
+
+def test_whatever_his_shifts_are_the_days_keep_the_rule() -> None:
+    used = 0
+    for plan, profile in _shapes():
+        after, lifts, length = plan.conditioning, plan.placement.days, plan.placement.length
+        days = {one.day: one.aerobic_min for one in after.days}
+        used += bool(days)
+        assert not set(days) & set(lifts)
+        # One day in seven, and one of every cycle, has nothing on it.
+        assert len(days) + len(lifts) <= max(length - max(length // DAYS_IN_A_WEEK, 1), len(lifts))
+        if profile.aerobic_days is not None:
+            assert len(days) <= profile.aerobic_days
+        assert profile.cycle is not None
+        on_work, on_off = own_day_minutes(profile)
+        for day, minutes in days.items():
+            can = on_work if day < profile.cycle.work_days else on_off
+            # As much as a session at least, or all he can if that is less. The only day
+            # there is has whatever there is for it.
+            least = SHORTEST_BLOCK_MIN if len(days) == 1 else min(SHORTEST_SESSION_MIN, can)
+            assert least <= minutes <= can
+        # The minutes are counted once: what is held is never more than what is asked.
+        total = sum(days.values()) + sum(one.aerobic_min for one in after.sessions)
+        assert total <= after.asked_week * length // DAYS_IN_A_WEEK
+        assert after.held_week == total * DAYS_IN_A_WEEK // length
+        # And no session runs past his minutes because of them.
+        for lifted, follows, has in zip(
+            plan.strength.sessions, after.sessions, plan.placement.minutes, strict=True
+        ):
+            assert lifted.minutes + follows.minutes <= has or (
+                lifted.minutes > has and follows.minutes == 0
+            )
+    assert used > 100
+
+
+def test_the_first_day_used_is_one_that_leaves_the_fewest_days_running() -> None:
+    for length in (5, 7, 8):
+        for lifts in combinations(range(length), 3):
+            free = {day: 30 for day in range(length) if day not in lifts}
+            found = own_days(free, lifts=lifts, cycle_days=length)
+            least = min(longest_run({*lifts, day}, length) for day in free)
+            assert longest_run({*lifts, found.rooms[0].day}, length) == least
+
+
+def test_the_lifting_has_the_minutes_that_aerobic_work_will_never_need() -> None:
+    usual = planned()
+    assert max(one.minutes for one in usual.strength.sessions) <= lifting(90)
+    # With an hour on three days of work, those hold all of it however far it rises: the
+    # quarter that was kept of each session goes back to the lifting, from the first day.
+    hour = planned(aerobic_work_day_minutes=60)
+    assert hour.conditioning.in_the_end == (0,) * 4
+    assert max(one.minutes for one in hour.strength.sessions) > lifting(90)
+    for done in (0, 10, 30):
+        plan = planned(done, aerobic_work_day_minutes=60)
+        assert [one.aerobic_min for one in plan.conditioning.sessions] == [0] * 4
+        assert all(one.minutes <= 90 for one in plan.strength.sessions)
+    # With half an hour they do not, and what is kept is what will be needed.
+    half = planned(aerobic_work_day_minutes=30)
+    assert half.conditioning.in_the_end == (20,) * 4
+    assert all(one.minutes <= 90 - 20 for one in half.strength.sessions)
+    # The stretching is kept whatever becomes of the aerobic work.
+    tight = planned(aerobic_work_day_minutes=60, tight=TWO_TIGHT)
+    assert all(one.stretches for one in tight.conditioning.sessions)
+    # With no day of its own every session of his keeps its quarter, as before.
+    assert usual.conditioning.in_the_end == (kept(90),) * 4
+
+
+def test_a_session_he_wants_no_aerobic_work_in_has_none_and_the_days_have_it() -> None:
+    first = planned(aerobic_work_day_minutes=40, aerobic_session_minutes=0)
+    # That his sessions hold none is no want of room while the days have some left.
+    assert not first.conditioning.full
+    plan = planned(30, aerobic_work_day_minutes=40, aerobic_session_minutes=0)
+    assert [one.aerobic_min for one in plan.conditioning.sessions] == [0] * 4
+    assert [one.aerobic_min for one in plan.conditioning.days] == [40] * 3
+    assert plan.conditioning.full
+    assert plan.conditioning.held_week == 120 * 7 // 8
+
+
+def test_he_can_say_on_how_many_days_he_wants_it() -> None:
+    two = planned(30, aerobic_work_day_minutes=30, aerobic_days=2)
+    assert [one.day for one in two.conditioning.days] == [1, 2]
+    # The days left over are his own wish, so none is told as kept for rest.
+    assert two.conditioning.own.rest == 0
+    assert planned(30, aerobic_work_day_minutes=30).conditioning.own.rest == 1
+    # More days than the rule leaves are no more days.
+    many = planned(30, aerobic_work_day_minutes=30, aerobic_days=9)
+    assert many == planned(30, aerobic_work_day_minutes=30)
+    assert many.conditioning.own.rest == 1
+    # What is told as left for rest is every day that has nothing, and not how many more
+    # he gave minutes for. Here he gave them for all but one of the days with no session.
+    month = own_days(dict.fromkeys(range(23), 30), lifts=range(24, 28), cycle_days=28)
+    assert len(month.rooms) == 20
+    assert month.rest == 28 - 4 - 20 == 4
+
+
+def test_a_cycle_with_one_day_left_keeps_it_for_rest() -> None:
+    week = Cycle(work_days=5, off_days=2, first_work_day=MONDAY)
+    six = planned(
+        30,
+        cycle=week,
+        work_day_minutes=60,
+        training_days=6,
+        aerobic_work_day_minutes=30,
+        aerobic_off_day_minutes=30,
+    )
+    assert len(six.placement.days) == 6
+    assert six.conditioning.days == ()
+    assert six.conditioning.own.rest == 1
+    # And where every day he gave minutes for holds a session, there is nowhere to put it
+    # and nothing that was kept.
+    full = planned(aerobic_off_day_minutes=45)
+    assert full.conditioning.days == ()
+    assert full.conditioning.own == own_days({}, lifts=(4, 5, 6, 7), cycle_days=8)
+    assert full.conditioning.own.rest == 0
+
+
+def test_with_no_session_at_all_there_is_no_plan_of_aerobic_work_alone() -> None:
+    idle = planned(off_day_minutes=10, aerobic_work_day_minutes=30)
+    assert idle.strength.sessions == ()
+    assert idle.conditioning.days == ()
+
+
+def test_very_little_is_given_to_as_many_places_as_it_is_worth() -> None:
+    # Ten minutes a week are eleven in eight days: two blocks of five, and not four of
+    # two, which were none.
+    little = following(FOUR_OF_90, cycle_days=8, now_a_week=10)
+    assert [one.aerobic_min for one in little.sessions] == [5, 5, 0, 0]
+    # On a day of its own they are one block, shorter than such a day usually has.
+    apart = planned(aerobic_week_minutes=10, aerobic_work_day_minutes=30)
+    assert apart.conditioning.days == (OwnDay(2, 11),)
+    assert [one.aerobic_min for one in apart.conditioning.sessions] == [0] * 4
+
+
+def test_no_way_of_doing_it_is_offered_that_loads_what_hurts_and_one_always_is() -> None:
+    assert ways() == tuple(Way)
+    assert ways([Area.NECK]) == tuple(Way)
+    for area in (Area.KNEE, Area.ANKLE, Area.HIP, Area.LOWER_BACK):
+        assert Way.RUN not in ways([area])
+    assert Way.ROW not in ways([Area.SHOULDER])
+    assert Way.WALK not in ways([Area.ANKLE])
+    assert ways([Area.KNEE]) == (Way.WALK, Way.BIKE, Way.ELLIPTICAL)
+    # More that hurts never brings a way back, and with everything sore one is left.
+    for area in Area:
+        assert set(ways(list(Area))) <= set(ways([area]))
+    assert ways(list(Area)) == (Way.BIKE,)

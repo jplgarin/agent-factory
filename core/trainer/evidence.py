@@ -174,12 +174,15 @@ SOURCES: dict[str, Source] = {
         ),
         url="https://www.unm.edu/~lkravitz/Article%20folder/ACSMGuidelinesUNM.pdf",
         says=(
-            "Raise aerobic duration, frequency and intensity gradually; no figure is"
-            " given. Stretch 2 to 3 days a week or more, holding 10 to 30 seconds, 60"
-            " seconds in all per muscle group. Agility, balance and coordination work 2"
-            " to 3 days a week; the best dose is not known."
+            "Moderate aerobic work on 5 days a week or more, 30 to 60 minutes each. Raise"
+            " its duration, frequency and intensity gradually; no figure is given. Stretch 2"
+            " to 3 days a week or more, holding 10 to 30 seconds, 60 seconds in all per"
+            " muscle group. Agility, balance and coordination work 2 to 3 days a week; the"
+            " best dose is not known."
         ),
         read_as=ReadAs.SUMMARY,
+        # Read again for how often and how long.
+        read_on=date(2027, 1, 1),
     ),
     "milanovic_2015": Source(
         citation=(
@@ -218,13 +221,85 @@ SOURCES: dict[str, Source] = {
             " function: an updated systematic review and meta-analysis. Sports Medicine,"
             " 52, 601-612."
         ),
-        url="https://researchonline.jcu.edu.au/71546/",
+        url=(
+            "https://researchonline.jcu.edu.au/71546/1/"
+            "Schumann2021_Article_CompatibilityOfConcurrentAerob.pdf"
+        ),
         says=(
             "43 studies. Adding aerobic training to strength training did not reduce"
-            " maximal strength or size. It reduced explosive strength when both were done"
-            " in one session, and not when they were 3 hours or more apart."
+            " maximal strength or size, whatever its kind and however often. It reduced"
+            " explosive strength when both were done in one session, and not when they were"
+            " 3 hours or more apart."
         ),
-        read_as=ReadAs.ABSTRACT,
+        read_as=ReadAs.FULL_TEXT,
+        read_on=date(2027, 1, 1),
+    ),
+    "petre_2021": Source(
+        citation=(
+            "Petré, H., Hemmingsson, E., Rosdahl, H., & Psilander, N. (2021). Development of"
+            " maximal dynamic strength during concurrent resistance and endurance training"
+            " in untrained, moderately trained, and trained individuals: a systematic review"
+            " and meta-analysis. Sports Medicine, 51(5), 991-1010."
+            " https://doi.org/10.1007/s40279-021-01426-9"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC8053170",
+        says=(
+            "27 studies, 750 people. Endurance training took a little from the strength of"
+            " the legs in trained people, and only when it was done within 20 minutes of the"
+            " lifting, not when the two were more than 2 hours apart. In people who were"
+            " untrained or moderately trained no difference was found either way. Its"
+            " authors say that the result for one session leans on a single study."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+        read_on=date(2027, 1, 1),
+    ),
+    "huiberts_2024": Source(
+        citation=(
+            "Huiberts, R. O., Wüst, R. C. I., & van der Zwaard, S. (2024). Concurrent"
+            " strength and endurance training: a systematic review and meta-analysis on the"
+            " impact of sex and training status. Sports Medicine, 54(2), 485-503."
+            " https://doi.org/10.1007/s40279-023-01943-9"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC10933151",
+        says=(
+            "59 studies, 1,346 people. Training both gave men a smaller gain in the strength"
+            " of the legs than strength training alone, and women no smaller a gain. It took"
+            " nothing from the strength of the upper body. There was too little on muscle"
+            " size to say."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+        read_on=date(2027, 1, 1),
+    ),
+    "lundberg_2022": Source(
+        citation=(
+            "Lundberg, T. R., Feuerbacher, J. F., Sünkeler, M., & Schumann, M. (2022). The"
+            " effects of concurrent aerobic and strength training on muscle fiber"
+            " hypertrophy: a systematic review and meta-analysis. Sports Medicine, 52(10),"
+            " 2391-2403. https://doi.org/10.1007/s40279-022-01688-x"
+        ),
+        url="https://pmc.ncbi.nlm.nih.gov/articles/PMC9474354",
+        says=(
+            "15 studies, 300 people. Muscle fibres grew a little less with aerobic training"
+            " added. In the three studies that used running the slow fibres grew clearly"
+            " less, and in the twelve that used cycling they did not. Its authors ask for"
+            " caution with a result that rests on three studies."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+        read_on=date(2027, 1, 1),
+    ),
+    "cdc_2025": Source(
+        citation=(
+            "Centers for Disease Control and Prevention (2025). How to measure physical"
+            " activity intensity. Reviewed on 4 December 2025."
+        ),
+        url="https://www.cdc.gov/physical-activity-basics/measuring/",
+        says=(
+            "At a moderate effort a person can talk and cannot sing, and it is a 5 or 6 on a"
+            " scale from 0 to 10. Brisk walking and cycling on the flat under 10 miles an"
+            " hour are given as moderate, and jogging or running as vigorous."
+        ),
+        read_as=ReadAs.FULL_TEXT,
+        read_on=date(2027, 1, 1),
     ),
     "ingram_2025": Source(
         citation=(
@@ -413,12 +488,37 @@ RULES: dict[str, Rule] = {
     ),
     "aerobic_effort": Rule(
         does="Aerobic work is asked for at a moderate effort, told to him as 5 or 6 out"
-        " of 10 of how hard it feels. A block of any length counts toward the week.",
-        sources=("who_2020",),
+        " of 10 of how hard it feels and, on a day of its own, as being able to talk and"
+        " not to sing. A block of any length counts toward the week.",
+        sources=("who_2020", "cdc_2025"),
+    ),
+    "aerobic_days": Rule(
+        does="A day with no lifting is a day of rest until he says how many aerobic minutes"
+        " he can do on one. Then the aerobic work goes there first, on as many days as can"
+        " have 20 minutes each, and what they do not hold follows the lifting. One day in"
+        " seven is left with nothing, and one of every cycle at least. The days are the ones"
+        " that leave the fewest days running with something to do, and then the ones longest"
+        " after the last lifting.",
+        sources=("petre_2021", "schumann_2022", "garber_2011"),
+        ours="That those days go first is ours. What the sources found against one session"
+        " for both is for trained people and for explosive strength: for the rest it made no"
+        " difference. The 20 minutes, under the 30 the source gives because he starts from"
+        " little, the day of rest, and which days they are, are ours too.",
+    ),
+    "aerobic_ways": Rule(
+        does="He chooses how he does his aerobic work, and the ways that ask the most of a"
+        " part that hurts are not offered. Walking briskly and cycling are named first and"
+        " running last.",
+        sources=("cdc_2025", "lundberg_2022"),
+        ours="Which way is left out for which sore part is a cautious list of ours, and so is"
+        " telling somebody who has not run in a month to take turns with walking. Running"
+        " goes last because the source gives it as vigorous, and because of three studies"
+        " that are few.",
     ),
     "session_share": Rule(
         does="A quarter of the minutes of a session is kept for what follows the"
-        " lifting. Stretching takes at most a quarter of that, and aerobic work has the"
+        " lifting, or less where the aerobic work will never need all of it. Stretching"
+        " takes at most a quarter of that, and aerobic work has the"
         " rest. A session too short to give a quarter up is all lifting, and no aerobic"
         " block is shorter than 5 minutes. Where the lifting cannot be cut to its share,"
         " what follows gives way to it. He can say how many aerobic minutes he wants in a"
@@ -430,8 +530,12 @@ RULES: dict[str, Rule] = {
     "concurrent": Rule(
         does="Aerobic work is not put in the same session as jumps and agility. With"
         " strength it may share a session, after the lifting.",
-        sources=("schumann_2022",),
-        ours="Lifting first when the two share a session.",
+        sources=("schumann_2022", "petre_2021", "huiberts_2024", "lundberg_2022"),
+        ours="Lifting first when the two share a session. The sources do not agree on what"
+        " aerobic work takes from the lifting: nothing from strength or size in the first, a"
+        " little from the legs of trained people in the second and of men in the third, and"
+        " a little from the size of the fibres in the fourth. It is planned all the same,"
+        " because what is advised for health asks for both.",
     ),
     "stretching": Rule(
         does="Static stretching rises to 8 minutes a week for each muscle that needs it,"

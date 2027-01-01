@@ -23,10 +23,12 @@ from core.domain.task import RunStatus
 from core.messaging.inbound import MAX_TEXT_CHARS, clean
 from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
+from core.trainer.conditioning import SHORTEST_BLOCK_MIN
 from core.trainer.exercises import LIBRARY, Exercise
 from core.trainer.log import MAX_EXERCISES_REPORTED, Done, done
 from core.trainer.measures import Measure, Measurement, measurement
 from core.trainer.models import (
+    MAX_AEROBIC_DAYS,
     MAX_AEROBIC_WEEK_MIN,
     MAX_BLOCK_DAYS,
     MAX_FOCUS,
@@ -93,6 +95,8 @@ class Unclear(StrEnum):
     MEASURE = "measure"
     EQUIPMENT = "equipment"
     GOAL = "goal"
+    # How much aerobic work he wants, where he gives no minutes or not what they are for.
+    AEROBIC = "aerobic"
     # Sets he did, where the exercise or a number of them is not clear.
     SETS = "sets"
     # A day he cannot train on, where which one is not clear or there are several.
@@ -106,6 +110,7 @@ class ProfileUnclear(StrEnum):
     SHIFTS = "shifts"
     EQUIPMENT = "equipment"
     GOAL = "goal"
+    AEROBIC = "aerobic"
 
 
 class DayUnclear(StrEnum):
@@ -149,6 +154,28 @@ class ShiftsRead(_Read):
     off_days: int
 
 
+class AerobicKind(StrEnum):
+    """What a figure he gives of aerobic work is."""
+
+    # The minutes he does in a week now.
+    WEEK_NOW = "week_now"
+    # The most minutes he wants in a session.
+    SESSION = "session"
+    # The most minutes he can do on a day of work, or on a day off, with no lifting.
+    WORK_DAY = "work_day"
+    OFF_DAY = "off_day"
+    # On how many days with no lifting he wants it.
+    DAYS = "days"
+
+
+class AerobicRead(_Read):
+    """One figure of aerobic work. A list of them and not a field for each, because what
+    the provider finds dearest in a form is a field that may be empty."""
+
+    kind: AerobicKind
+    value: int
+
+
 class ProfileRead(_Read):
     goal: Goal | None
     experience: Experience | None
@@ -166,8 +193,7 @@ class ProfileRead(_Read):
     routine: RoutineRead
     focus_add: tuple[Muscle, ...]
     focus_remove: tuple[Muscle, ...]
-    aerobic_week_minutes: int | None
-    aerobic_session_minutes: int | None
+    aerobic: tuple[AerobicRead, ...]
     tight_add: tuple[Tight, ...]
     tight_remove: tuple[Tight, ...]
 
@@ -312,6 +338,42 @@ def _limits(read: Sequence[LimitationRead]) -> tuple[Limitation, ...]:
     return tuple(dict.fromkeys(taken))[:MAX_LIMITATIONS]
 
 
+# Each figure of aerobic work: what it is kept as, which is also the topic it is told back
+# by, and the most it can be.
+_AEROBIC: dict[AerobicKind, tuple[Topic, int]] = {
+    AerobicKind.WEEK_NOW: (Topic.AEROBIC, MAX_AEROBIC_WEEK_MIN),
+    AerobicKind.SESSION: (Topic.AEROBIC_SESSION, MAX_MINUTES),
+    AerobicKind.WORK_DAY: (Topic.AEROBIC_WORK_DAY, MAX_MINUTES),
+    AerobicKind.OFF_DAY: (Topic.AEROBIC_OFF_DAY, MAX_MINUTES),
+    AerobicKind.DAYS: (Topic.AEROBIC_DAYS, MAX_AEROBIC_DAYS),
+}
+_ON_A_DAY = (Topic.AEROBIC_WORK_DAY, Topic.AEROBIC_OFF_DAY)
+
+
+def _aerobic(read: Sequence[AerobicRead]) -> tuple[dict[str, int], list[Topic]]:
+    """What he says of aerobic work, each figure checked, and the topics of the ones that
+    cannot be right: too many, fewer minutes than a day of its own is worth, or two
+    figures for one thing."""
+    figures: dict[AerobicKind, set[int]] = {}
+    for one in read:
+        figures.setdefault(one.kind, set()).add(one.value)
+    taken: dict[str, int] = {}
+    unlikely: list[Topic] = []
+    for kind, said in figures.items():
+        topic, most = _AEROBIC[kind]
+        value = min(said)
+        short = topic in _ON_A_DAY and 0 < value < SHORTEST_BLOCK_MIN
+        if len(said) > 1 or short or not 0 <= value <= most:
+            unlikely.append(topic)
+        elif topic is Topic.AEROBIC_DAYS and value == 0:
+            # On no day is no minutes on any, and is kept as that: minutes he gives later
+            # are then all it takes to have such a day again.
+            taken |= dict.fromkeys(_ON_A_DAY, 0)
+        else:
+            taken[topic] = value
+    return taken, unlikely
+
+
 def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[Topic]]:
     doubtful: list[Topic] = []
 
@@ -359,16 +421,12 @@ def _patch(read: ProfileRead, today: date) -> tuple[ProfilePatch | None, list[To
         routine=_ROUTINES.get(read.routine),
         focus_add=focus,
         focus_remove=tuple(dict.fromkeys(read.focus_remove)),
-        aerobic_week_minutes=within(
-            read.aerobic_week_minutes, 0, MAX_AEROBIC_WEEK_MIN, Topic.AEROBIC
-        ),
-        aerobic_session_minutes=within(
-            read.aerobic_session_minutes, 0, MAX_MINUTES, Topic.AEROBIC_SESSION
-        ),
         tight_add=tight,
         tight_remove=tuple(dict.fromkeys(read.tight_remove)),
     )
-    return (None if patch == ProfilePatch() else patch), doubtful
+    aerobic, unlikely = _aerobic(read.aerobic)
+    patch = patch.model_copy(update=aerobic)
+    return (None if patch == ProfilePatch() else patch), [*doubtful, *unlikely]
 
 
 def understood(read: TrainerRead, *, today: date) -> Understood:
@@ -513,11 +571,16 @@ def profile_brief(
             " elsewhere: leave them out, and do not put them in unclear.",
             _ALARM,
             "profile.goal: what he wants from training. recomposition is losing fat and"
-            " gaining muscle at once. fitness is general health and being in shape."
-            " profile.aerobic_week_minutes: the minutes of aerobic work (running, cycling,"
-            " swimming, brisk walking) he does in a week now, and only if he gives the"
-            " figure. Zero if he says he does none. profile.aerobic_session_minutes: the"
-            " aerobic minutes he asks to have in one session of his. Zero if he wants none.",
+            " gaining muscle at once. fitness is general health and being in shape.",
+            "profile.aerobic: each figure he gives of aerobic work (running, cycling,"
+            " swimming, brisk walking), with its kind. week_now: the minutes he does in a"
+            " week now. session: the minutes he asks to have in one session. Zero if he says"
+            " he does none, or wants none. If he asks for aerobic work and gives no figure,"
+            " put aerobic in unclear.",
+            "Kinds of profile.aerobic on days with no lifting. work_day: the minutes he can"
+            " or wants to do on a day of work. off_day: on a day off. If he does not say"
+            " which kind of day, both. days: on how many of them he wants it. Minutes of"
+            " aerobic work alone are never work_day_minutes or off_day_minutes.",
             "profile.experience: how used he is to training with weights, only if he says"
             " it. profile.height_cm: his height in centimetres, only if he gives it. It is"
             " the one measure of his body that this form holds.",

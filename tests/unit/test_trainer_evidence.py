@@ -12,7 +12,7 @@ from core.trainer.models import Area, Equipment
 
 # The days on which sources were read. One read later, or read again for something
 # more, is dated when it was last read.
-READ_DAYS = {READ_ON, date(2026, 12, 26), date(2026, 12, 27)}
+READ_DAYS = {READ_ON, date(2026, 12, 26), date(2026, 12, 27), date(2027, 1, 1)}
 
 
 def test_every_rule_names_sources_that_are_here_or_says_it_is_ours() -> None:
@@ -77,6 +77,21 @@ def test_the_weakest_ground_is_said_in_the_rule_itself() -> None:
     assert SOURCES["who_2020"].read_on == date(2026, 12, 27)
     assert SOURCES["who_2020"].read_as is ReadAs.FULL_TEXT
     assert "5 or 6" in SOURCES["who_2020"].says
+
+
+def test_what_aerobic_work_may_take_from_the_lifting_is_said_with_every_source_read_on_it() -> None:
+    """Some of the sources found nothing and some found a little. The rule names them all
+    and says that they do not agree, and the two that put aerobic work on days of its own
+    say for whom it was found to matter."""
+    both = RULES["concurrent"]
+    assert set(both.sources) == {"schumann_2022", "petre_2021", "huiberts_2024", "lundberg_2022"}
+    assert "do not agree" in both.ours
+    apart = RULES["aerobic_days"]
+    assert {"petre_2021", "schumann_2022"} < set(apart.sources)
+    assert "for the rest it made no difference" in apart.ours
+    # Nothing says that a day of rest or its number comes from a source.
+    assert "the day of rest" in apart.ours
+    assert "trained people" in SOURCES["petre_2021"].says
 
 
 def test_the_library_holds_together() -> None:
