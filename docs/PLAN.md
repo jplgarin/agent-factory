@@ -329,8 +329,11 @@ What M8 leaves for later, each its own decision and not a to-do:
   one line of his own words at a time, checked by code and kept sealed. He keeps a line
   and takes one back from his terminal, and sees them there or by a word to the bot. A
   worker changes it only under an order the gateway's role wrote, as it sends a draft.
-  **No agent reads it yet.** Next: the agents that read and write his mail are given the
-  lines of their areas ([BRAIN.md](BRAIN.md#what-comes-next)).
+  **The two agents of his mail are given the lines of their areas**, with their
+  instructions and never with the message, and the record of a run names them
+  ([BRAIN.md](BRAIN.md#what-an-agent-is-given)). Not yet run: the attacks that ask the
+  writer for his lines, on the real model. Next: the other three areas
+  ([BRAIN.md](BRAIN.md#what-comes-next)).
 - ~~**Reading what the owner writes.**~~ **BUILT** for Telegram
   ([CONVERSATION.md](CONVERSATION.md), [ADR 0008](adr/0008-listening-to-the-owner.md)):
   the worker asks by long polling, so it takes no public endpoint. Only the owner's own

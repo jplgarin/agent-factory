@@ -160,6 +160,7 @@ Blocks, in this order (SPEC 4.3):
 | `system_prompt` | The agent's prompt file, unchanged. | Error |
 | `profile` | Name, role, languages, time zone and facts. For an agent whose spec says `owner_data: name`: name, languages and time zone only. | Error |
 | `preferences` | Style settings and standing rules. | Error |
+| `brain` | The lines the owner kept in his brain for this agent's work, under words that say whose they are ([BRAIN.md](BRAIN.md#what-an-agent-is-given)). Empty for an agent with no area. | Error |
 | `memory` | Recalled items, then summaries of earlier related runs. | Lowest-ranked entries are dropped |
 | `task_brief` | The typed brief as JSON. | Error |
 | `tools` | Name, description and input schema of each tool. | Error |
@@ -212,6 +213,7 @@ IDs and hashes only, never content:
     "preferences": {"path": "spaces/personal/preferences.yaml", "sha256": "..."}
   },
   "owner_data": "full",
+  "brain": [{"id": "...", "kind": "preference", "sha256": "..."}],
   "memories": [{"id": "...", "sha256": "...", "trust": "trusted"}],
   "episodes": [{"id": "...", "sha256": "...", "trust": "trusted"}],
   "dropped_memories": ["..."],
@@ -220,7 +222,7 @@ IDs and hashes only, never content:
 }
 ```
 
-`context_sha256` covers the text of the six blocks. `sources` holds the hash of each file's bytes,
+`context_sha256` covers the text of the seven blocks. `sources` holds the hash of each file's bytes,
 so a run states which version of the prompt, profile and preferences it used.
 
 `owner_data` says how much of the owner the agent was shown, and comes from the agent's spec.
@@ -233,9 +235,9 @@ builds a context without deciding. Today the writer of replies is the one agent 
 ## Profile, preferences and prompts
 
 What the owner tells his agents to keep in mind is moving out of these files and into
-the brain, a line at a time ([BRAIN.md](BRAIN.md)). The first delivery of it keeps and
-shows his lines and gives them to no agent, so everything below is still how an agent is
-told who he is.
+the brain, a line at a time ([BRAIN.md](BRAIN.md)). The agents of his mail are given the
+lines of their areas already. These files are still read, by every agent, as described
+below.
 
 These are files in the private configuration directory (`AF_CONFIG_DIR`), read each time a context
 is built and never copied into the database, so there is one source of truth (PLAN G15).

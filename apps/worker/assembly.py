@@ -356,6 +356,7 @@ def build_activities(
     catalog: Catalog,
     engine: AsyncEngine,
     tools: ToolExecutor | None = None,
+    brain: BrainActivities | None = None,
 ) -> RunActivities:
     models_dir = settings.embedding_models_dir
     return RunActivities(
@@ -367,6 +368,7 @@ def build_activities(
         embedder=LazyEmbeddings(
             DEFAULT_MODEL, lambda: FastembedProvider(DEFAULT_MODEL, models_dir=models_dir)
         ),
+        brain=brain,
     )
 
 

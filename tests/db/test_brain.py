@@ -723,7 +723,7 @@ async def test_the_bot_shows_his_brain_and_writes_none_of_it_down(
             "Tu cerebro: 2 anotaciones.",
             "1. Trabajo a turnos (sobre ti; correo)",
             f"2. {SIGNS} (preferencia; redacción de correos)",
-            words.NOT_USED_YET,
+            words.READ_TODAY,
         ),
         private=True,
     )
@@ -740,4 +740,4 @@ async def test_the_bot_says_so_where_there_is_no_brain(engine: AsyncEngine) -> N
     no_key = await answers(engine, brain(engine, key=False)).to(Command.BRAIN)
     assert no_key == Reply(lines=words.NO_KEY)
     empty = await answers(engine, brain(engine)).to(Command.BRAIN)
-    assert empty == Reply(lines=(*words.EMPTY, words.NOT_USED_YET), private=True)
+    assert empty == Reply(lines=(*words.EMPTY, words.READ_TODAY), private=True)

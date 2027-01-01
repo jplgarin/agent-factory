@@ -8,7 +8,7 @@ between them are his: each is one line he typed himself, which passed the rules
 import textwrap
 from collections.abc import Sequence
 
-from core.brain.models import Area, Entry, Kind
+from core.brain.models import READ_BY_AGENTS, Area, Entry, Kind
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES
 
 KINDS: dict[Kind, str] = {Kind.ABOUT: "sobre ti", Kind.PREFERENCE: "preferencia"}
@@ -30,8 +30,13 @@ EMPTY = (
     "Se guarda desde tu terminal. Por ejemplo:",
     'af brain add preference "Respuestas cortas, sin emojis" --area mail_writing',
 )
-# Said for as long as it is true: the entries are kept and shown, and nothing reads them.
-NOT_USED_YET = "Todavía no lo usa ningún agente: por ahora se guarda y se enseña."
+# Said for as long as it is true: which areas an agent is given today. A line for any
+# other area is kept and shown, and nothing reads it yet.
+READ_TODAY = (
+    "Hoy lo leen los agentes de: "
+    + ", ".join(AREAS[area] for area in Area if area in READ_BY_AGENTS)
+    + ". Lo de las demás áreas se guarda y aún no se lee."
+)
 TERMINAL = "af brain"
 # In the place of a line that did not open with the keys the worker holds.
 SEALED = "[no se puede abrir con la clave de este espacio]"
@@ -53,7 +58,7 @@ def shown_lines(entries: Sequence[Entry]) -> tuple[str, ...]:
     """His brain as one message: how many entries there are and as many of the latest
     as fit, each under the number `af brain` gives it. The entries come oldest first."""
     if not entries:
-        return (*EMPTY, NOT_USED_YET)
+        return (*EMPTY, READ_TODAY)
     # A first line, and at the end the one about the rest and the one about its use.
     room = MAX_REPLY_LINES - 3
     shown: list[list[str]] = []
@@ -69,4 +74,4 @@ def shown_lines(entries: Sequence[Entry]) -> tuple[str, ...]:
         before = "La anterior" if left == 1 else f"Las {left} anteriores"
         rest = (f"{before}, en tu terminal: {TERMINAL}",)
     body = tuple(line for lines in shown for line in lines)
-    return (f"Tu cerebro: {_count(len(entries))}.", *body, *rest, NOT_USED_YET)
+    return (f"Tu cerebro: {_count(len(entries))}.", *body, *rest, READ_TODAY)

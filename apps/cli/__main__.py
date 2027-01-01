@@ -67,6 +67,7 @@ from core.brain.models import (
     MAX_ACTIVE_PER_AREA,
     MAX_TEXT_CHARS,
     MAX_WHY_CHARS,
+    READ_BY_AGENTS,
     TOLD_ABOUT_HIM,
     Area,
     Kind,
@@ -1602,7 +1603,26 @@ def _merge_applications(
     return http.post("/jobs/merge?apply=true", headers=headers, timeout=TIMEOUT_S)
 
 
-_BRAIN_NOT_USED = "No agent reads them yet: for now they are kept and shown."
+_BRAIN_READ = {area.value for area in READ_BY_AGENTS}
+_BRAIN_READ_TODAY = (
+    "Read today by the agents of: "
+    + ", ".join(area.value for area in Area if area in READ_BY_AGENTS)
+    + ". What you keep for the other areas is not read yet."
+)
+
+
+def _brain_reach(areas: list[str]) -> str:
+    """Whether a line for these areas reaches an agent today, said for the owner."""
+    read = [area for area in areas if area in _BRAIN_READ]
+    unread = [area for area in areas if area not in _BRAIN_READ]
+    said = []
+    if read:
+        said.append(f"The agents of {', '.join(read)} are given it from their next run.")
+    if unread:
+        said.append(f"No agent reads {', '.join(unread)} yet.")
+    return " ".join(said)
+
+
 _BRAIN_PROBLEMS = {
     "empty": "it is empty",
     "too_long": f"it is longer than {MAX_TEXT_CHARS} characters",
@@ -1644,9 +1664,11 @@ def _brain_entry_lines(entry: dict[str, Any]) -> list[str]:
     """One entry: your line, then what it is and what it is for."""
     text = entry.get("text")
     shown = "(it does not open with the keys this worker holds)" if text is None else text
+    unread = "" if _BRAIN_READ.intersection(entry["areas"]) else "; no agent reads it yet"
     lines = [
         f"{entry['number']:>3}. {_visible(shown)}",
-        f"     {entry['kind']}; for {', '.join(entry['areas'])}; kept {entry['kept_at'][:10]}",
+        f"     {entry['kind']}; for {', '.join(entry['areas'])};"
+        f" kept {entry['kept_at'][:10]}{unread}",
     ]
     if entry.get("why"):
         lines.append(f"     why: {_visible(entry['why'])}")
@@ -1663,7 +1685,7 @@ def _brain_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
             f'  af --space {args.space} brain add preference "..." --area mail_writing',
         ]
     count = "1 entry" if len(entries) == 1 else f"{len(entries)} entries"
-    lines = [f"Your brain: {count}. {_BRAIN_NOT_USED}"]
+    lines = [f"Your brain: {count}.", _BRAIN_READ_TODAY]
     for entry in entries:
         lines += _brain_entry_lines(entry)
     return lines
@@ -1673,7 +1695,7 @@ def _kept_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
     """What came of giving the brain one line."""
     outcome = answer["outcome"]
     if outcome == "kept":
-        return [f"Kept as entry {answer['number']}. {_BRAIN_NOT_USED}"]
+        return [f"Kept as entry {answer['number']}. {_brain_reach(args.area)}"]
     if outcome == "refused":
         return ["Not kept:"] + [
             f"- {_BRAIN_PROBLEMS.get(problem) or problem}" for problem in answer["problems"]

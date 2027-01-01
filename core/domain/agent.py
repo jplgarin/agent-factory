@@ -6,6 +6,7 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from core.brain.models import TOLD_ABOUT_HIM, Area
 from core.domain.budget import Budget
 from core.domain.space import Space
 
@@ -38,6 +39,20 @@ class OwnerData(StrEnum):
     NAME = "name"
 
 
+def _check_brain_areas(areas: tuple[Area, ...], owner_data: OwnerData) -> None:
+    """An area takes facts about the owner only if its agents are shown his profile. So
+    an agent that is shown his name alone cannot be the agent of such an area."""
+    if len(set(areas)) != len(areas):
+        raise ValueError("brain_areas must not repeat")
+    if owner_data is OwnerData.NAME:
+        wrong = sorted(area.value for area in areas if area in TOLD_ABOUT_HIM)
+        if wrong:
+            raise ValueError(
+                f"brain_areas {', '.join(wrong)} take facts about the owner, and an agent"
+                " with owner_data name is given none"
+            )
+
+
 class AgentSpec(BaseModel):
     """Declarative agent definition. One spec may run as one instance per listed space."""
 
@@ -61,6 +76,9 @@ class AgentSpec(BaseModel):
     can_delegate_to: tuple[str, ...] = ()
     max_delegation_depth: int = Field(default=2, ge=0, le=5)
     owner_data: OwnerData = OwnerData.FULL
+    # The work it does, as the owner's brain names it (docs/BRAIN.md). It is given the
+    # lines he kept for these areas, and no others. None means it is given none.
+    brain_areas: tuple[Area, ...] = ()
 
     @field_validator("spaces")
     @classmethod
@@ -81,6 +99,11 @@ class AgentSpec(BaseModel):
     def _no_self_delegation(self) -> Self:
         if self.id in self.can_delegate_to:
             raise ValueError("an agent cannot delegate to itself")
+        return self
+
+    @model_validator(mode="after")
+    def _areas_fit_what_it_is_shown(self) -> Self:
+        _check_brain_areas(self.brain_areas, self.owner_data)
         return self
 
     def instance_id(self, space: Space) -> str:
@@ -110,6 +133,7 @@ class AgentSpec(BaseModel):
             can_delegate_to=tuple(instance_id(agent, space) for agent in self.can_delegate_to),
             max_delegation_depth=self.max_delegation_depth,
             owner_data=self.owner_data,
+            brain_areas=self.brain_areas,
         )
 
 
@@ -131,6 +155,7 @@ class AgentInstance(BaseModel):
     can_delegate_to: tuple[str, ...] = ()
     max_delegation_depth: int = Field(default=2, ge=0, le=5)
     owner_data: OwnerData = OwnerData.FULL
+    brain_areas: tuple[Area, ...] = ()
 
     @model_validator(mode="after")
     def _one_space(self) -> Self:
@@ -142,4 +167,5 @@ class AgentInstance(BaseModel):
                 raise ValueError("an agent delegates only inside its own space")
         if len(set(self.tools)) != len(self.tools):
             raise ValueError("tools must not repeat")
+        _check_brain_areas(self.brain_areas, self.owner_data)
         return self

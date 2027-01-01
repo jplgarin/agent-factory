@@ -4,7 +4,7 @@
 id: email
 description: Sorts one email message - category, priority, whether it needs a reply, a short summary.
 spaces: [personal, synaption]
-version: 0.1.0
+version: 0.2.0
 model: claude-haiku-5-5
 # Relative to the space's folder in the private configuration (config.example/README.md).
 system_prompt_path: prompts/email.md
@@ -19,3 +19,7 @@ budgets:
   timeout_s: 120
 can_delegate_to: []
 max_delegation_depth: 0
+# It is given the lines the owner kept in his brain for sorting his mail, facts about him
+# and how he wants it done (docs/BRAIN.md). They tell it how to judge a message. They
+# give it no tool: it still holds none.
+brain_areas: [mail]

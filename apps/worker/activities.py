@@ -49,6 +49,7 @@ from apps.worker.messages import (
     ToolCall,
 )
 from core.audit.chain import AuditEventDraft, AuditEventType, canonical_json
+from core.brain.models import Entry
 from core.context.builder import (
     BuiltContext,
     ContextBudget,
@@ -93,8 +94,16 @@ log = structlog.get_logger(__name__)
 
 # How much of each part of the context an agent may be given, in estimated tokens. A brief
 # of the largest size `TaskBrief` allows fits.
+# The owner's lines are never cut, so their part holds the most one area can stand: 40
+# lines of 280 characters of four bytes each. Lines in plain Spanish take a quarter of it.
 CONTEXT_BUDGET = ContextBudget(
-    system_prompt=6000, profile=1500, preferences=1500, memory=3000, task_brief=20_000, tools=8000
+    system_prompt=6000,
+    profile=1500,
+    preferences=1500,
+    brain=16_000,
+    memory=3000,
+    task_brief=20_000,
+    tools=8000,
 )
 MEMORY_LIMIT = 8
 EPISODE_LIMIT = 5
@@ -112,6 +121,12 @@ class ContextSource(Protocol):
     and the agent's system prompt."""
 
     def load(self, space: Space, agent: AgentInstance) -> tuple[SpaceConfig, SystemPrompt]: ...
+
+
+class BrainLines(Protocol):
+    """Where the owner's lines for an agent come from (docs/BRAIN.md)."""
+
+    async def given(self, agent: AgentInstance) -> tuple[Entry, ...]: ...
 
 
 class ConfigDirContexts:
@@ -177,6 +192,7 @@ class RunActivities:
         embedder: EmbeddingProvider,
         channel: ApprovalChannel | None = None,
         context_budget: ContextBudget = CONTEXT_BUDGET,
+        brain: BrainLines | None = None,
     ) -> None:
         self._catalog = catalog
         self._engine = engine
@@ -186,6 +202,8 @@ class RunActivities:
         self._embedder = embedder
         self._channel: ApprovalChannel = channel or LogChannel()
         self._context_budget = context_budget
+        # The owner's brain. Without one an agent is given no line of it.
+        self._brain = brain
 
     def all(self) -> Sequence[Callable[..., Any]]:
         return [
@@ -286,6 +304,7 @@ class RunActivities:
             raise _RefusedError("config_error") from None
         try:
             memories, episodes = await self._recall(call, agent)
+            lines = () if self._brain is None else await self._brain.given(agent)
             context = build_context(
                 ContextRequest(
                     space=request.space,
@@ -297,6 +316,7 @@ class RunActivities:
                     owner_data=agent.owner_data,
                     preferences=config.preferences,
                     preferences_source=config.preferences_source,
+                    brain=lines,
                     memories=tuple(memories),
                     episodes=tuple(episodes),
                     task_brief=request.brief,

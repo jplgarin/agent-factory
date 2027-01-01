@@ -132,7 +132,7 @@ async def run(settings: WorkerSettings) -> None:
     worker = build_worker(
         client,
         space,
-        build_activities(settings, catalog, engine, tools),
+        build_activities(settings, catalog, engine, tools, brain),
         mailbox_auth,
         mail_sync,
         build_mail_sending(settings, engine, mail),
