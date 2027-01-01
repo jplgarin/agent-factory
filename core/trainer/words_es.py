@@ -9,12 +9,20 @@ and this is the one place that language lives, so that another one is another mo
 """
 
 import textwrap
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES
-from core.trainer.conditioning import MODERATE, Conditioning, Follows
+from core.trainer.conditioning import (
+    MODERATE,
+    Conditioning,
+    Follows,
+    OwnDay,
+    OwnDays,
+    Way,
+    ways,
+)
 from core.trainer.cycle import CycleDay, DayKind
 from core.trainer.exercises import BY_ID, Exercise, Pattern
 from core.trainer.log import Day, Done, Proposal
@@ -44,10 +52,10 @@ from core.trainer.plan import (
     Split,
     StrengthPlan,
 )
-from core.trainer.planning import CyclePlan
+from core.trainer.planning import CyclePlan, own_day_minutes
 from core.trainer.profile import Said, Topic
 from core.trainer.progress import RECENT_DAYS, WEEKS, Change, Lift, Progress, WeekOf, Weight
-from core.trainer.progression import CARDIO_AIM_MIN, STRETCH_HOLD_S
+from core.trainer.progression import CARDIO_AIM_MIN, LONGEST_RUN_RISE, STRETCH_HOLD_S
 from core.trainer.reading import Unclear
 from core.trainer.schedule import SHORTEST_SESSION_MIN
 
@@ -115,6 +123,9 @@ TOPICS = {
     Topic.FOCUS: "prioridad",
     Topic.AEROBIC: "cardio que haces ahora",
     Topic.AEROBIC_SESSION: "cardio por sesión",
+    Topic.AEROBIC_WORK_DAY: "cardio en día de trabajo sin pesas",
+    Topic.AEROBIC_OFF_DAY: "cardio en día libre sin pesas",
+    Topic.AEROBIC_DAYS: "días de cardio sin pesas por ciclo",
     Topic.TIGHT: "estirar",
     Topic.MOVE: "sesión movida",
 }
@@ -178,6 +189,13 @@ TIGHT = {
     Tight.SHOULDERS: "hombros",
     Tight.LATS: "dorsales",
 }
+WAYS = {
+    Way.WALK: "andar deprisa",
+    Way.BIKE: "bici",
+    Way.ELLIPTICAL: "elíptica",
+    Way.ROW: "remo",
+    Way.RUN: "correr",
+}
 UNCLEAR = {
     Unclear.MINUTES: (
         "No me ha quedado claro cuántos minutos tienes. Dímelo así: los días libres puedo"
@@ -193,6 +211,10 @@ UNCLEAR = {
         " gimnasio completo, o tengo mancuernas y un banco."
     ),
     Unclear.GOAL: "No me ha quedado claro tu objetivo. Dímelo así: quiero ganar músculo.",
+    Unclear.AEROBIC: (
+        "No me ha quedado claro cuánto cardio quieres. Dímelo así: los días de trabajo puedo"
+        " hacer 30 minutos de cardio, o quiero 30 minutos de cardio por sesión."
+    ),
     Unclear.SETS: (
         "No me han quedado claras las series. Dímelas así: 1 80 8 8 8 7 (ejercicio de hoy,"
         " kilos y repeticiones)."
@@ -274,7 +296,8 @@ HELP: tuple[str, ...] = (
     "- sí o no: responde a un cambio que te haya consultado",
     "También puedes contarme con tus palabras tu objetivo, tu material, tus minutos, tus"
     " molestias y tus turnos, qué grupo muscular quieres mejorar, cuánto cardio haces a la"
-    " semana, qué músculo notas corto, o que hoy solo tienes 20 minutos.",
+    " semana y cuánto puedes hacer un día sin pesas, qué músculo notas corto, o que hoy solo"
+    " tienes 20 minutos.",
     "Si un día no puedes entrenar, dímelo y te propongo a cuál pasar la sesión.",
     "Si algo cambia, dímelo y el plan se ajusta solo.",
 )
@@ -326,19 +349,23 @@ def aerobic_now(count: int) -> str:
     return "nada" if count == 0 else f"{count} minutos a la semana"
 
 
-def aerobic_a_session(count: int) -> str:
+def aerobic_most(count: int) -> str:
+    """The most aerobic minutes he wants in a session, or can do on a day without one."""
     return "ninguno" if count == 0 else f"hasta {count} minutos"
 
 
-def listed(names: Sequence[str]) -> str:
+def listed(names: Sequence[str], last: str = "y") -> str:
     """Names as they are said in a row: one, two and three."""
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " y " + names[-1]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" {last} " + names[-1]
 
 
 def measured(one: Measurement) -> str:
     side = SIDES.get(one.side) if one.side else None
     name = MEASURES[one.measure] + (f" ({side})" if side else "")
     return f"{name} {number(one.value)}{_UNITS[UNITS[one.measure]]}"
+
+
+_AEROBIC_MOST = (Topic.AEROBIC_SESSION, Topic.AEROBIC_WORK_DAY, Topic.AEROBIC_OFF_DAY)
 
 
 def said(one: Said) -> str:
@@ -368,12 +395,14 @@ def said(one: Said) -> str:
         text = moved_to(value)
     elif one.topic is Topic.AEROBIC and isinstance(value, int):
         text = aerobic_now(value)
-    elif one.topic is Topic.AEROBIC_SESSION and isinstance(value, int):
-        text = aerobic_a_session(value)
+    elif one.topic in _AEROBIC_MOST and isinstance(value, int):
+        text = aerobic_most(value)
     elif one.topic is Topic.HEIGHT:
         text = f"{value} cm"
     elif one.topic is Topic.TRAINING_DAYS:
         text = str(value)
+    elif one.topic is Topic.AEROBIC_DAYS:
+        text = f"{value} como mucho"
     elif isinstance(value, int):
         text = minutes(value)
     else:
@@ -460,16 +489,30 @@ def profile_lines(profile: Profile) -> list[str]:
             else []
         ),
         *(
-            [f"- Cardio por sesión: {aerobic_a_session(profile.aerobic_session_minutes)}"]
+            [f"- Cardio por sesión: {aerobic_most(profile.aerobic_session_minutes)}"]
             if profile.aerobic_session_minutes is not None
             else []
         ),
+        *_own_day_wishes(profile),
         *(
             ["- Estirar: " + ", ".join(TIGHT[one] for one in profile.tight)]
             if profile.tight
             else []
         ),
     ]
+
+
+def _own_day_wishes(profile: Profile) -> list[str]:
+    """What he said he can do on the days with no lifting, by the kind of day."""
+    figures = (
+        (profile.aerobic_work_day_minutes, "en día de trabajo"),
+        (profile.aerobic_off_day_minutes, "en día libre"),
+    )
+    told = [f"{aerobic_most(most)} {when}" for most, when in figures if most is not None]
+    lines = [f"- Cardio en días sin pesas: {' y '.join(told)}"] if told else []
+    if profile.aerobic_days is not None:
+        lines.append(f"- Días de cardio sin pesas por ciclo: {profile.aerobic_days} como mucho")
+    return lines
 
 
 def _turns(profile: Profile) -> str:
@@ -509,6 +552,8 @@ DAYS_RUNNING: tuple[str, ...] = (
 PLAN_READY = "Con esto tengo lo que necesito. Escribe plan para ver tu plan."
 PLAN_ADJUSTED = "Tu plan ha cambiado con esto. Escribe plan para verlo."
 SKIPPED_TODAY = "Entendido: hoy no entrenas."
+# Aerobic work he cannot do is let go: it is not moved, as a session is.
+SKIPPED_AEROBIC = "Entendido: hoy te saltas el cardio. No lo paso a otro día: sigue con el plan."
 # A move he said yes to that his plan can no longer hold.
 MOVE_GONE: tuple[str, ...] = (
     "Tu plan ha cambiado desde que te lo propuse y esa sesión ya no puede ir ahí.",
@@ -539,6 +584,11 @@ def moved_here(planned: date) -> str:
     return f"Es la sesión del {weekday(planned)}, que moviste a hoy."
 
 
+# Said where a session is put on a day that had aerobic work of its own.
+IN_ITS_PLACE = "Hoy tocaba cardio: esta sesión ocupa su sitio."
+IN_ITS_PLACE_THEN = "Ese día toca cardio: la sesión ocuparía su sitio."
+
+
 def moves_line(moves: Sequence[Move]) -> list[str]:
     """The sessions that are not on their day this time, under a plan that repeats."""
     if not moves:
@@ -552,11 +602,13 @@ def offer_lines(offer: Offer, today: date) -> list[str]:
     of = _of(offer.missed, today)
     lines = [f"Puedo pasar la sesión {of} ({KINDS[offer.kind]}) {_to(to, today)}."]
     if offer.crowded:
-        lines.append(f"Entrenarías {offer.running} días seguidos, más de los que yo te pondría.")
+        lines.append(f"Harías pesas {offer.running} días seguidos, más de los que yo te pondría.")
     elif offer.running > 1:
-        lines += [f"Entrenarías {offer.running} días seguidos.", DAYS_RUNNING[1]]
+        lines += [f"Harías pesas {offer.running} días seguidos.", DAYS_RUNNING[1]]
     if offer.cut_to is not None:
         lines.append(f"Ese día tienes {offer.cut_to} minutos, así que iría recortada.")
+    if offer.aerobic_min:
+        lines.append(IN_ITS_PLACE_THEN)
     return [
         *lines,
         "Contesta sí para moverla o no para dejarla como está. Espero diez minutos.",
@@ -571,6 +623,8 @@ def not_moved_lines(why: Why, missed: date, to: date | None, today: date) -> lis
     told = {
         Why.NO_SESSION: f"{_on(missed, today)} no te toca entrenar, así que no hay sesión que"
         " mover.",
+        Why.AEROBIC: f"{_on(missed, today)} solo toca cardio, y eso no lo paso a otro día: si no"
+        " puedes, sáltatelo y sigue con el plan.",
         Why.TRAINED: f"{_on(missed, today)} apuntaste series, así que cuento esa sesión como"
         " hecha.",
         Why.NOWHERE: "No la recoloco: hasta que vuelva a tocarte, los demás días ya tienen"
@@ -686,22 +740,74 @@ def day_label(place: int, pattern: Cycle) -> str:
     return f"Día libre {place - pattern.work_days + 1}"
 
 
+def own_day_lines(days: Sequence[OwnDay], pattern: Cycle) -> list[str]:
+    """The days of his cycle with aerobic work and no lifting, the ones with the same
+    minutes in one line: a long cycle can have many."""
+    weekly = pattern.work_days + pattern.off_days == WEEK_DAYS
+    alike: dict[tuple[str, int], list[int]] = {}
+    for one in days:
+        kind = "" if weekly else "trabajo" if one.day < pattern.work_days else "libre"
+        alike.setdefault((kind, one.aerobic_min), []).append(one.day)
+    lines: list[str] = []
+    for (kind, each), places in alike.items():
+        first = pattern.work_days if kind == "libre" else 0
+        numbers = listed([str(place - first + 1) for place in places])
+        if len(places) == 1:
+            names = day_label(places[0], pattern)
+        elif weekly:
+            names = listed([day_label(place, pattern).lower() for place in places]).capitalize()
+        else:
+            names = f"Días {'libres' if kind == 'libre' else 'de trabajo'} {numbers}"
+        lines.append(f"- {names}: cardio, {each} min")
+    return lines
+
+
 def holds(count: int) -> str:
     """So many holds of a stretch on each side."""
     once = f"{STRETCH_HOLD_S} s por lado"
     return once if count == 1 else f"{count} x {once}"
 
 
-def follows_lines(follows: Follows) -> list[str]:
+def ways_line(sore: Collection[Area] = ()) -> str:
+    """The ways of doing aerobic work that suit what hurts. Rule `aerobic_ways`."""
+    fit = ways(sore)
+    names = listed([WAYS[one] for one in fit], "o")
+    if len(fit) == len(Way):
+        return f"Vale {names}."
+    return f"Por lo que te molesta, mejor {names}, y para si te duele."
+
+
+# Rule `longest_run`, told and not worked out: he does not report his runs.
+LONGEST_RUN = (
+    f"Si corres, no pases de un {int((LONGEST_RUN_RISE - 1) * 100)} % más que tu carrera más"
+    " larga del último mes. Si no has corrido, alterna con andar."
+)
+
+
+def _how_hard(minutes: int) -> str:
+    """Rule `aerobic_effort`, as he is told it."""
+    low, high = MODERATE
+    return f"{minutes} min a ritmo moderado, un {low} o {high} sobre 10"
+
+
+def aerobic_day_lines(minutes: int, *, sore: Collection[Area] = (), cut: bool = False) -> list[str]:
+    """What he does on a day with aerobic work and no lifting. `cut`: he has less time
+    today than the plan counted on."""
+    shorter = ", recortado" if cut else ""
+    return [
+        f"Hoy no hay pesas. Toca cardio{shorter}: {_how_hard(minutes)}. A ese ritmo puedes"
+        " hablar, pero no cantar.",
+        ways_line(sore),
+        *([LONGEST_RUN] if Way.RUN in ways(sore) else []),
+    ]
+
+
+def follows_lines(follows: Follows, *, sore: Collection[Area] = ()) -> list[str]:
     """What follows the lifting in a session: rule `concurrent` puts the aerobic work
     after it, and rule `aerobic_effort` says how hard."""
     lines: list[str] = []
     if follows.aerobic_min:
-        low, high = MODERATE
-        lines.append(
-            f"Después, cardio: {follows.aerobic_min} min a ritmo moderado, un {low} o {high}"
-            " sobre 10. Vale correr, bici, remo o elíptica."
-        )
+        lines.append(f"Después, cardio: {_how_hard(follows.aerobic_min)}. {ways_line(sore)}")
     if follows.stretches:
         names = listed([TIGHT[one.muscle] for one in follows.stretches])
         lines.append(
@@ -717,12 +823,16 @@ def session_lines(
     found: Mapping[str, Proposal] | None = None,
     follows: Follows | None = None,
     planned: date | None = None,
+    in_its_place: bool = False,
+    sore: Collection[Area] = (),
 ) -> list[str]:
     """One session, an exercise to a line. Under it, what he did of it last and the load
     for today, or the one thing to keep in mind while he has not done it yet. Then what
     follows the lifting.
     `cut_to`: the minutes he has today, when the session was cut to them.
-    `planned`: the day it was moved from, if it was."""
+    `planned`: the day it was moved from, if it was.
+    `in_its_place`: today had aerobic work of its own, and the session has its place.
+    `sore`: the parts of him that hurt."""
     name, after = KINDS[session.kind], follows or Follows()
     whole = session.minutes + after.minutes
     lifting = f", {session.minutes} de fuerza" if after.minutes else ""
@@ -733,6 +843,8 @@ def session_lines(
             lines.append("Menos que esto no merece la pena: haz lo que te dé tiempo, por orden.")
     if planned is not None:
         lines.append(moved_here(planned))
+    if in_its_place:
+        lines.append(IN_ITS_PLACE)
     for number, slot in enumerate(session.slots, start=1):
         unit = " s" if slot.exercise.hold else ""
         lines.append(
@@ -743,7 +855,7 @@ def session_lines(
         lines.append(
             f"· {slot.exercise.cue}" if before is None else last_time(slot.exercise, before)
         )
-    return [*lines, *follows_lines(after), LEGEND, LOG_HINT]
+    return [*lines, *follows_lines(after, sore=sore), LEGEND, LOG_HINT]
 
 
 def _named(notes: Sequence[Note], kind: NoteKind) -> list[Note]:
@@ -780,52 +892,132 @@ def note_lines(plan: StrengthPlan) -> list[str]:
     return lines
 
 
-def aerobic_lines(after: Conditioning) -> list[str]:
-    """The aerobic work of his cycle: how much follows the lifting, where it is going,
-    and what his sessions cannot hold. Rules `cardio_target` and `cardio_progression`."""
-    blocks = sorted({one.aerobic_min for one in after.sessions if one.aerobic_min})
-    wanted = after.wishes.aerobic
-    if not blocks and wanted == 0:
-        return [NO_AEROBIC]
-    if not blocks:
-        return ["Cardio: no cabe en sesiones tan cortas. Con más minutos lo añado."]
-    each = f"{blocks[0]} min" if len(blocks) == 1 else f"de {blocks[0]} a {blocks[-1]} min"
-    lines = [
-        f"Cardio: {each} después de las pesas, a ritmo moderado. Unos {after.held_week} min"
-        " semanales."
-    ]
-    if after.held_week >= CARDIO_AIM_MIN or (after.asked_week >= CARDIO_AIM_MIN and not after.full):
-        # Everything the rule asks for is in his sessions, give or take a minute lost to
-        # whole minutes, and it asks for no more than this.
-        return [
-            *lines,
-            f"Con eso estás en los {CARDIO_AIM_MIN} min semanales que recomienda la OMS.",
-        ]
-    if after.full and wanted is not None:
-        return [
-            *lines,
-            f"Es el tope por sesión que me has pedido. La OMS recomienda {CARDIO_AIM_MIN} min"
-            " semanales.",
-        ]
-    if after.full:
-        # The quarter is ours, so he is told that it is his to change, and what it costs.
-        return [
-            *lines,
-            f"Es el cuarto de la sesión que le toca. La OMS recomienda {CARDIO_AIM_MIN} min"
-            " semanales.",
-            MORE_AEROBIC,
-        ]
-    lines.append(
-        f"Sube un 10 % cada ciclo que entrenes, hacia los {CARDIO_AIM_MIN} min semanales que"
-        " recomienda la OMS."
-    )
-    if after.start_assumed:
-        lines.append("Parto de cero: si ya haces cardio, dime cuántos minutos a la semana.")
-    return lines
-
-
 NO_AEROBIC = "Cardio: ninguno en las sesiones, como has pedido."
-MORE_AEROBIC = "Si quieres más, dime cuántos minutos de cardio por sesión: saldrán de la fuerza."
+NO_ROOM_FOR_AEROBIC = "Cardio: no cabe en sesiones tan cortas. Con más minutos lo añado."
+OWN_DAYS_TOO = "También puede ir en días sin pesas: dime cuántos minutos puedes."
+MORE_A_SESSION = "Si quieres más, dime cuántos minutos de cardio por sesión: saldrán de la fuerza."
+MORE_AEROBIC = (
+    "Si quieres más, dime cuántos minutos de cardio puedes hacer un día sin pesas, o cuántos"
+    " quieres por sesión: estos saldrán de la fuerza."
+)
+
+
+OWN_DAYS_HOW_LONG = (
+    "Para poner cardio en días sin pesas necesito los minutos. Dímelo así: los días de"
+    " trabajo puedo hacer 30 minutos de cardio."
+)
+
+
+def own_days_missing(profile: Profile, own: OwnDays) -> list[str]:
+    """Why the aerobic work he asked for on days with no lifting is not in his plan.
+    Nothing, when it is there or he asked for none."""
+    minutes = own_day_minutes(profile)
+    if profile.aerobic_days and not any(minutes):
+        return [OWN_DAYS_HOW_LONG]
+    if own.rooms or not any(minutes):
+        return []
+    why = (
+        "los que te quedan los dejo para que descanses."
+        if own.rest
+        else "todos los de ese tipo llevan sesión. Para sumarlo a la sesión, dime cuántos"
+        " minutos de cardio quieres por sesión."
+    )
+    return [f"El cardio en días sin pesas no tiene sitio: {why}"]
+
+
+def _span(minutes: Sequence[int]) -> str:
+    """Minutes that may not be the same from one day to another."""
+    low, high = min(minutes), max(minutes)
+    return f"{low} min" if low == high else f"de {low} a {high} min"
+
+
+def _aerobic_places(after: Conditioning) -> str:
+    """Where the aerobic work of his cycle goes, with the minutes it has in each place.
+    Nothing, when it has no place."""
+    places: list[str] = []
+    if after.days:
+        days = "1 día" if len(after.days) == 1 else f"{len(after.days)} días"
+        places.append(f"{_span([one.aerobic_min for one in after.days])} en {days} sin pesas")
+    blocks = [one.aerobic_min for one in after.sessions if one.aerobic_min]
+    if blocks:
+        which = " en 1 sesión" if len(blocks) == 1 else f" en {len(blocks)} sesiones"
+        every = len(blocks) == len(after.sessions)
+        places.append(f"{_span(blocks)} después de las pesas{'' if every else which}")
+    return " y ".join(places)
+
+
+def _where_it_rises(after: Conditioning) -> list[str]:
+    """Where the minutes that are still to come go, when there are days with no lifting
+    for them. Rule `aerobic_days`: those days first, and then the sessions."""
+    if not after.days:
+        return []
+    then = any(after.in_the_end) and not any(one.aerobic_min for one in after.sessions)
+    if len(after.days) < len(after.own.rooms):
+        last = " y, si no cabe, después de las pesas" if then else ""
+        return [f"Según suba irá a más días sin pesas{last}."]
+    return ["Lo que no quepa en esos días irá después de las pesas."] if then else []
+
+
+def _left_to_rest(after: Conditioning) -> list[str]:
+    """That a day he gave minutes for is left with nothing, once every other one is in
+    use. Rule `aerobic_days`."""
+    if not after.own.rest or not after.days or len(after.days) < len(after.own.rooms):
+        return []
+    days = "1 día" if after.own.rest == 1 else f"{after.own.rest} días"
+    return [f"Dejo {days} de cada ciclo sin nada para que descanses."]
+
+
+def _full_lines(after: Conditioning, *, asked: bool) -> list[str]:
+    """That there is no room for more aerobic work, why, and what he can do about it. The
+    quarter of a session is ours, so he is told that it is his to change, and its cost.
+    `asked`: he has asked for days with no lifting already, and has none."""
+    wanted = after.wishes.aerobic
+    advised = f"La OMS recomienda {CARDIO_AIM_MIN} min semanales."
+    if after.days and wanted == 0:
+        return [
+            f"Es lo que cabe en esos días. {advised}",
+            "Si quieres más, dime más minutos para un día sin pesas.",
+        ]
+    if after.days:
+        return [
+            f"Es lo que cabe en esos días y en tus sesiones. {advised}",
+            "Si quieres más, dime más minutos para un día sin pesas, o para cada sesión: estos"
+            " saldrán de la fuerza.",
+        ]
+    if wanted is not None:
+        reason = f"Es el tope por sesión que me has pedido. {advised}"
+        return [reason] if asked else [reason, OWN_DAYS_TOO]
+    more = MORE_A_SESSION if asked else MORE_AEROBIC
+    return [f"Es el cuarto de la sesión que le toca. {advised}", more]
+
+
+def aerobic_lines(after: Conditioning, missing: Sequence[str] = ()) -> list[str]:
+    """The aerobic work of his cycle: where it is, where it is going, and what has no
+    room. Rules `cardio_target`, `cardio_progression` and `aerobic_days`.
+    `missing`: why there is none on days with no lifting, if he asked for it there."""
+    places = _aerobic_places(after)
+    if not places and after.wishes.aerobic == 0:
+        return [NO_AEROBIC, *missing]
+    if not places:
+        return [NO_ROOM_FOR_AEROBIC, *(missing or [OWN_DAYS_TOO])]
+    lines = [f"Cardio: {places}, a ritmo moderado. Unos {after.held_week} min semanales."]
+    if after.held_week >= CARDIO_AIM_MIN or (after.asked_week >= CARDIO_AIM_MIN and not after.full):
+        # Everything the rule asks for has its place, give or take a minute lost to whole
+        # minutes, and it asks for no more than this.
+        lines.append(f"Con eso estás en los {CARDIO_AIM_MIN} min semanales que recomienda la OMS.")
+    elif after.full:
+        lines += _full_lines(after, asked=bool(missing))
+    else:
+        lines.append(
+            f"Sube un 10 % cada ciclo que entrenes, hacia los {CARDIO_AIM_MIN} min semanales que"
+            " recomienda la OMS."
+        )
+        lines += _where_it_rises(after)
+        if after.start_assumed:
+            lines.append("Parto de cero: si ya haces cardio, dime cuántos minutos a la semana.")
+    return [*lines, *_left_to_rest(after), *missing]
+
+
 NO_STRETCHING = "Estiramientos: ninguno. Si notas algún músculo corto, dímelo y lo añado al final."
 
 
@@ -869,13 +1061,14 @@ def plan_lines(
         label, kind = day_label(place, profile.cycle), KINDS[session.kind]
         lifting = f", {session.minutes} de fuerza" if follows.minutes else ""
         lines.append(f"- {label}: {kind}, {session.minutes + follows.minutes} min{lifting}")
+    lines += own_day_lines(after.days, profile.cycle)
     lines += moves_line(moves)
     lines += note_lines(strength)
     aim = f"unas {strength.aim} series semanales por grupo, a 1-3 repeticiones del fallo."
     cycles = "1 ciclo entrenado" if cycles_done == 1 else f"{cycles_done} ciclos entrenados"
     lines += [
         f"Llevas {cycles}: ahora van {aim}" if cycles_done else f"Parte de {aim}",
-        *aerobic_lines(after),
+        *aerobic_lines(after, own_days_missing(profile, after.own)),
         *stretch_lines(after),
         "Escribe hoy para ver la sesión de hoy.",
         "Si prefieres otra rutina, pídela: cuerpo completo, torso y pierna, o empuje, tirón y"

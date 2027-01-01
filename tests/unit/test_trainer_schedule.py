@@ -27,6 +27,7 @@ from core.trainer.schedule import (
     SHORTEST_SESSION_MIN,
     USUAL_DAYS,
     Placement,
+    longest_run,
     placement,
 )
 
@@ -101,6 +102,18 @@ def test_the_same_cycle_is_placed_the_same_way_every_time() -> None:
     spread = placement(huge, work_minutes=60, off_minutes=60, wanted=6)
     assert len(set(spread.days)) == 6
     assert list(spread.days) == sorted(spread.days)
+
+
+def test_days_running_are_counted_round_the_cycle() -> None:
+    assert longest_run((), 8) == 0
+    assert longest_run((3,), 8) == 1
+    assert longest_run((0, 2, 4, 6), 8) == 1
+    assert longest_run((4, 5, 6, 7), 8) == 4
+    # The last day of a cycle and the first of the next are days running.
+    assert longest_run((6, 7, 0, 1, 3), 8) == 4
+    # With every day in use there is no end to it: it is told as the whole cycle.
+    assert longest_run(range(8), 8) == 8
+    assert longest_run((0, 1), 2) == 2
 
 
 def test_no_plan_is_made_while_something_of_him_is_missing() -> None:

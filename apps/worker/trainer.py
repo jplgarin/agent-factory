@@ -52,11 +52,22 @@ from core.trainer.log import (
 )
 from core.trainer.measures import WEEK, Measure, Measurement, quick, week_mean
 from core.trainer.models import Profile, ProfilePatch, Shifts
-from core.trainer.moves import Offer, Why, held_on, holds, moved, moved_from, to_come
+from core.trainer.moves import (
+    Offer,
+    Why,
+    aerobic_on,
+    held_on,
+    holds,
+    moved,
+    moved_from,
+    to_come,
+)
 from core.trainer.plan import Session, top_of
-from core.trainer.planning import CyclePlan, cycle_plan
+from core.trainer.planning import CyclePlan, cycle_plan, day_in_cycle
 from core.trainer.profile import (
     MAX_QUESTIONS,
+    OWN_DAY_TOPICS,
+    Said,
     Topic,
     asked_about,
     awaits_a_day,
@@ -257,6 +268,17 @@ def _asking(
     return ask, [words.PLAN_ADJUSTED] if now != was else []
 
 
+def _not_in_his_plan(profile: Profile, took: Sequence[Said], cycles_done: int) -> list[str]:
+    """Why the aerobic work he has just asked for on days with no lifting is not in his
+    plan. He is told now, and not only when he asks for the plan."""
+    if not any(one.topic in OWN_DAY_TOPICS for one in took):
+        return []
+    plan = cycle_plan(profile, cycles_done=cycles_done)
+    if plan is None or not plan.strength.sessions:
+        return []
+    return words.own_days_missing(profile, plan.conditioning.own)
+
+
 def _still_missing(profile: Profile) -> list[str]:
     """Why there is no plan yet: what he has still to say."""
     return [words.NO_PLAN_YET, *_asking(profile)[1][1:]]
@@ -300,10 +322,18 @@ def _today(
         return [*lines, *_still_missing(profile)]
     if not plan.strength.sessions:
         return [*lines, *words.NO_DAYS]
+    sore = frozenset(one.area for one in profile.limitations)
     held = held_on(profile, plan, today, minutes=minutes or None)
     if held is None:
-        gone = moved_from(profile, plan, today)
-        return [*lines, words.REST_DAY if gone is None else words.moved_away(gone)]
+        gone, aerobic = moved_from(profile, plan, today), aerobic_on(profile, plan, today)
+        if gone is not None:
+            return [*lines, words.moved_away(gone)]
+        if not aerobic:
+            return [*lines, words.REST_DAY]
+        if minutes == 0:
+            return [*lines, words.SKIPPED_AEROBIC]
+        has = aerobic if minutes is None else min(minutes, aerobic)
+        return [*lines, *words.aerobic_day_lines(has, sore=sore, cut=has < aerobic)]
     if minutes == 0:
         return [*lines, words.SKIPPED_TODAY]
     found, _ = _proposals(profile, record.entries, [slot.exercise for slot in held.session.slots])
@@ -315,6 +345,8 @@ def _today(
             found=found,
             follows=held.follows,
             planned=None if held.planned == today else held.planned,
+            in_its_place=plan.aerobic_at(day_in_cycle(profile, today) or 0) > 0,
+            sore=sore,
         ),
     ]
 
@@ -361,8 +393,10 @@ def _missed(
     if isinstance(found, Offer) and not waits:
         return _Missed(found, tuple(words.offer_lines(found, today)))
     why = Why.WAITS if isinstance(found, Offer) else found
-    if why is Why.NO_SESSION and got.minutes_today == 0 and first == today:
-        # That today is a day of rest has just been said.
+    nothing_to_move = why in (Why.NO_SESSION, Why.AEROBIC)
+    if nothing_to_move and got.minutes_today == 0 and first == today:
+        # That today is a day of rest, or that its aerobic work is let go, has just been
+        # said.
         return _Missed()
     return _Missed(lines=tuple(words.not_moved_lines(why, first, got.move_to, today)))
 
@@ -803,6 +837,7 @@ class TrainerDesk:
                 elif result.took:
                     ask, questions = _asking(profile, before=before, cycles_done=cycles_done)
                     lines += questions
+                lines += _not_in_his_plan(profile, result.took, cycles_done)
                 if result.nothing:
                     lines += words.NOTHING_NEW
             if got.measurements:

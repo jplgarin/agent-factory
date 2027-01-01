@@ -262,7 +262,7 @@ def test_no_agent_answers_with_a_form_too_large_for_the_provider() -> None:
     sizes = {spec.id: form_fields(models[spec.output_schema].model_json_schema()) for spec in specs}
     assert {agent: size for agent, size in sizes.items() if size > MAX_FORM_FIELDS} == {}
     # What they are today, so that a form that grows is seen growing.
-    assert (sizes[PROFILE_AGENT], sizes[DAY_AGENT]) == (27, 14)
+    assert (sizes[PROFILE_AGENT], sizes[DAY_AGENT]) == (28, 14)
     # The cap is under what the provider was seen to take, with room to spare.
     assert MAX_FORM_FIELDS < 35
 

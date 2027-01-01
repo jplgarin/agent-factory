@@ -55,14 +55,25 @@ How to fill it in:
   delante" is `hip_flexors`. `tight_remove` is one he no longer wants stretched. A part
   that hurts is not this: pain goes in `limitations_add`, and when you are not sure
   which of the two he means, it is a limitation.
-- `aerobic_week_minutes` is the minutes of aerobic work he does in a week now: running,
-  cycling, swimming, brisk walking. "corro una hora a la semana" is 60, and "no hago
-  nada de cardio" is 0. Fill it in only when he gives the figure or says he does none.
-  Lifting weights is not aerobic work.
-- `aerobic_session_minutes` is the aerobic minutes he asks to have in one session of
-  his from now on: "quiero 40 minutos de cardio por sesión" is 40, and "no quiero cardio
-  en mis sesiones" is 0. It is what he asks for, where `aerobic_week_minutes` is what
-  he already does. "Quiero más cardio" with no figure is neither.
+- `aerobic` is a list: each figure he gives of aerobic work (running, cycling, swimming,
+  brisk walking; lifting weights is not aerobic work), as its `value`, with its `kind`:
+  - `week_now`: the minutes he does in a week now. "corro una hora a la semana" is 60,
+    and "no hago nada de cardio" is 0.
+  - `session`: the most minutes he wants in one session of his from now on. "quiero 40
+    minutos de cardio por sesión" is 40, and "no quiero cardio en mis sesiones" is 0. It
+    is what he asks for, where `week_now` is what he already does.
+  - `work_day` and `off_day`: the most minutes he can or wants to do on a day of work, and
+    on a day off, with no lifting. "los días de trabajo puedo hacer 30 minutos de cardio"
+    is one entry, `work_day` and 30. "quiero 30 minutos de cardio los días sin pesas" does
+    not say which kind of day, so it is two: `work_day` and 30, and `off_day` and 30. "no
+    quiero cardio los días que no entreno" is both with 0.
+  - `days`: on how many days with no lifting he wants it. "cardio dos días sin pesas" is 2.
+  When he gives a range, the lower figure. These minutes are of aerobic work alone: they
+  never go in `work_day_minutes` or `off_day_minutes`, which are for a session with
+  weights. Only when he says that on those days he does aerobic work and nothing else
+  ("los días de trabajo, solo cardio") is `work_day_minutes` 0 as well. When he asks for
+  aerobic work and gives no figure at all ("quiero más cardio"), the list stays empty and
+  `aerobic` goes in `unclear`.
 - `height_cm` is his height in centimetres, when he gives it: "mido 180 cm" is 180. It
   is the only measure of his body in this form. His weight, his waist and the rest are
   read by someone else.

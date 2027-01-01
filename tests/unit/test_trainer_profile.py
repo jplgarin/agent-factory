@@ -22,6 +22,7 @@ from core.trainer.models import (
 )
 from core.trainer.profile import (
     ASKED_IN_ORDER,
+    OWN_DAY_TOPICS,
     Said,
     Topic,
     asked_about,
@@ -352,3 +353,21 @@ def test_the_aerobic_work_he_does_now_is_taken_at_once_every_time() -> None:
     assert Topic.AEROBIC not in ASKED_IN_ORDER
     assert Topic.AEROBIC_SESSION not in ASKED_IN_ORDER
     assert Topic.TIGHT not in ASKED_IN_ORDER
+
+
+def test_what_he_can_do_on_days_with_no_lifting_is_taken_at_once_every_time() -> None:
+    first = change(FULL, ProfilePatch(aerobic_work_day_minutes=30, aerobic_days=2))
+    assert first.asks is None
+    assert first.took == (Said(Topic.AEROBIC_WORK_DAY, 30), Said(Topic.AEROBIC_DAYS, 2))
+    # They are minutes of their own: the time he has for a session is as it was.
+    assert first.now.work_day_minutes == FULL.work_day_minutes
+    assert first.now.off_day_minutes == FULL.off_day_minutes
+    assert first.now.aerobic_off_day_minutes is None
+    both = change(first.now, ProfilePatch(aerobic_work_day_minutes=0, aerobic_off_day_minutes=45))
+    assert both.asks is None
+    assert both.took == (Said(Topic.AEROBIC_WORK_DAY, 0), Said(Topic.AEROBIC_OFF_DAY, 45))
+    assert both.now.aerobic_days == 2
+    assert change(both.now, ProfilePatch(aerobic_off_day_minutes=45)).nothing
+    # A plan is made without them, and they are never asked for.
+    assert missing(both.now) == ()
+    assert not set(OWN_DAY_TOPICS) & set(ASKED_IN_ORDER)

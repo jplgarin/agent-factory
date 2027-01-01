@@ -39,7 +39,7 @@ from db.engine import create_engine
 from db.trainer import rewrap_trainer
 from integrations.crypto.envelope import KeyRing, SecretError
 from tests.db.conftest import Database
-from tests.unit.test_trainer_reading import form
+from tests.unit.test_trainer_reading import aerobic, form
 
 OWN = Space.PERSONAL
 STRANGER = "2000000002"
@@ -541,8 +541,8 @@ async def test_a_day_with_less_time_gets_a_shorter_session_and_nothing_of_it_is_
     whole, lifting = (int(part.split()[0]) for part in short[1].split(", ")[-2:])
     assert lifting < whole <= 30
     assert short[-3] == (
-        "Después, cardio: 7 min a ritmo moderado, un 5 o 6 sobre 10. Vale correr, bici, remo o"
-        " elíptica."
+        "Después, cardio: 7 min a ritmo moderado, un 5 o 6 sobre 10. Vale andar deprisa, bici,"
+        " elíptica, remo o correr."
     )
     assert usual[-3].startswith("Después, cardio: 11 min ")
     assert len(short) < len(usual)
@@ -950,7 +950,7 @@ async def test_a_tight_muscle_and_what_he_does_now_change_what_follows_at_once(
         account,
         form(GYM_ON_DAYS_OFF),
         form({"tight_add": ["hamstrings", "hip_flexors"]}),
-        form({"aerobic_week_minutes": 60}),
+        form(aerobic(week_now=60)),
         form({"tight_add": ["calves", "chest", "lats", "glutes"]}),
         form({"tight_remove": ["hamstrings"]}),
     )
@@ -1010,9 +1010,9 @@ async def test_he_can_ask_for_more_aerobic_work_in_a_session_or_for_none(
         account,
         form(GYM_ON_DAYS_OFF),
         form({"off_day_minutes": 120}),
-        form({"aerobic_session_minutes": 45}),
-        form({"aerobic_week_minutes": 150}),
-        form({"aerobic_session_minutes": 0}),
+        form(aerobic(session=45)),
+        form(aerobic(week_now=150)),
+        form(aerobic(session=0)),
     )
     await he.says("todo de una vez")
     longer = await he.says("los días libres tengo 120 minutos")
@@ -1046,6 +1046,155 @@ async def test_he_can_ask_for_more_aerobic_work_in_a_session_or_for_none(
         line.startswith("Después, cardio") for line in await he.says("hoy", today=FIRST_DAY_OFF)
     )
     assert await counts(worker, account) == {"profiles": 5, "measurements": 0, "pending": 0}
+
+
+async def test_he_can_have_aerobic_work_on_the_days_he_does_not_lift(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        form(GYM_ON_DAYS_OFF),
+        form(aerobic(work_day=30)),
+        form(minutes_today=15),
+        form(minutes_today=0),
+        form(missed_day="2026-12-26"),
+        form({"limitations_add": [{"area": "knee", "side": "left"}]}),
+        form(aerobic(days=0)),
+        form(aerobic(work_day=30)),
+    )
+    await he.says("todo de una vez")
+    second, third = TODAY, TODAY + timedelta(days=1)
+    assert (await he.says("hoy", today=second))[1] == words.REST_DAY
+    # A sentence is enough: it is kept at once, said back, and his plan is another.
+    assert await he.says("los días de trabajo puedo hacer 30 minutos de cardio") == [
+        "Apuntado en tu perfil:",
+        "- cardio en día de trabajo sin pesas: hasta 30 minutos",
+        words.PLAN_ADJUSTED,
+    ]
+    plan = await he.says("plan")
+    assert "- Días de trabajo 2 y 3: cardio, 22 min" in plan
+    # He lifts on the same days, and as he said before he has no time for it on the others.
+    assert [line.split(":")[0] for line in plan if line.startswith("- Día libre")] == [
+        f"- Día libre {number}" for number in (1, 2, 3, 4)
+    ]
+    assert "- Día de trabajo: no entrenas. Día libre: 90 minutos" in await he.says("perfil")
+    # The day says what it holds, and the days on either side are days of rest.
+    day = await he.says("hoy", today=second)
+    assert day == [
+        "Hoy, 25 dic, es tu día de trabajo 2 de 4.",
+        *lines_of(words.aerobic_day_lines(22)),
+    ]
+    assert (await he.says("hoy", today=third))[1:] == day[1:]
+    for rest in (TODAY - timedelta(days=1), TODAY + timedelta(days=2)):
+        assert (await he.says("hoy", today=rest))[1] == words.REST_DAY
+    # A session of his has none after it while those days hold it all.
+    session = await he.says("hoy", today=FIRST_DAY_OFF)
+    assert not any("cardio" in line for line in session)
+    # With less time it is cut for today, and a day he cannot is let go and not moved.
+    short = await he.says("hoy solo tengo un cuarto de hora", today=second)
+    assert short[1:] == lines_of(words.aerobic_day_lines(15, cut=True))
+    assert await he.says("hoy no puedo", today=second) == [
+        "Hoy, 25 dic, es tu día de trabajo 2 de 4.",
+        words.SKIPPED_AEROBIC,
+    ]
+    later = await he.says("mañana no puedo entrenar", today=second)
+    assert later == lines_of(words.not_moved_lines(Why.AEROBIC, third, None, second))
+    assert (await counts(worker, account))["pending"] == 0
+    assert await he.says("hoy", today=second) == day
+    # What hurts changes how he is told to do it, the next time he asks.
+    await he.says("me molesta la rodilla", today=second)
+    sore = await he.says("hoy", today=second)
+    assert sore[0] == day[0]
+    assert sore[
+        -1
+    ] == "Por lo que te molesta, mejor andar deprisa, bici o elíptica, y para si te" + (" duele.")
+    # And none is one sentence too.
+    assert await he.says("al final no quiero cardio los días sin pesas", today=second) == [
+        "Apuntado en tu perfil:",
+        "- cardio en día de trabajo sin pesas: ninguno",
+        "- cardio en día libre sin pesas: ninguno",
+        words.PLAN_ADJUSTED,
+    ]
+    assert (await he.says("hoy", today=second))[1] == words.REST_DAY
+    # Minutes are all it takes to have such days again.
+    assert words.PLAN_ADJUSTED in await he.says("venga, 30 los de trabajo", today=second)
+    assert await he.says("hoy", today=second) == sore
+    assert (await counts(worker, account))["measurements"] == 0
+
+
+async def test_what_he_asks_for_and_cannot_be_placed_is_said_at_once(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        form(aerobic(off_day=45)),
+        form(GYM_ON_DAYS_OFF),
+        form(aerobic(off_day=40)),
+        form(aerobic(off_day=0, days=2)),
+        form({"height_cm": 180}),
+        form(aerobic(work_day=3)),
+        form(unclear=["aerobic"]),
+    )
+    # Before there is a plan there is nothing to say of it: what is missing is asked.
+    early = await he.says("los días libres quiero 45 minutos de cardio")
+    assert early[1] == "- cardio en día libre sin pesas: hasta 45 minutos"
+    assert not any("no tiene sitio" in line for line in early)
+    assert (await he.says("todo de una vez"))[-1] == words.PLAN_READY
+    # Every day off of his holds a session, so it goes nowhere. It is kept, and he is told.
+    nowhere = await he.says("mejor 40")
+    assert nowhere[:2] == [
+        "Apuntado en tu perfil:",
+        "- cardio en día libre sin pesas: hasta 40 minutos",
+    ]
+    assert nowhere[2].startswith("El cardio en días sin pesas no tiene sitio: ")
+    assert words.PLAN_ADJUSTED not in nowhere
+    # A number of days and no minutes: he is asked for them.
+    days = await he.says("quiero cardio dos días sin pesas")
+    assert days[-2:] == lines_of([words.OWN_DAYS_HOW_LONG])
+    # Something else he says is not answered with this again.
+    assert await he.says("mido 1,80") == ["Apuntado en tu perfil:", "- altura: 180 cm"]
+    # A figure that cannot be right is named and dropped, and a wish with none is asked
+    # about in words that show how to say it.
+    assert await he.says("3 minutos los días de trabajo") == [
+        "No me cuadra el número que me das para: cardio en día de trabajo sin pesas.",
+        "No lo he apuntado. Dímelo otra vez si me he equivocado.",
+    ]
+    assert await he.says("quiero más cardio") == lines_of([words.UNCLEAR[Unclear.AEROBIC]])
+    assert await counts(worker, account) == {"profiles": 5, "measurements": 0, "pending": 0}
+
+
+async def test_a_session_moved_to_a_day_of_aerobic_work_takes_its_place_for_once(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(
+        engine,
+        account,
+        # He lifts on every other day, and two of the days between hold aerobic work.
+        form(GYM_EVERY_DAY | aerobic(work_day=30, off_day=30)),
+        form(missed_day="2026-12-24", move_to="2026-12-25"),
+    )
+    await he.says("todo de una vez")
+    thursday, friday = TODAY - timedelta(days=1), TODAY
+    usual = await he.says("hoy", today=thursday)
+    assert usual[1].startswith("Sesión de hoy: cuerpo completo, ")
+    own = await he.says("hoy", today=friday)
+    assert own[1].startswith("Hoy no hay pesas. Toca cardio: ")
+    asked = await he.says("pasa la de hoy a mañana", today=thursday)
+    assert asked[0] == "Puedo pasar la sesión de hoy (cuerpo completo) al viernes 25 dic."
+    assert words.IN_ITS_PLACE_THEN in asked
+    assert (await he.says("sí", today=thursday))[0] == words.ACCEPTED
+    moved = await he.says("hoy", today=friday)
+    assert moved[1] == usual[1]
+    assert moved[2:4] == [
+        "Es la sesión del jueves 24 dic, que moviste a hoy.",
+        words.IN_ITS_PLACE,
+    ]
+    assert not any(line.startswith("Hoy no hay pesas") for line in moved)
+    # The next time that day comes round it has its aerobic work again.
+    again = await he.says("hoy", today=friday + timedelta(days=8))
+    assert again[1:] == own[1:]
 
 
 # What he did

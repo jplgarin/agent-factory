@@ -61,7 +61,8 @@ and code checks it, decides what is kept and what waits for his yes, and seals i
 space's key. It writes in its own tables and can reach nothing else
 ([ADR 0009](docs/adr/0009-the-trainer-writes.md)). From what it knows of him, code makes the
 plan of his cycle and the session of each day, lifting first and then aerobic work and
-stretching, every rule resting on a named source or said to be ours. The plan is worked out
+stretching, every rule resting on a named source or said to be ours. Days with no lifting
+can hold aerobic work of their own, if he says how long he has. The plan is worked out
 each time and never stored, so when his shifts change he says so once. When he cannot train
 on a day, code finds another one for that session and moves it if he says yes.
 

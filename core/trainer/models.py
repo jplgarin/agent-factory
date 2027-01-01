@@ -115,6 +115,8 @@ MAX_FOCUS = 2
 MAX_TIGHT = 3
 # More aerobic minutes in a week than this was misread.
 MAX_AEROBIC_WEEK_MIN = 1200
+# The most days of a cycle with no lifting that he can ask for aerobic work on.
+MAX_AEROBIC_DAYS = 2 * MAX_BLOCK_DAYS
 
 
 class Muscle(StrEnum):
@@ -182,6 +184,14 @@ class Profile(_Model):
     # The most aerobic minutes he wants in a session, in place of the share that is kept
     # for them. Zero is an answer: none.
     aerobic_session_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    # The most aerobic minutes he can do on a day of work, and on a day off, that has no
+    # lifting. They are no time for a session. Zero is an answer, and until he says
+    # anything there are none.
+    aerobic_work_day_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    aerobic_off_day_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    # On how many of those days of a cycle he wants it at most. Empty means he left it to
+    # the trainer. On none is said by minutes of zero.
+    aerobic_days: int | None = Field(default=None, ge=1, le=MAX_AEROBIC_DAYS)
     # The muscles he says are tight, the one he named last at the end.
     tight: tuple[Tight, ...] = Field(default=(), max_length=MAX_TIGHT)
     # The sessions he moved to another date, the one he moved last at the end.
@@ -217,6 +227,9 @@ class ProfilePatch(_Model):
     focus_remove: tuple[Muscle, ...] = Field(default=(), max_length=len(Muscle))
     aerobic_week_minutes: int | None = Field(default=None, ge=0, le=MAX_AEROBIC_WEEK_MIN)
     aerobic_session_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    aerobic_work_day_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    aerobic_off_day_minutes: int | None = Field(default=None, ge=0, le=MAX_MINUTES)
+    aerobic_days: int | None = Field(default=None, ge=1, le=MAX_AEROBIC_DAYS)
     tight_add: tuple[Tight, ...] = Field(default=(), max_length=len(Tight))
     tight_remove: tuple[Tight, ...] = Field(default=(), max_length=len(Tight))
     # A session to do on another date. No message fills this in: code chooses it, from a

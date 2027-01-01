@@ -5,6 +5,7 @@ day, and a day with too few is no day to train on. The sessions go on the days t
 left, as far from each other as those days allow.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from itertools import combinations
 from math import comb
@@ -43,6 +44,20 @@ def _gaps(days: tuple[int, ...], length: int) -> list[int]:
         return [length]
     following = (*days[1:], days[0])
     return [(later - earlier) % length for earlier, later in zip(days, following, strict=True)]
+
+
+def longest_run(days: Collection[int], length: int) -> int:
+    """The most days running there are among `days`, round a cycle of `length`. All of
+    them, when no day of the cycle is left out."""
+    if len(days) >= length:
+        return length
+    longest = 0
+    for start in days:
+        count = 1
+        while (start + count) % length in days:
+            count += 1
+        longest = max(longest, count)
+    return longest
 
 
 def placement(
