@@ -77,6 +77,7 @@ def activities(mail: MailAuth, **changes: Any) -> MailSyncActivities:
         "mailboxes": lambda: mail.mailboxes,
         "access": mail.access,
         "http": mail.gmail_http,
+        "now": mail.clock,
     }
     return MailSyncActivities(**(settings | changes))
 
