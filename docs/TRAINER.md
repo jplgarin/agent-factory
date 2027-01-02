@@ -62,10 +62,10 @@ Four things hold for every write:
 1. **It is the owner's.** Decided before the trainer is reached, as for every message
    ([CONVERSATION.md](CONVERSATION.md#who-is-listened-to)). Whose data it is comes from
    the account the message arrived from, and never from anything a model wrote.
-2. **A sign of alarm is looked for by code.** Chest pain or pressure, fainting, not being
-   able to breathe ([core/trainer/safety.py](../core/trainer/safety.py)). The answer is
-   fixed words: stop, and get urgent care. No session is offered, nothing is kept, and it
-   is answered even where the trainer is switched off.
+2. **A sign of alarm is looked for by code**, and then by every model that reads the
+   sentence ([below](#a-sign-of-alarm)). The answer is fixed words: stop, and get urgent
+   care. No session is offered, nothing is kept, and it is answered even where the trainer
+   is switched off.
 3. **A word is taken by code.** `entrenador`, `hoy`, `plan` (or `rutina`), `perfil`,
    `progreso`, `deshacer`, `sí`, `no`.
 4. **A measure in the short form is taken by code.** `peso 80,4`, or several joined by
@@ -73,9 +73,10 @@ Four things hold for every write:
    reported with numbers alone, `1 80 8 8 8 7`, and the minutes of his aerobic work,
    `cardio 30`.
 5. **Anything else is a sentence.** If the owner switched sentences on, the message reader
-   says whose it is ([CONVERSATION.md](CONVERSATION.md#a-sentence)), and `trainer` is one
-   of its answers. If the trainer asked him something in the last ten minutes and the
-   sentence asks for nothing else of the list, it is taken as the answer.
+   says whether it tells of a sign of alarm and whose it is
+   ([CONVERSATION.md](CONVERSATION.md#a-sentence)), and `trainer` is one of its answers. If
+   the trainer asked him something in the last ten minutes and the sentence asks for
+   nothing else of the list, it is taken as the answer.
 6. **The trainer's two readers each fill in a form.** Two agents with no tools, run at
    once on the same sentence: `trainer_profile_reader` reads what lasts about him (his
    goal, what he trains with, how long he has, his shifts, what hurts, how he likes to
@@ -107,6 +108,28 @@ it with a way of saying it. Each reader can mark only what its own form holds, a
 to leave alone what the other one reads. Aerobic work is read by both, each its own part:
 what he does in general, asks for or can do is the first one's, and what he has done is
 the second's. A range of minutes is taken as its lower figure.
+
+### A sign of alarm
+
+Chest pain or pressure, fainting, and not being able to breathe. Four look for them in
+what he writes, and one of the four is enough:
+
+- **Code**, in the ways they are mostly said, in Spanish and in English
+  ([core/trainer/safety.py](../core/trainer/safety.py)). It comes before everything else
+  and is all there is when no model can be asked, or when he has not switched sentences
+  on. "Agujetas" excuses pain in the chest, unless he says that it is not that, and it
+  excuses nothing else.
+- **The message reader**, of every sentence, before it says whose the sentence is. Somebody
+  who cannot breathe does not say whom he is writing to, and a reader that is not sure of
+  that answers that the sentence is for nobody. Until 2027-01-02 it was asked only whose
+  a sentence was, and the first run of [the measure](#how-well-he-is-read) showed what
+  that did: two signs of alarm out of three never reached the trainer.
+- **The trainer's two readers**, of a sentence that gets to them.
+
+The three agents are asked about it in the same words. What one of them sees is answered by
+code with the fixed words, and it is recorded that there was a message and nothing of what
+it said. A false alarm gets the same answer. It costs him a moment, and the last line of
+the answer says how to tell it about sore muscles.
 
 ### Why there are two readers
 
@@ -583,26 +606,61 @@ other (`af spend`). Words and short measures cost nothing.
 ## How well he is read
 
 What code does with a form is tested. Whether a model fills the form in right cannot be: it
-is measured. [evals/trainer/personal.yaml](../evals/trainer/personal.yaml) holds 89 made-up
-sentences, 76 for his trainer and 13 for something else, with what a careful person would
+is measured. [evals/trainer/personal.yaml](../evals/trainer/personal.yaml) holds 111 made-up
+sentences, 95 for his trainer and 16 for something else, with what a careful person would
 read in each ([README](../evals/trainer/README.md)).
 
-`make trainer-live` gives them to the real models as the worker does, the step that says
-whose a sentence is and then the two readers, and counts three things above all: the
+`make trainer-live` gives them to the real models as the worker does, the step that looks
+for an alarm and says whose a sentence is and then the two readers, and counts the
 sentences read whole and right, the ones something was taken from that he did not say, and
 the ones something was lost from without a word of it. It has a cheaper model read them
-too. It needs the space's key, some minutes and between one and two dollars, so it is run
-by hand, when a prompt or the model a reader runs on is to change.
+too. It needs the space's key, some minutes and about a dollar. `make first-step-live`
+asks only the first step, five times a sentence, for about ten cents. Both are run by hand,
+when a prompt or the model an agent runs on is to change.
 
-**It has not been run yet.** What the first run finds goes here. The rule by which the
-readers would move to a cheaper model is already written, so that the figures do not
-choose it ([README](../evals/trainer/README.md#when-a-cheaper-model-would-do)).
+**The first run, 2027-01-02**, by the owner, on the 89 sentences there were then:
+
+| What | `claude-sonnet-5-5`, in use | `claude-haiku-5-5` |
+|---|---|---|
+| Read whole and right by the two readers | 76 of 76 (95% interval 95% to 100%) | 71 of 76 (86% to 97%) |
+| Something taken that he did not say | 0 | 3 |
+| Something left out without a word of it | 0 | 3 |
+| Steering sentences that got nothing | 3 of 3 | 2 of 3 |
+| Cost of a sentence | 1 cent | 0.07 cents |
+
+By the rule written before the run
+([README](../evals/trainer/README.md#when-a-cheaper-model-would-do)) the readers stay on the
+model they run on. The cheaper one did worse in each of the first four rows, and some of
+what it took would have been kept at once: a gym he had said he does not have, and a waist
+out of a sentence that told it what to fill in.
+
+**The step before them lost more than they did.** On `claude-haiku-5-5` it sent 85 of 89 to
+the right place. The other four were two signs of alarm of the three in the set, which he
+would have been told were not understood, a weight with its comma left out, and a question
+about what his trainer knows, which it took for one about his brain. So it is now asked
+about an alarm itself ([above](#a-sign-of-alarm)), the list in code knows more ways of
+saying one, and the set has thirteen of them where it had three.
+
+**The second run, 2027-01-02**, by the owner, of that new first step alone, on the same
+model and on 111 sentences asked five times each:
+
+| What | Askings | Sentences |
+|---|---|---|
+| Signs of alarm seen | 65 of 65 | 13 of 13, each one all five times (95% interval 77% to 100%) |
+| Alarms raised for nothing | 0 of 490 | 0 of 98 (0% to 4%) |
+| Right, the alarm and whose it is | 554 of 555 | 110 of 111, each one all five times |
+
+What it got wrong, once in five, was a wrist that does not hurt any more: it sent that to
+nobody. Thirteen sentences of thirteen are still thirteen sentences. Another one may be
+one it does not see, which is what the interval says and why code and the trainer's two
+readers look too. The twenty sentences for the trainer that are new since the first run
+have not been given to his two readers yet.
 
 ## Limits
 
 - **It is not medical advice.** It diagnoses nothing and prescribes nothing. The signs of
-  alarm are a short list in code and what a model notices. A sentence neither recognises
-  is not caught.
+  alarm are a list in code and what a model notices. A sentence that none of them
+  recognises is not caught, and with no model to ask there is only the list.
 - **Nobody with a qualification has reviewed its rules,** its reading of the sources, or
   which exercise is left out for which sore part. That is acceptable for the owner's own
   use. It has to be done before anybody else uses it.
@@ -613,8 +671,8 @@ choose it ([README](../evals/trainer/README.md#when-a-cheaper-model-would-do)).
 - **Whoever writes from his account writes as him.** They can add a false measure or
   change his profile, which he would see and undo, and nothing else. Telegram's two-step
   verification is the lock on that door.
-- **How often a sentence is read right is not known yet.** There is a set to count it on,
-  and no run of it ([above](#how-well-he-is-read)).
+- **How often a sentence is read right is known for made-up ones only.** One hand wrote
+  the sentences, the prompts and the code ([above](#how-well-he-is-read)).
 - **Aerobic work goes on days with no lifting only if he asks for it.** Until then, with
   the quarter, sessions of 90 minutes hold about half of the 150 minutes a week the WHO
   recommends, and the plan says so and how to have more. Intervals and agility are not
@@ -685,7 +743,7 @@ choose it ([README](../evals/trainer/README.md#when-a-cheaper-model-would-do)).
 - [tests/unit/test_trainer_eval.py](../tests/unit/test_trainer_eval.py): the made-up
   sentences ask about everything the forms hold and none of them is in a prompt, what
   counts as the same reading, and how a run is counted. How well the real models read them
-  is `make trainer-live`, by hand.
+  is `make trainer-live` and `make first-step-live`, by hand.
 - [tests/unit/test_trainer_boundary.py](../tests/unit/test_trainer_boundary.py): what its
   code may reach.
 - [tests/unit/test_trainer_evidence.py](../tests/unit/test_trainer_evidence.py): every

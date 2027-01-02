@@ -58,6 +58,7 @@ from core.trainer.models import (
     Tight,
 )
 from core.trainer.profile import Topic
+from core.trainer.safety import ASKED_OF_A_MODEL as _ALARM
 from core.untrusted import NOTICE, wrap_untrusted
 
 # One sentence is read by two agents at once, each held to a small form of its own: who
@@ -538,9 +539,6 @@ def session_told(session: Sequence[Exercise]) -> tuple[str, ...]:
     return tuple(f"{line}." for line in lines)
 
 
-_ALARM = (
-    "alarm: true only if he reports chest pain or pressure, fainting, or not being able to breathe."
-)
 _ONLY_STATED = (
     "Fill in only what the sentence itself states. Leave everything else empty."
     " Never guess a number and never change one to make it look right."

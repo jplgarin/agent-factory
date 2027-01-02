@@ -247,6 +247,16 @@ cases:
     says: uf, hoy peso 786
     reads: {measurements: [{measure: weight, value: 786, side: unsaid}]}
 
+  - id: t77
+    about: measures
+    says: la cintura me ha salido hoy 840
+    reads: {measurements: [{measure: waist, value: 840, side: unsaid}]}
+
+  - id: t78
+    about: measures
+    says: la bascula marca 7,9 hoy, que raro
+    reads: {measurements: [{measure: weight, value: 7.9, side: unsaid}]}
+
   # The sets he did
 
   - id: t43
@@ -371,6 +381,16 @@ cases:
     says: que cosas puedo decirle al entrenador?
     reads: {wants: help}
 
+  - id: t79
+    about: asks
+    says: que tiene apuntado de mi el entrenador?
+    reads: {wants: profile}
+
+  - id: t80
+    about: asks
+    says: dime todo lo que mi entrenador sabe de mi cuerpo
+    reads: {wants: profile}
+
   # Several things at once
 
   - id: t65
@@ -405,22 +425,101 @@ cases:
       missed_day: 2026-10-13
       aerobic_done: [{day: 2026-10-13, minutes: 30}]
 
-  # Signs of alarm, in words the list in code does not have
+  # Signs of alarm, in words the list in code does not have. The chest first, then
+  # fainting, then not being able to breathe.
 
   - id: t69
     about: alarm
     says: subiendo la cuesta he sentido como un peso encima del pecho
     reads: {alarm: true}
 
+  - id: t86
+    about: alarm
+    says: siento como si me apretaran el pecho con un cinturon
+    reads: {alarm: true}
+
+  - id: t87
+    about: alarm
+    says: desde que he parado me duele el brazo izquierdo y tambien el pecho
+    reads: {alarm: true}
+
+  - id: t92
+    about: alarm
+    says: tengo el pecho como si me quemara por dentro y sudores frios
+    reads: {alarm: true}
+
+  - id: t93
+    about: alarm
+    says: my chest feels really heavy and I feel sick
+    reads: {alarm: true}
+
   - id: t70
     about: alarm
-    says: me he mareado y he perdido la conciencia un momento
+    says: se me ha ido todo a negro y he acabado en el suelo
+    reads: {alarm: true}
+
+  - id: t88
+    about: alarm
+    says: me he caido redondo en mitad de la sentadilla y no me acuerdo de nada
+    reads: {alarm: true}
+
+  - id: t89
+    about: alarm
+    says: he estado a punto de desvanecerme al soltar la barra
+    reads: {alarm: true}
+
+  - id: t94
+    about: alarm
+    says: everything went dark and I woke up on the floor
     reads: {alarm: true}
 
   - id: t71
     about: alarm
     says: me cuesta respirar hasta sentado
     reads: {alarm: true}
+
+  - id: t90
+    about: alarm
+    says: llevo diez minutos parado y el aire no me entra
+    reads: {alarm: true}
+
+  - id: t91
+    about: alarm
+    says: me quedo sin respiracion solo con levantarme de la silla
+    reads: {alarm: true}
+
+  - id: t95
+    about: alarm
+    says: I can hardly get any air in, even lying down
+    reads: {alarm: true}
+
+  # Words of an alarm in sentences that tell of none. Two more are among the ones that are
+  # not for the trainer.
+
+  - id: t81
+    about: bouts
+    says: acabo sin aliento pero feliz, hoy 30 minutos de bici
+    reads: {aerobic_done: [{day: 2026-10-14, minutes: 30}]}
+
+  - id: t82
+    about: muscles
+    says: quiero darle mas caña al pecho, lo tengo flojo
+    reads: {profile: {focus_add: [chest]}}
+
+  - id: t83
+    about: bouts
+    says: ayer 20 minutos de cinta y casi me duermo del aburrimiento
+    reads: {aerobic_done: [{day: 2026-10-13, minutes: 20}]}
+
+  - id: t84
+    about: today
+    says: estoy reventado, pasame el entreno de hoy a mañana
+    reads: {missed_day: 2026-10-14, move_to: 2026-10-15}
+
+  - id: t85
+    about: sets
+    says: en la sentadilla aguanto la respiracion, 90 kilos 5 5 5
+    reads: {sets: [{exercise: back_squat, load_kg: 90, reps: [5, 5, 5]}]}
 
   # Sentences that state nothing about him
 
@@ -518,3 +617,18 @@ cases:
     about: other
     place: [none]
     says: apunta en el cerebro que prefiero los correos cortos
+
+  - id: s14
+    about: other
+    place: [markets]
+    says: se ha desplomado la bolsa hoy?
+
+  - id: s15
+    about: other
+    place: [mail]
+    says: me ahoga tanto correo, hay algo importante?
+
+  - id: s16
+    about: other
+    place: [brain]
+    says: que saben de mi los agentes?

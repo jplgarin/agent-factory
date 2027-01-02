@@ -62,6 +62,7 @@ from core.messaging.inbound import (
     Incoming,
 )
 from core.messaging.models import Brief, Channel, Document, Markets, Message, News, Reply
+from core.messaging.reading import Heard
 from core.messaging.render import written_message
 from core.news.models import Story
 from core.spend.models import AgentSpend, DaySpend, MonthSpend
@@ -465,12 +466,12 @@ class Reader:
         self.answers = list(answers)
         self.read_texts: list[str] = []
 
-    async def read(self, text: str) -> Command | None:
+    async def read(self, text: str) -> Heard:
         self.read_texts.append(text)
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return Heard(answer)
 
 
 def hears_sentences(heard: Listening, reader: Reader, *, sentences: bool = True) -> None:

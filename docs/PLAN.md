@@ -327,8 +327,10 @@ What M8 leaves for later, each its own decision and not a to-do:
   of every cycle left for rest ([TRAINER.md](TRAINER.md#how-a-plan-is-built)). **He
   reports the aerobic work he does** by its minutes, and the minutes of his plan rise only
   after a cycle in which he did them ([TRAINER.md](TRAINER.md#how-it-rises)). **How well
-  his sentences are read can be counted** on 89 made-up ones, with `make trainer-live`
-  ([TRAINER.md](TRAINER.md#how-well-he-is-read)); the first run is the owner's to make.
+  his sentences are read is counted** on made-up ones. On the first run, on 2027-01-02, his
+  readers got every one right and the step before them lost two signs of alarm of three.
+  It now looks for them itself, and on the second run it saw the thirteen of a larger set
+  ([TRAINER.md](TRAINER.md#how-well-he-is-read)).
   Left, its own decision: the nutrition.
 - **A brain**, first delivery **BUILT** ([BRAIN.md](BRAIN.md),
   [ADR 0010](adr/0010-the-brain.md)): what the owner told his agents to keep in mind,

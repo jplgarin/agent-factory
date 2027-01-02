@@ -79,6 +79,7 @@ from core.messaging.reading import (
     READ_BUDGET,
     READER_ACTOR,
     READER_AGENT,
+    Heard,
     read_asked,
     reading_brief,
 )
@@ -87,6 +88,7 @@ from core.news.stories import message_of as news_message
 from core.runtime.state import RunResult
 from core.spend.money import places_needed, written_amount
 from core.spend.periods import first_of_month
+from core.trainer.words_es import ALARM, fitted
 from core.trainer.words_es import OFF as TRAINER_OFF
 from db.inbound import Received, finish_inbound, receive_message
 from db.messaging import said_since
@@ -118,6 +120,9 @@ READ_TIMEOUT_S = 30.0
 TRAINER_TIMEOUT_S = 75.0
 DAY = timedelta(days=1)
 NO_MOMENT = datetime(1970, 1, 1, tzinfo=UTC)
+# What he is told when a model sees a sign of alarm in what he wrote. It is made here, once
+# and before anything arrives, so that nothing is left that can go wrong when it is needed.
+GET_CARE = Reply(lines=fitted(ALARM), private=True)
 
 
 def _utc_now() -> datetime:
@@ -284,21 +289,23 @@ class Answers:
 
 
 class Reading(Protocol):
-    async def read(self, text: str) -> Command | None:
-        """The thing of the list a sentence asks for, or None."""
+    async def read(self, text: str) -> Heard:
+        """The thing of the list a sentence asks for, and whether it tells of a sign of
+        alarm."""
         ...
 
 
 class ModelReading:
-    """Has a model say which thing of the list a sentence asks for (core/messaging/
-    reading.py). An ordinary run of an agent with no tools: its budget, its audit events,
-    its place on the bill and the owner's pause switch are those of any other."""
+    """Has a model say which thing of the list a sentence asks for, and whether it tells of
+    a sign of alarm (core/messaging/reading.py). An ordinary run of an agent with no tools:
+    its budget, its audit events, its place on the bill and the owner's pause switch are
+    those of any other."""
 
     def __init__(self, *, space: Space, client: Client) -> None:
         self._space = space
         self._client = client
 
-    async def read(self, text: str) -> Command | None:
+    async def read(self, text: str) -> Heard:
         task_id = uuid4()
         run = RunRequest(
             space=self._space,
@@ -481,17 +488,23 @@ class Listening:
             return None
         try:
             async with asyncio.timeout(READ_TIMEOUT_S + 5):
-                command = await self._reader.read(text)
+                heard = await self._reader.read(text)
         except Exception as error:
             log.error("sentence_not_read", space=self.space.value, error=type(error).__name__)
             return None
-        # One word of the list, or that there was none. Nothing of the sentence.
+        # One word of the list, or that there was none, and whether the fixed words for an
+        # alarm are what he is told. Nothing of the sentence.
         log.info(
             "sentence_read",
             space=self.space.value,
-            command=command.value if command else None,
+            command=heard.command.value if heard.command else None,
+            alarm=heard.alarm,
         )
-        return None if command is None else Verdict(Handled.ANSWERED, command)
+        if heard.alarm:
+            # Whose the sentence is no longer matters. It is recorded as the trainer's, so
+            # that what he wrote of his body is emptied from the record like the rest.
+            return Verdict(Handled.ANSWERED, Command.TRAINER, alarm=True)
+        return None if heard.command is None else Verdict(Handled.ANSWERED, heard.command)
 
     async def _write_down(self, incoming: Incoming, channel: Channel, now: datetime) -> Received:
         async with self._engine.begin() as conn:
@@ -514,6 +527,9 @@ class Listening:
     async def _message(
         self, verdict: Verdict, received: Received, asked: "_Asked | None"
     ) -> Message:
+        if verdict.alarm:
+            # Said at once, with nobody else asked and whether or not there is a trainer.
+            return GET_CARE
         if verdict.command is Command.TRAINER:
             if self._trainer is None or asked is None:
                 return Reply(lines=TRAINER_OFF)

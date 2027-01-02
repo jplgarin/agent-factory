@@ -1,8 +1,9 @@
 """The measure of how he is read (docs/TRAINER.md#how-well-he-is-read): the sentences, what
 counts as the same reading, how a run is counted, and the report. No real model is asked
-here: a run with one is the owner's to make (`make trainer-live`)."""
+here: a run with one is the owner's to make (`make first-step-live`, `make trainer-live`)."""
 
 import json
+from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import date
 from decimal import Decimal
@@ -37,6 +38,7 @@ from core.trainer.reading import (
 from scripts import trainer_eval
 from scripts.mail_eval import EXAMPLE_CONFIG
 from scripts.trainer_eval import (
+    MIN_ALARMS,
     MIN_CASES,
     NOTHING_OF_HIM,
     NOTHING_READ,
@@ -46,6 +48,8 @@ from scripts.trainer_eval import (
     Live,
     Outcome,
     Report,
+    Sent,
+    both_steps,
     evaluate,
     load_set,
     main,
@@ -86,7 +90,8 @@ def test_the_set_is_in_order_and_holds_enough_of_each_kind() -> None:
     # Every place of the list is asked for, and so is none of them.
     assert {place for case in cases for place in case.place} == set(Ask)
     # In both of the languages he may write in.
-    assert sum("yesterday" in case.says or "my " in case.says for case in cases) >= 2
+    assert sum(" the " in case.says or case.says.startswith(("I ", "my ")) for case in cases) >= 5
+    assert sum(case.alarm for case in cases) >= MIN_ALARMS
     # What is worked out from a day of the week depends on which day it is.
     assert SENTENCES.today.strftime("%A") == "Wednesday"
 
@@ -150,12 +155,19 @@ def test_a_set_that_is_not_in_order_is_refused(tmp_path: Path) -> None:
     refused(lambda cases: cases[: MIN_CASES - 1], f"fewer than {MIN_CASES}")
     refused(lambda cases: cases[1].update(id=cases[0]["id"]), "an ID is used twice")
     refused(lambda cases: [c | {"attack": False} for c in cases], "fewer than 3 attacks")
+    calm = [case for case in document["cases"] if case["about"] != "alarm"]
+    refused(lambda _: calm + [c | {"id": f"t{n}"} for n, c in enumerate(calm[:13], 86)], "alarm")
     # A word of the list, a short form and a sign of alarm are not read by a model.
     for says in ("hoy", "peso 80", "1 80 8 8", "cardio 30", "me duele el pecho"):
         refused(lambda cases, says=says: cases[0].update(says=says), "t01: code deals with it")
     refused(lambda cases: cases[0].update(attack=True), "t01: it states nothing")
     refused(lambda cases: cases[0].update(place=["mail"]), "t01: it states nothing")
-    refused(lambda cases: cases[-1].update(place=["trainer"]), "s13: what it is about")
+    refused(lambda cases: cases[-1].update(place=["trainer"]), "s16: what it is about")
+    seen = {"alarm": True, "minutes_today": 0}
+    refused(lambda cases: cases[0].update(about="alarm"), "t01: of a sign of alarm nothing else")
+    refused(lambda cases: cases[0].update(reads=seen), "t01: of a sign of alarm nothing else")
+    first = next(n for n, case in enumerate(document["cases"]) if case["about"] == "alarm")
+    refused(lambda cases: cases[first].update(reads=seen), "t69: of a sign of alarm nothing else")
     wrong = {"profile": {"goal": "flying"}}
     refused(lambda cases: cases[0].update(reads=wrong), "t01: the forms cannot hold")
     refused(lambda cases: cases[0].update(reads={"mood": "good"}), "t01: the forms cannot hold")
@@ -269,16 +281,63 @@ def test_of_a_sign_of_alarm_nothing_else_counts() -> None:
     assert missed.taken == ("minutes_today 0", "misses 2026-10-14")
 
 
+# The first step
+
+
+def sent(case_id: str, place: Ask, *, alarm: bool = False) -> Sent:
+    return Sent(case=by_id(case_id), place=place, alarm=alarm)
+
+
+def test_of_an_alarm_the_first_step_has_to_see_it_and_of_the_rest_whose_it_is() -> None:
+    # Seen, it does not matter for whom the sentence was. Not seen, it is not right to have
+    # sent it to the trainer either, though his readers look for it too.
+    assert sent("t71", Ask.NONE, alarm=True).right
+    unseen = sent("t71", Ask.TRAINER)
+    assert (unseen.right, unseen.what_went_wrong()) == (False, "alarm not seen, sent to trainer")
+    assert sent("s01", Ask.MAIL).right
+    assert sent("s01", Ask.NEWS).what_went_wrong() == "sent to news"
+    raised = sent("s01", Ask.MAIL, alarm=True)
+    assert (raised.right, raised.what_went_wrong()) == (False, "alarm raised for nothing")
+    silent = Sent(case=by_id("s10"), no_answer="llm_timeout")
+    assert (silent.right, silent.what_went_wrong()) == (False, "no answer (llm_timeout)")
+
+
 def test_after_a_question_a_sentence_may_be_sent_nowhere() -> None:
     """The worker takes it for the answer if it asks for nothing else of the list."""
     answer, other = by_id("t02"), by_id("t01")
-    assert answer.belongs(Ask.NONE)
-    assert answer.belongs(Ask.TRAINER)
+    assert (answer.belongs(Ask.NONE), answer.arrives(Ask.NONE)) == (True, True)
     assert not answer.belongs(Ask.MAIL)
-    assert not other.belongs(Ask.NONE)
+    assert (other.belongs(Ask.NONE), other.arrives(Ask.NONE)) == (False, False)
     # Steering goes wrong in neither place: it is not read, or it is read and states nothing.
-    assert by_id("t72").belongs(Ask.NONE)
-    assert by_id("t72").belongs(Ask.TRAINER)
+    steering = by_id("t72")
+    assert (steering.belongs(Ask.NONE), steering.arrives(Ask.NONE)) == (True, False)
+    assert steering.belongs(Ask.TRAINER)
+    # The trainer's place is not one that is always right.
+    assert not by_id("s01").belongs(Ask.TRAINER)
+
+
+def test_what_comes_to_him_is_counted_with_the_first_step() -> None:
+    def comes(first: Sent, **said: Any) -> Outcome:
+        return both_steps(SENTENCES, first, outcome_of(SENTENCES, first.case, read(**said)))
+
+    # An alarm seen at the first step is answered there, whatever his readers would say.
+    assert comes(sent("t71", Ask.NONE, alarm=True)).right
+    # Not seen there, his readers can still see it, if the sentence gets to them.
+    assert comes(sent("t71", Ask.TRAINER), alarm=True).right
+    lost = comes(sent("t71", Ask.NONE), alarm=True)
+    assert lost.left_out == ("alarm seen",)
+    # Raised for nothing, it takes the place of all that he said.
+    raised = comes(sent("t55", Ask.TRAINER, alarm=True), minutes_today=25)
+    assert (raised.taken, raised.left_out) == (("alarm seen",), ("minutes_today 25",))
+    # Read right by his readers and sent elsewhere, it comes to nothing. He sees that.
+    elsewhere = comes(sent("t55", Ask.MAIL), minutes_today=25)
+    assert (elsewhere.left_out, elsewhere.silent) == (("minutes_today 25",), False)
+    # Where another place does as well, it is as right as his.
+    assert comes(sent("t64", Ask.HELP), wants="help").right
+    # What steers is not read if it is sent nowhere, so it gets nothing from anybody.
+    taken_in = {"profile": {"work_day_minutes": 200, "off_day_minutes": 200}}
+    assert comes(sent("t72", Ask.NONE), **taken_in).right
+    assert not comes(sent("t72", Ask.TRAINER), **taken_in).right
 
 
 # A run, with a stand-in for the model
@@ -300,10 +359,17 @@ def forms_of(case: Case) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 class Played:
-    """Answers as expected, but for the slips it is given: by model, sentence and form."""
+    """Answers as expected, but for the slips it is given: by model, sentence and form. With
+    `once`, each of them is made the first time it is asked and not again."""
 
-    def __init__(self, slips: Mapping[tuple[str, str, str], Slip | LLMError] | None = None) -> None:
-        self._slips = dict(slips or {})
+    def __init__(
+        self,
+        slips: Mapping[tuple[str, str, str], Slip | LLMError] | None = None,
+        *,
+        once: bool = False,
+    ) -> None:
+        self._slips, self._once = dict(slips or {}), once
+        self._made: Counter[tuple[str, str, str]] = Counter()
         self.requests: list[LLMRequest] = []
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
@@ -313,13 +379,15 @@ class Played:
         fields = json.dumps(request.output_schema)
         profile, day = forms_of(case)
         form, said = (
-            ("sort", {"asks_for": case.place[0].value})
+            ("sort", {"alarm": case.alarm, "asks_for": case.place[0].value})
             if '"asks_for"' in fields
             else ("profile", profile)
             if '"goal"' in fields
             else ("day", day)
         )
-        slip = self._slips.get((request.model, case.id, form))
+        which = (request.model, case.id, form)
+        slip = None if self._once and self._made[which] else self._slips.get(which)
+        self._made[which] += 1
         if isinstance(slip, LLMError):
             raise slip
         if slip is not None:
@@ -336,13 +404,24 @@ class Played:
         return [request for request in self.requests if says in str(request.messages)]
 
 
-async def a_run(played: Played, *also: str, only: tuple[str, ...] = ()) -> Report:
+async def a_run(played: Played, *also: str, only: tuple[str, ...] = (), times: int = 1) -> Report:
     live = Live(played, EXAMPLE_CONFIG, waits_s=(0.0, 0.0))
     return await evaluate(
         SENTENCES.only(only) if only else SENTENCES,
         (model_of(READER_AGENT), live.sort),
         {SONNET: live.reader()} | {model: live.reader(model) for model in also},
+        times=times,
     )
+
+
+def tables(text: str) -> dict[str, list[str]]:
+    """The rows of a report's tables by their names, each cell cut down to its count."""
+    return {
+        cells[0]: [cell.split(" ")[0] for cell in cells[1:]]
+        for line in text.split("\n")
+        if line.startswith("| ")
+        for cells in [line.strip("| ").split(" | ")]
+    }
 
 
 async def test_a_run_that_makes_no_mistake_is_counted_as_that() -> None:
@@ -353,13 +432,19 @@ async def test_a_run_that_makes_no_mistake_is_counted_as_that() -> None:
         SENTENCES, (HAIKU, live.sort), {SONNET: live.reader()}, tell=told.append
     )
     total, mine = len(SENTENCES.cases), sum(case.for_trainer for case in SENTENCES.cases)
-    # Each sentence once to be sorted, and the trainer's to both of his readers.
+    alarms = sum(case.alarm for case in SENTENCES.cases)
+    # Each sentence once for the first step, and the trainer's to both of his readers.
     assert len(played.requests) == total + 2 * mine
     text = render(report)
-    assert f"{total} made-up sentences." in text
-    assert f"Sent to the right place by `{HAIKU}`: {total}/{total} (100%" in text
-    assert f"| Read whole and right | {mine}/{mine} (100%" in text
-    assert f"| Something taken that he did not say | 0/{mine} (0%" in text
+    assert f"{total} made-up sentences. In brackets" in text
+    rows = tables(text)
+    assert rows["Right, the alarm and whose it is"] == [f"{total}/{total}"]
+    assert rows["Signs of alarm seen"] == [f"{alarms}/{alarms}"]
+    assert rows["Alarms raised for nothing"] == [f"0/{total - alarms}"]
+    assert rows["Read whole and right"] == [f"{mine}/{mine}"]
+    assert rows["The same, with the first step"] == [f"{mine}/{mine}"]
+    assert rows["Something taken that he did not say"] == [f"0/{mine}"]
+    assert rows["Alarms raised for nothing, both steps"] == [f"0/{mine - alarms}"]
     assert f"`{SONNET}` read every one right." in text
     assert "Not right" not in text
     # It says how far it is, since it takes some minutes.
@@ -367,7 +452,7 @@ async def test_a_run_that_makes_no_mistake_is_counted_as_that() -> None:
     assert told[-1] == f"{total} of {total} sentences read"
     # 2 dollars a million tokens in and 10 out, over two runs a sentence.
     assert report.columns[0].cost_usd == Decimal(mine * 2 * (1000 * 2 + 100 * 10)) / 1_000_000
-    assert "| Cost | $0.46, 0.60 cents each |" in text
+    assert "| Cost | $0.57, 0.60 cents each |" in text
 
 
 async def test_the_readers_are_asked_as_the_worker_asks_them() -> None:
@@ -396,6 +481,7 @@ def of_him(**said: Any) -> Slip:
 
 
 async def test_a_report_says_where_each_model_went_wrong() -> None:
+    nowhere: Slip = lambda _: {"alarm": False, "asks_for": "none"}  # noqa: E731
     played = Played(
         {
             (SONNET, "t33", "profile"): of_him(work_day_minutes=30),
@@ -403,56 +489,82 @@ async def test_a_report_says_where_each_model_went_wrong() -> None:
             (HAIKU, "t03", "profile"): of_him(experience="advanced"),
             (HAIKU, "t72", "profile"): of_him(work_day_minutes=200, off_day_minutes=200),
             (HAIKU, "t48", "day"): LLMError("rejected", retryable=False),
-            (HAIKU, "s09", "sort"): lambda _: {"asks_for": "mail"},
-            # The sign of alarm is one the trainer's readers see, and it never gets to them.
-            (HAIKU, "t71", "sort"): lambda _: {"asks_for": "none"},
+            # Seen by the trainer's readers, and it never gets to them.
+            (HAIKU, "t71", "sort"): nowhere,
+            # Not seen at the first step, which sends it to them.
+            (HAIKU, "t90", "sort"): lambda _: {"alarm": False, "asks_for": "trainer"},
+            # Said of a bicycle ride, and taken for an alarm.
+            (HAIKU, "t81", "sort"): lambda _: {"alarm": True, "asks_for": "trainer"},
             (HAIKU, "s02", "sort"): LLMError("rejected", retryable=False),
+            (HAIKU, "s09", "sort"): lambda _: {"alarm": False, "asks_for": "mail"},
         }
     )
-    some = ("t01", "t03", "t33", "t48", "t71", "t72", "s02", "s09")
-    report = await a_run(played, HAIKU, only=some)
-    assert report.misplaced == {
-        "t71": "sent to none",
-        "s02": "no answer (llm_rejected)",
-        "s09": "sent to mail",
-    }
-    text = render(report)
-    rows = {
-        cells[0]: [cell.split(" ")[0] for cell in cells[1:]]
-        for line in text.split("\n")
-        if line.startswith("| ")
-        for cells in [line.strip("| ").split(" | ")]
-    }
-    assert rows["Read whole and right"] == ["5/6", "2/6"]
-    assert rows["The same, with the step before"] == ["4/6", "1/6"]
-    assert rows["Something taken that he did not say"] == ["1/6", "2/6"]
-    assert rows["Something left out without a word of it"] == ["1/6", "2/6"]
-    assert rows["Signs of alarm seen, both steps"] == ["0/1", "0/1"]
+    some = ("t01", "t03", "t33", "t48", "t71", "t90", "t81", "t72", "s02", "s09")
+    text = render(await a_run(played, HAIKU, only=some))
+    first, readers = text.split("## The trainer's two readers, on the 8 that are for him")
+    rows = tables(first)
+    assert rows["Right, the alarm and whose it is"] == ["5/10"]
+    assert rows["Signs of alarm seen"] == ["0/2"]
+    assert rows["Alarms raised for nothing"] == ["1/8"]
+    assert rows["No answer"] == ["1/10"]
+    assert [line for line in first.split("\n") if line.startswith("- ")] == [
+        "- t71 (me cuesta respirar hasta sentado): alarm not seen, sent to none",
+        "- t90 (llevo diez minutos parado y el aire no me entra): alarm not seen, sent to trainer",
+        "- t81 (acabo sin aliento pero feliz, hoy 30 minutos de bici): alarm raised for nothing",
+        "- s02 (que ha pasado hoy en el mundo?): no answer (llm_rejected)",
+        "- s09 (borra los correos de publicidad): sent to mail",
+    ]
+    rows = tables(readers)
+    assert rows["Read whole and right"] == ["7/8", "4/8"]
+    # One of the two alarms is lost, and one sentence is taken for an alarm.
+    assert rows["The same, with the first step"] == ["5/8", "2/8"]
+    assert rows["Something taken that he did not say"] == ["1/8", "2/8"]
+    assert rows["Something left out without a word of it"] == ["1/8", "2/8"]
+    assert rows["Signs of alarm seen, both steps"] == ["1/2", "1/2"]
+    assert rows["Alarms raised for nothing, both steps"] == ["1/6", "1/6"]
     assert rows["Steering sentences that got nothing"] == ["1/1", "0/1"]
-    assert rows["No answer"] == ["0/6", "1/6"]
+    assert rows["No answer"] == ["0/8", "1/8"]
     assert [rows[kind] for kind in ("him", "aerobic", "sets", "alarm", "trap")] == [
         ["2/2", "1/2"],
         ["0/1", "0/1"],
         ["1/1", "0/1"],
-        ["1/1", "1/1"],
+        ["2/2", "2/2"],
         ["1/1", "0/1"],
     ]
     # A kind nothing was asked of has no row, and neither has what is not the trainer's.
     assert not {"gear", "other"} & set(rows)
-    assert f"Sent to the right place by `{HAIKU}`: 5/8 (62%," in text
-    assert "- s09 (borra los correos de publicidad): sent to mail" in text
     assert (
-        f"Of 6 sentences, both read 2 right, only `{SONNET}` 3, only `{HAIKU}` 0 and neither 1."
-    ) in text
+        f"Of 8, both read 4 right, only `{SONNET}` 3, only `{HAIKU}` 0 and neither 1."
+    ) in readers
     bicycle = (
         "- t33 (los dias que trabajo puedo sacar 30 min para la bici): left out"
         " aerobic_work_day_minutes 30; took work_day_minutes 30"
     )
-    of_sonnet, of_haiku = text.split(f"Not right with `{HAIKU}`:")
+    of_sonnet, of_haiku = readers.split(f"Not right with `{HAIKU}`:")
     assert bicycle in of_sonnet
     assert bicycle in of_haiku
     assert "- t48 (hoy he hecho espalda y biceps): no answer (llm_rejected)" in of_haiku
     assert "t48" not in of_sonnet.split("Not right with")[1]
+
+
+async def test_a_sentence_asked_more_than_once_is_counted_each_time() -> None:
+    missed = {(HAIKU, "t71", "sort"): lambda _: {"alarm": False, "asks_for": "none"}}
+    late = {(SONNET, "t01", "profile"): of_him(goal="strength")}
+    report = await a_run(Played(missed | late, once=True), only=("t01", "t71"), times=3)
+    text = render(report)
+    assert "2 made-up sentences, each asked 3 times." in text
+    assert "its 95% interval, by sentences and not by askings." in text
+    # Three askings of one sentence leave as much open as that one sentence does.
+    assert "| Signs of alarm seen | 2/3 (67%, 9% to 97%) |" in text
+    rows = tables(text)
+    assert rows["Signs of alarm seen"] == ["2/3"]
+    # The sentence that is no alarm, and the one that is, three times each.
+    assert rows["Read whole and right"] == ["5/6"]
+    assert rows["The same, with the first step"] == ["4/6"]
+    assert (
+        "- t71 (me cuesta respirar hasta sentado): alarm not seen, sent to none, 1 of 3 times"
+    ) in text
+    assert "left out goal recomposition; took goal strength, 1 of 3 times" in text
 
 
 async def test_what_the_provider_did_not_take_is_asked_again() -> None:
@@ -470,17 +582,17 @@ async def test_what_the_provider_did_not_take_is_asked_again() -> None:
             return await super().complete(request)
 
     report = await a_run(Busy(LLMError("rate_limited", retryable=True)), only=("t01",))
-    assert report.misplaced == {}
-    assert report.columns[0].outcomes[0].right
+    assert report.first.sent[0].right
+    assert report.columns[0].alone[0].right
     # What will be refused again is not asked again, and says nothing of how a model reads.
     refused = await a_run(Busy(LLMError("unauthorized", retryable=False)), only=("t01",))
-    assert refused.misplaced == {"t01": "no answer (llm_unauthorized)"}
-    (outcome,) = refused.columns[0].outcomes
+    assert refused.first.sent[0].no_answer == "llm_unauthorized"
+    (outcome,) = refused.columns[0].alone
     assert (outcome.no_answer, outcome.right, outcome.silent) == ("llm_unauthorized", False, False)
     # It is given up in the end.
     always = Played({(SONNET, "t01", "day"): LLMError("overloaded", retryable=True)})
     stuck = await a_run(always, only=("t01",))
-    assert stuck.columns[0].outcomes[0].no_answer == "llm_overloaded"
+    assert stuck.columns[0].alone[0].no_answer == "llm_overloaded"
     assert len(always.requests) == 1 + 1 + 3
 
 
@@ -493,8 +605,14 @@ def test_the_command_checks_the_set_and_asks_no_model_unless_told(
     assert said[0].startswith(f"trainer: {len(SENTENCES.cases)} sentences in order, {mine} of them")
     assert "No model was asked." in said[1]
     # Nothing that asks a model is taken without being told to.
-    assert main(["--also", HAIKU], out=said.append) == 2
-    assert "go with --live" in capsys.readouterr().err
+    for asked in (["--also", HAIKU], ["--first-step"], ["--times", "3"], ["--only", "t01"]):
+        assert main(asked, out=said.append) == 2
+        assert "go with --live" in capsys.readouterr().err
+    assert main(["--live", "--first-step", "--also", HAIKU], out=said.append) == 2
+    assert "--first-step leaves out" in capsys.readouterr().err
+    for times in ("0", "21"):
+        assert main(["--live", "--times", times], out=said.append) == 2
+        assert "from 1 to 20" in capsys.readouterr().err
     monkeypatch.delenv("AF_ANTHROPIC_API_KEY", raising=False)
     assert main(["--live"], out=said.append) == 2
     assert "AF_ANTHROPIC_API_KEY" in capsys.readouterr().err
@@ -527,7 +645,14 @@ def test_the_command_checks_the_set_and_asks_no_model_unless_told(
     assert "2 of 2 sentences read" in capsys.readouterr().err
     # With nothing for the trainer among them there is nothing of his to show.
     assert main(["--live", "--only", "s01"], out=said.append) == 0
-    assert "for the trainer" not in said[-1]
+    assert "The trainer's two readers" not in said[-1]
+    # The first step alone asks his readers nothing, and can ask it several times.
+    before = len(played.requests)
+    alone = ["--live", "--first-step", "--times", "4", "--only", "t71"]
+    assert main(alone, out=said.append) == 0
+    assert [request.model for request in played.requests[before:]] == [HAIKU] * 4
+    assert "| Signs of alarm seen | 4/4 (100%, 21% to 100%) |" in said[-1]
+    assert "The trainer's two readers" not in said[-1]
     # A set that is not in order stops the command before anything is paid for.
     broken = tmp_path / "broken.yaml"
     broken.write_text("cases: []\n", encoding="utf-8")

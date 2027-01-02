@@ -52,7 +52,9 @@ So the condition has to be loosened, and the question is by how little.
    are not written to `outbound_messages`. A worker can empty his words and cannot
    rewrite them: a trigger refuses.
 8. **A sign of alarm is answered by code, before anything else,** with fixed words and
-   with nothing kept, whether or not the trainer is switched on.
+   with nothing kept, whether or not the trainer is switched on. (Since 2027-01-02 the
+   agent that says whose a sentence is looks for one too, and the answer to it is the
+   same.)
 9. **It starts off, and then in a shadow mode of its own** in which it answers and keeps
    nothing.
 

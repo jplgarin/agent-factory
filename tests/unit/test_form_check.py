@@ -69,7 +69,7 @@ async def test_forms_the_provider_takes_pass_and_each_is_asked_about_once() -> N
     said = form_check.report(verdicts)
     assert f"{len(shown)} of {len(shown)} forms taken by the provider." in said
     assert "trainer_profile_reader: TrainerProfileReading on claude-sonnet-5-5, 28 fields" in said
-    assert "message_reader: MessageRead on claude-haiku-5-5, 1 field\n" in said
+    assert "message_reader: MessageRead on claude-haiku-5-5, 2 fields\n" in said
     assert "REFUSED" not in said
 
 

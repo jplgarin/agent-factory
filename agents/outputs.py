@@ -60,9 +60,10 @@ class NewsGrouping(Grouping):
 
 
 class MessageRead(Asked):
-    """What the message reader answers: the one thing of a short list that a sentence of
-    the owner's asks for, or none. One word and no text. Code looks the word up in its own
-    list and does the rest (docs/CONVERSATION.md)."""
+    """What the message reader answers: whether a sentence of the owner's tells of a sign of
+    alarm, and the one thing of a short list that it asks for, or none. A yes or no, one
+    word, and no text. Code looks the word up in its own list and does the rest
+    (docs/CONVERSATION.md)."""
 
 
 class TrainerProfileReading(ProfileForm):
