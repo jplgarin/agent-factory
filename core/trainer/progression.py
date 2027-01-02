@@ -1,9 +1,9 @@
 """How the work rises from one cycle to the next (docs/TRAINER.md).
 
 Four kinds of work, each with its own rule in core/trainer/evidence.py. The load of a
-lift goes up when what he did says it can. Aerobic minutes, stretching and jumps go up
-a little every cycle, to a ceiling. Where a source gives the figure it is the source's,
-and where it does not the figure is ours and the rule says so.
+lift goes up when what he did says it can, and so do aerobic minutes. Stretching and
+jumps go up a little every cycle, to a ceiling. Where a source gives the figure it is the
+source's, and where it does not the figure is ours and the rule says so.
 """
 
 from collections.abc import Sequence
@@ -17,6 +17,7 @@ USES = (
     "no_deload",
     "cardio_target",
     "cardio_progression",
+    "aerobic_cycles",
     "longest_run",
     "intervals",
     "stretching",
@@ -33,11 +34,13 @@ SESSIONS_AT_THE_TOP = 2
 # Rule `cardio_target`: minutes a week of moderate effort, a vigorous one counting as two.
 CARDIO_AIM_MIN = 150
 VIGOROUS_COUNTS = 2
-# Rule `cardio_progression`: a tenth more each cycle. Where he starts from nothing, and
-# the tenth itself, are ours.
+# Rule `cardio_progression`: a tenth more after each cycle he did them in. Where he starts
+# from nothing, and the tenth itself, are ours.
 CARDIO_RISE = Decimal("1.10")
 CARDIO_FROM_NOTHING_MIN = 40
-ROUND_TO_MIN = 5
+# Rule `aerobic_cycles`: the part of a cycle's aerobic minutes that counts as having done
+# them. Ours.
+ENOUGH_AEROBIC = Decimal("0.75")
 # Rule `intervals`: one session of intervals once he does this much a week. Ours.
 INTERVALS_FROM_MIN = 90
 # Rule `longest_run`: a run is at most this much longer than his longest in 30 days.
@@ -83,19 +86,23 @@ def next_load(
 
 def cardio_minutes(now_a_week: int, cycles_done: int) -> int:
     """The moderate minutes a week to aim at this cycle, from what he did before the
-    plan began. Somebody who already does more than the aim keeps what he does."""
+    plan began. `cycles_done`: the cycles he did them in. Somebody who already does more
+    than the aim keeps what he does."""
     start = now_a_week if now_a_week > 0 else CARDIO_FROM_NOTHING_MIN
     if start >= CARDIO_AIM_MIN:
         return start
-    risen = Decimal(start) * CARDIO_RISE ** max(cycles_done, 0)
-    rounded = int(risen / ROUND_TO_MIN) * ROUND_TO_MIN
-    return min(max(rounded, start), CARDIO_AIM_MIN)
+    return min(int(start * CARDIO_RISE ** max(cycles_done, 0)), CARDIO_AIM_MIN)
 
 
 def cardio_end(now_a_week: int) -> int:
     """Where the weekly minutes stop rising: the aim, or what he did before the plan if
     that was more."""
     return max(now_a_week, CARDIO_AIM_MIN)
+
+
+def kept_up(did: int, planned: int) -> bool:
+    """Whether he did enough of the aerobic minutes of a cycle for the next ones to rise."""
+    return planned > 0 and did >= planned * ENOUGH_AEROBIC
 
 
 def moderate_minutes(moderate: int, vigorous: int) -> int:

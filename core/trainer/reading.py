@@ -25,7 +25,14 @@ from core.orchestration.brief import TaskBrief
 from core.runtime.state import RunResult
 from core.trainer.conditioning import SHORTEST_BLOCK_MIN
 from core.trainer.exercises import LIBRARY, Exercise
-from core.trainer.log import MAX_EXERCISES_REPORTED, Done, done
+from core.trainer.log import (
+    MAX_BOUTS_REPORTED,
+    MAX_EXERCISES_REPORTED,
+    Bout,
+    Done,
+    bout,
+    done,
+)
 from core.trainer.measures import Measure, Measurement, measurement
 from core.trainer.models import (
     MAX_AEROBIC_DAYS,
@@ -99,6 +106,8 @@ class Unclear(StrEnum):
     AEROBIC = "aerobic"
     # Sets he did, where the exercise or a number of them is not clear.
     SETS = "sets"
+    # Aerobic work he did, where its minutes or its day are not clear.
+    AEROBIC_DONE = "aerobic_done"
     # A day he cannot train on, where which one is not clear or there are several.
     MISSED = "missed_day"
 
@@ -119,6 +128,7 @@ class DayUnclear(StrEnum):
     MINUTES = "minutes"
     MEASURE = "measure"
     SETS = "sets"
+    AEROBIC_DONE = "aerobic_done"
     MISSED = "missed_day"
 
 
@@ -220,6 +230,13 @@ class SetsRead(_Read):
         return value
 
 
+class BoutRead(_Read):
+    """Aerobic work he says he did, on one day."""
+
+    day: date
+    minutes: int
+
+
 class ProfileForm(_Read):
     """The answer of the reader of who he is and how he trains. There is no field a
     sentence could put words in.
@@ -250,6 +267,8 @@ class DayForm(_Read):
     unclear: tuple[DayUnclear, ...]
     # What he says he did in a session, an exercise at a time.
     sets: tuple[SetsRead, ...]
+    # The aerobic work he says he did, a day at a time.
+    aerobic_done: tuple[BoutRead, ...]
 
 
 class TrainerRead(_Read):
@@ -269,6 +288,8 @@ class TrainerRead(_Read):
     unclear: tuple[Unclear, ...]
     # What he says he did in a session, an exercise at a time.
     sets: tuple[SetsRead, ...]
+    # The aerobic work he says he did, a day at a time.
+    aerobic_done: tuple[BoutRead, ...]
 
 
 def joined(profile: ProfileForm, day: DayForm) -> TrainerRead:
@@ -285,6 +306,7 @@ def joined(profile: ProfileForm, day: DayForm) -> TrainerRead:
         move_to=day.move_to,
         unclear=tuple(one for one in Unclear if one.value in said),
         sets=day.sets,
+        aerobic_done=day.aerobic_done,
     )
 
 
@@ -312,6 +334,8 @@ class Understood:
     unclear: tuple[Unclear, ...] = ()
     # The sets he did, every number of them checked.
     done: tuple[Done, ...] = ()
+    # The aerobic work he did, its days and its minutes checked.
+    bouts: tuple[Bout, ...] = ()
     # The days whose session he misses, the one to deal with first, and the day he wants
     # that session on, if he named one.
     missed: tuple[date, ...] = ()
@@ -328,6 +352,7 @@ class Understood:
             and self.minutes_today is None
             and not self.unclear
             and not self.done
+            and not self.bouts
             and not self.missed
             and self.move_to is None
         )
@@ -469,6 +494,14 @@ def understood(read: TrainerRead, *, today: date) -> Understood:
             unclear.append(Unclear.SETS)
         else:
             reported.append(checked)
+    bouts: list[Bout] = []
+    for one in read.aerobic_done[:MAX_BOUTS_REPORTED]:
+        likely = bout(one.day, one.minutes, today=today)
+        if likely is None:
+            # A day that has not come or is too far back, or minutes that cannot be right.
+            unclear.append(Unclear.AEROBIC_DONE)
+        else:
+            bouts.append(likely)
     return Understood(
         wants=read.wants,
         alarm=read.alarm,
@@ -478,6 +511,7 @@ def understood(read: TrainerRead, *, today: date) -> Understood:
         minutes_today=minutes_today,
         unclear=tuple(dict.fromkeys(unclear)),
         done=tuple(reported),
+        bouts=tuple(bouts),
         missed=missed,
         move_to=move_to,
     )
@@ -566,17 +600,19 @@ def profile_brief(
             _ONLY_STATED,
             "This form holds what lasts: his goal, his experience, what he trains with, how"
             " long he has, his shifts, what hurts, what he wants brought up or stretched,"
-            " and how he likes to train. A measure of his body, the sets he did, what he"
-            " asks to be shown, the minutes he has today alone and a day he misses are read"
-            " elsewhere: leave them out, and do not put them in unclear.",
+            " and how he likes to train. A measure of his body, the sets he did, the aerobic"
+            " work he did on a day, what he asks to be shown, the minutes he has today alone"
+            " and a day he misses are read elsewhere: leave them out, and do not put them in"
+            " unclear.",
             _ALARM,
             "profile.goal: what he wants from training. recomposition is losing fat and"
             " gaining muscle at once. fitness is general health and being in shape.",
-            "profile.aerobic: each figure he gives of aerobic work (running, cycling,"
-            " swimming, brisk walking), with its kind. week_now: the minutes he does in a"
-            " week now. session: the minutes he asks to have in one session. Zero if he says"
-            " he does none, or wants none. If he asks for aerobic work and gives no figure,"
-            " put aerobic in unclear.",
+            "profile.aerobic: each figure he gives of the aerobic work (running, cycling,"
+            " swimming, brisk walking) he does in general or asks for, with its kind."
+            " week_now: the minutes he does in a week now. session: the minutes he asks to"
+            " have in one session. Zero if he says he does none, or wants none. If he asks"
+            " for aerobic work and gives no figure, put aerobic in unclear. What he did today"
+            " or on another day is none of these.",
             "Kinds of profile.aerobic on days with no lifting. work_day: the minutes he can"
             " or wants to do on a day of work. off_day: on a day off. If he does not say"
             " which kind of day, both. days: on how many of them he wants it. Minutes of"
@@ -621,8 +657,8 @@ def day_brief(text: str, *, today: date, session: Sequence[Exercise] = ()) -> Ta
         objective=(
             "Fill in the form with what the sentence inside the tags states about the day"
             " of the person who wrote it, for his personal trainer: what he asks to be"
-            " shown, a measure of his body, and what he did in a session. He writes in"
-            " Spanish or English."
+            " shown, a measure of his body, and the training he did. He writes in Spanish or"
+            " English."
         ),
         context=_fenced(text),
         constraints=(
@@ -631,10 +667,10 @@ def day_brief(text: str, *, today: date, session: Sequence[Exercise] = ()) -> Ta
             *session_told(session),
             _ONLY_STATED,
             "This form holds his day: what he asks to be shown, a measure of his body, the"
-            " sets he did, the minutes he has today alone, and a day he misses. His goal,"
-            " what he trains with, how long he has on his days in general, his shifts, what"
-            " hurts and how he likes to train are read elsewhere: leave them out, and do not"
-            " put them in unclear.",
+            " sets he did, the aerobic work he did, the minutes he has today alone, and a day"
+            " he misses. His goal, what he trains with, how long he has on his days in"
+            " general, his shifts, what hurts and how he likes to train are read elsewhere:"
+            " leave them out, and do not put them in unclear.",
             "wants: today if he asks what is on today, plan if he asks for his training"
             " plan or routine, profile if he asks what the trainer knows of him, help if"
             " he asks what the trainer can do. Otherwise nothing. " + _ALARM,
@@ -652,6 +688,11 @@ def day_brief(text: str, *, today: date, session: Sequence[Exercise] = ()) -> Ta
             " its seconds for an exercise that is held. If you cannot tell which exercise"
             " it is, or a number is missing, fill in nothing for it and put `sets` in"
             " unclear.",
+            "aerobic_done: the aerobic work (running, cycling, swimming, brisk walking) he"
+            " says he has done, a day at a time. day is its date, worked out from today's,"
+            " and today if he names none. minutes is how long it lasted, in minutes. If he"
+            " does not say how long, fill in nothing for it and put `aerobic_done` in"
+            " unclear. What he wants to do, can do, or does in a week in general is not this.",
             "measurements: a measure of his body that he states with its number. weight and"
             " muscle_mass in kg, waist, chest, arm, thigh and hips in cm, body_fat in"
             " percent, visceral_fat as the number a scale shows. Convert nothing. His"

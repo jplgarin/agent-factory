@@ -1,13 +1,13 @@
 # One of the trainer's two readers (docs/TRAINER.md). It reads one sentence the owner
 # wrote to his trainer and fills in a form of numbers and fixed words with what the
 # sentence states about his day: what he asks to be shown, a measure of his body, the
-# sets he did. Who he is and how he trains is the other reader's. It holds no tools,
-# stores nothing and delegates to nobody: code checks every number, decides what is kept,
-# and writes.
+# sets and the aerobic work he did. Who he is and how he trains is the other reader's. It
+# holds no tools, stores nothing and delegates to nobody: code checks every number, decides
+# what is kept, and writes.
 id: trainer_day_reader
 description: Fills in a form of numbers and fixed words with what a sentence of the owner's tells his trainer about his day.
 spaces: [personal]
-version: 0.1.0
+version: 0.2.0
 model: claude-sonnet-5-5
 system_prompt_path: prompts/trainer_day_reader.md
 tools: []

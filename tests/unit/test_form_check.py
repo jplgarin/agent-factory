@@ -56,7 +56,7 @@ def test_every_agents_form_is_shown_once_for_each_model_it_is_used_on() -> None:
         form = by_agent[spec.id]
         assert (form.model, form.name) == (spec.model, spec.output_schema)
     assert by_agent[PROFILE_AGENT].schema["title"] == "TrainerProfileReading"
-    assert (by_agent[PROFILE_AGENT].fields, by_agent[DAY_AGENT].fields) == (28, 14)
+    assert (by_agent[PROFILE_AGENT].fields, by_agent[DAY_AGENT].fields) == (28, 17)
 
 
 async def test_forms_the_provider_takes_pass_and_each_is_asked_about_once() -> None:

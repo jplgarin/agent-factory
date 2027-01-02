@@ -62,9 +62,10 @@ space's key. It writes in its own tables and can reach nothing else
 ([ADR 0009](docs/adr/0009-the-trainer-writes.md)). From what it knows of him, code makes the
 plan of his cycle and the session of each day, lifting first and then aerobic work and
 stretching, every rule resting on a named source or said to be ours. Days with no lifting
-can hold aerobic work of their own, if he says how long he has. The plan is worked out
-each time and never stored, so when his shifts change he says so once. When he cannot train
-on a day, code finds another one for that session and moves it if he says yes.
+can hold aerobic work of their own, if he says how long he has. He reports the sets and the
+aerobic work he does, and the plan rises by that record and by nothing else. It is worked
+out each time and never stored, so when his shifts change he says so once. When he cannot
+train on a day, code finds another one for that session and moves it if he says yes.
 
 Each space has a **brain** ([docs/BRAIN.md](docs/BRAIN.md),
 [ADR 0010](docs/adr/0010-the-brain.md)): what the owner told his agents to keep in mind,

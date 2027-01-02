@@ -40,6 +40,7 @@ from db.trainer import rewrap_trainer
 from integrations.crypto.envelope import KeyRing, SecretError
 from tests.db.conftest import Database
 from tests.unit.test_trainer_reading import aerobic, form
+from tests.unit.test_trainer_words import RISES
 
 OWN = Space.PERSONAL
 STRANGER = "2000000002"
@@ -186,6 +187,17 @@ async def sets_kept(worker: asyncpg.Connection, account: str) -> tuple[int, int]
     return row["kept"], row["withdrawn"]
 
 
+async def bouts_kept(worker: asyncpg.Connection, account: str) -> list[tuple[date, bool]]:
+    """The days of the aerobic work an account reported, and whether each still counts."""
+    rows = await worker.fetch(
+        "SELECT a.day, a.withdrawn_at IS NULL AS stands FROM trainer_aerobic a"
+        " JOIN trainer_users u ON u.space = a.space AND u.id = a.user_id WHERE u.account = $1"
+        " ORDER BY a.created_at, a.position",
+        account,
+    )
+    return [(row["day"], row["stands"]) for row in rows]
+
+
 async def counts(worker: asyncpg.Connection, account: str) -> dict[str, int]:
     """How many rows each of the trainer's tables holds for one account."""
     found = {}
@@ -251,6 +263,9 @@ async def test_each_change_is_a_version_and_the_one_before_is_still_there(
         "DELETE FROM trainer_sets",
         "UPDATE trainer_sets SET day = day",
         "UPDATE trainer_sets SET ciphertext = ciphertext",
+        "DELETE FROM trainer_aerobic",
+        "UPDATE trainer_aerobic SET day = day",
+        "UPDATE trainer_aerobic SET ciphertext = ciphertext",
         "DELETE FROM trainer_users",
     ):
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
@@ -496,7 +511,7 @@ async def test_today_is_the_session_of_the_day_or_a_day_of_rest(
     assert session[1].startswith("Sesión de hoy: cuerpo completo, ")
     assert session[2].startswith("1. Sentadilla con barra: ")
     assert session[3].startswith("· ")
-    assert session[-2:] == [words.LEGEND, words.LOG_HINT]
+    assert session[-3:-1] == [words.LEGEND, words.LOG_HINT]
     # The day after is the whole body again, led by another movement.
     after = await he.says("hoy", today=FIRST_DAY_OFF + timedelta(days=1))
     assert after[1].startswith("Sesión de hoy: cuerpo completo, ")
@@ -540,11 +555,11 @@ async def test_a_day_with_less_time_gets_a_shorter_session_and_nothing_of_it_is_
     # keeps, which is less than the day as planned has.
     whole, lifting = (int(part.split()[0]) for part in short[1].split(", ")[-2:])
     assert lifting < whole <= 30
-    assert short[-3] == (
+    assert short[-4] == (
         "Después, cardio: 7 min a ritmo moderado, un 5 o 6 sobre 10. Vale andar deprisa, bici,"
         " elíptica, remo o correr."
     )
-    assert usual[-3].startswith("Después, cardio: 11 min ")
+    assert usual[-4].startswith("Después, cardio: 11 min ")
     assert len(short) < len(usual)
     # A day he cannot train is said, and the plan is as it was.
     assert (await he.says("hoy no puedo ir", today=FIRST_DAY_OFF))[1] == words.SKIPPED_TODAY
@@ -926,9 +941,10 @@ async def test_aerobic_work_follows_the_lifting_in_his_plan_and_in_his_day(
     await he.says("todo de una vez")
     plan = await he.says("plan")
     # He has not said what he does now, so it starts as from nothing, and says so.
-    assert plan[-6:-2] == [
+    assert plan[-7:-2] == [
         "Cardio: 11 min después de las pesas, a ritmo moderado. Unos 38 min semanales.",
-        "Sube un 10 % cada ciclo que entrenes, hacia los 150 min semanales que recomienda la OMS.",
+        RISES,
+        "Para que cuente, apúntalo así: cardio 11.",
         "Parto de cero: si ya haces cardio, dime cuántos minutos a la semana.",
         words.NO_STRETCHING,
     ]
@@ -936,8 +952,12 @@ async def test_aerobic_work_follows_the_lifting_in_his_plan_and_in_his_day(
     whole, lifting = (int(part.split()[0]) for part in session[1].split(", ")[-2:])
     # The lifting was planned for what is left of his ninety minutes.
     assert whole == lifting + 11 <= 90
-    assert session[-3].startswith("Después, cardio: 11 min a ritmo moderado, un 5 o 6 sobre 10.")
-    assert session[-2:] == [words.LEGEND, words.LOG_HINT]
+    assert session[-4].startswith("Después, cardio: 11 min a ritmo moderado, un 5 o 6 sobre 10.")
+    assert session[-3:] == [
+        words.LEGEND,
+        words.LOG_HINT,
+        "Apunta los minutos que hagas, así: cardio 11.",
+    ]
     # None of it is kept: it is worked out from what he told.
     assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
 
@@ -969,8 +989,8 @@ async def test_a_tight_muscle_and_what_he_does_now_change_what_follows_at_once(
     )
     assert words.NO_STRETCHING not in stretched
     session = await he.says("hoy", today=FIRST_DAY_OFF)
-    assert session[-4].startswith("Después, cardio: 11 min ")
-    assert session[-3] == (
+    assert session[-5].startswith("Después, cardio: 11 min ")
+    assert session[-4] == (
         "Para acabar, estira sin dolor: femorales y flexores de cadera, 30 s por lado."
     )
     # What he does now is where the aerobic work starts, and nothing is assumed any more.
@@ -1106,9 +1126,9 @@ async def test_he_can_have_aerobic_work_on_the_days_he_does_not_lift(
     await he.says("me molesta la rodilla", today=second)
     sore = await he.says("hoy", today=second)
     assert sore[0] == day[0]
-    assert sore[
-        -1
-    ] == "Por lo que te molesta, mejor andar deprisa, bici o elíptica, y para si te" + (" duele.")
+    assert sore[-2] == (
+        "Por lo que te molesta, mejor andar deprisa, bici o elíptica, y para si te duele."
+    )
     # And none is one sentence too.
     assert await he.says("al final no quiero cardio los días sin pesas", today=second) == [
         "Apuntado en tu perfil:",
@@ -1367,9 +1387,184 @@ async def test_the_weekly_sets_rise_with_the_cycles_he_trained_in(
     # The fifth had one day, so it does not count.
     assert any(line.startswith("Llevas 4 ciclos entrenados: ahora van unas 12") for line in after)
     assert after != before
-    # The aerobic work rises with the same cycles, a tenth a cycle.
-    assert any(line.startswith("Cardio: 11 min ") for line in before)
-    assert any(line.startswith("Cardio: 15 min ") for line in after)
+    # The aerobic work does not rise with them: it goes by what he did of it, and he has
+    # reported none.
+    for plan in (before, during, after):
+        assert any(line.startswith("Cardio: 11 min ") for line in plan)
+
+
+async def test_aerobic_work_is_reported_by_its_minutes_and_kept_sealed(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF | aerobic(work_day=30)))
+    await he.says("todo de una vez")
+    # Read by code: no model is asked, even whose message it is.
+    for text in ("cardio 30", "ayer cardio 20 min"):
+        assert await he.claims(text) is Claim.SURE
+    # Two days of 22 minutes in the eight, which is what his plan starts with.
+    assert await he.says("cardio 25") == [
+        "Apuntado: cardio, 25 min hoy.",
+        "Este ciclo llevas 25 de los 44 min de tu plan.",
+        words.UNDO_HINT,
+    ]
+    yesterday = TODAY - timedelta(days=1)
+    assert (await he.says("cardio 20 ayer"))[:2] == [
+        "Apuntado: cardio, 20 min el jueves 24 dic.",
+        "Este ciclo llevas 45 min: ya tienes los 44 de tu plan.",
+    ]
+    # The day he names is the day it is kept under, which is what a cycle is told by.
+    assert await bouts_kept(worker, account) == [(TODAY, True), (yesterday, True)]
+    # Of a day before this cycle there is nothing to say of this one.
+    assert await he.says("cardio 15 ayer", today=yesterday) == [
+        "Apuntado: cardio, 15 min el miércoles 23 dic.",
+        words.UNDO_HINT,
+    ]
+    # Minutes nobody did are not kept, and he is told how to say it.
+    unclear = lines_of([words.UNCLEAR[Unclear.AEROBIC_DONE]])
+    for wrong in ("cardio 0", "cardio 2000"):
+        assert await he.says(wrong) == unclear
+    assert len(await bouts_kept(worker, account)) == 3
+    assert len(he.reader.shown) == 1
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
+
+
+async def test_aerobic_work_can_be_reported_by_somebody_with_no_plan_yet(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    he = Desk(engine, account)
+    assert await he.says("cardio 30") == ["Apuntado: cardio, 30 min hoy.", words.UNDO_HINT]
+    assert await bouts_kept(worker, account) == [(TODAY, True)]
+
+
+async def test_aerobic_work_said_in_a_sentence_is_read_with_its_day(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    yesterday = TODAY - timedelta(days=1)
+    told = [
+        {"day": yesterday.isoformat(), "minutes": 40},
+        {"day": TODAY.isoformat(), "minutes": 20},
+    ]
+    he = Desk(
+        engine,
+        account,
+        form(GYM_ON_DAYS_OFF),
+        form(aerobic_done=told, wants="plan"),
+        form(aerobic_done=[{"day": "2027-12-24", "minutes": 30}]),
+        form(unclear=["aerobic_done"]),
+    )
+    await he.says("todo de una vez")
+    answer = await he.says("ayer corrí 40 minutos y hoy he hecho 20 de bici. ¿Y mi plan?")
+    assert answer[:2] == [
+        "Apuntado: cardio, 40 min el jueves 24 dic y 20 min hoy.",
+        "Este ciclo llevas 60 min: ya tienes los 44 de tu plan.",
+    ]
+    assert answer[3].startswith("Tu plan para cada ciclo")
+    # What he did changes nothing of what is known of him.
+    assert await bouts_kept(worker, account) == [(yesterday, True), (TODAY, True)]
+    assert await counts(worker, account) == {"profiles": 1, "measurements": 0, "pending": 0}
+    # A day that has not come and minutes he did not give: nothing is kept, and it is said.
+    unclear = lines_of([words.UNCLEAR[Unclear.AEROBIC_DONE]])
+    assert await he.says("el año que viene corro 30 minutos") == unclear
+    assert await he.says("he salido a correr") == unclear
+    assert len(await bouts_kept(worker, account)) == 2
+
+
+async def test_his_aerobic_minutes_rise_only_after_a_cycle_he_did_them_in(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF | aerobic(work_day=30)))
+    await he.says("todo de una vez")
+    first = date(2026, 12, 24)
+
+    async def minutes_in(cycle: int) -> str:
+        plan = await he.says("plan", today=first + timedelta(days=8 * cycle))
+        (told,) = [line for line in plan if line.startswith("Cardio: ")]
+        return told.split(" semanales")[0].split("Unos ")[1]
+
+    async def does(cycle: int, *minutes: int) -> None:
+        for day, each in enumerate(minutes, start=1):
+            await he.says(f"cardio {each}", today=first + timedelta(days=8 * cycle + day))
+
+    assert await minutes_in(0) == "38 min"
+    # Lifting earns him none of it, and neither does half of what the plan has.
+    for day in (4, 5, 6):
+        await he.says("1 80 8 8 8", today=first + timedelta(days=day))
+    await does(0, 22)
+    assert await minutes_in(1) == "38 min"
+    # Three quarters is enough: 33 minutes of the 44 his plan had.
+    await does(1, 20, 13)
+    assert await minutes_in(2) == "43 min"
+    await does(2, 22, 22)
+    assert await minutes_in(3) == "47 min"
+    plan = await he.says("plan", today=first + timedelta(days=24))
+    assert "Para que cuente, apúntalo así: cardio 27. Llevas 2 ciclos." in plan
+    # A cycle away takes nothing from him, and three months away start him over.
+    assert await minutes_in(5) == "47 min"
+    assert await minutes_in(16) == "38 min"
+
+
+async def test_today_says_how_to_report_his_aerobic_work_and_then_that_he_has(
+    engine: AsyncEngine, account: str
+) -> None:
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF | aerobic(work_day=30)))
+    await he.says("todo de una vez")
+    # The second day of work is one of his days of aerobic work.
+    assert (await he.says("hoy"))[-1] == "Apunta los minutos que hagas, así: cardio 22."
+    await he.says("cardio 10")
+    await he.says("cardio 12")
+    assert (await he.says("hoy"))[-1] == "Hoy ya has apuntado 22 min de cardio."
+    # What he did today is of today.
+    tomorrow = await he.says("hoy", today=TODAY + timedelta(days=1))
+    assert tomorrow[-1] == "Apunta los minutos que hagas, así: cardio 22."
+
+
+async def test_aerobic_work_is_taken_back_and_shown_in_his_progress(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    both = form(measurements=[WEIGHS_80], aerobic_done=[{"day": TODAY.isoformat(), "minutes": 50}])
+    he = Desk(engine, account, both)
+    for week, minutes in enumerate((40, 45, 35)):
+        await he.says(f"cardio {minutes}", today=TODAY - timedelta(days=7 * (2 - week)))
+    await he.says("peso 80,4")
+    await he.says("cardio 300")
+    assert await he.says("deshacer") == [
+        "Quitado: cardio, 300 min hoy.",
+        "Sigue guardado como retirado: no se borra y ya no cuenta.",
+    ]
+    told = await he.says("progreso")
+    assert "Cardio, min por semana (la última es esta): 40, 45, 35." in told
+    # Then what he reported before it, whatever it was.
+    assert (await he.says("deshacer"))[0] == "Quitado: peso 80,4 kg."
+    assert (await he.says("deshacer"))[0] == "Quitado: cardio, 35 min hoy."
+    assert [stands for _, stands in await bouts_kept(worker, account)] == [True, True, False, False]
+    # Two things of one message are taken back one at a time, and both can be.
+    await he.says("peso 80 y 50 minutos de bici")
+    assert (await he.says("deshacer"))[0] == "Quitado: cardio, 50 min hoy."
+    assert (await he.says("deshacer"))[0] == "Quitado: peso 80,0 kg."
+    assert (await he.says("deshacer"))[0] == "Quitado: cardio, 45 min el viernes 18 dic."
+
+
+async def test_aerobic_work_reported_in_shadow_or_twice_is_kept_never_or_once(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    keys = ring()
+    he = Desk(engine, account, form(GYM_ON_DAYS_OFF | aerobic(work_day=30)), keys=keys)
+    await he.says("todo de una vez")
+    cause = uuid.uuid4()
+    await he.says("cardio 30", cause=cause)
+    assert await he.says("cardio 30", cause=cause) == list(words.ALREADY)
+    assert len(await bouts_kept(worker, account)) == 1
+    quiet = Desk(engine, account, keys=keys, settings=Trainer(enabled=True, shadow=True))
+    answer = await quiet.says("cardio 10")
+    assert answer == [
+        "Apuntado: cardio, 10 min hoy.",
+        "Este ciclo llevas 40 de los 44 min de tu plan.",
+        words.UNDO_HINT,
+        words.SHADOW,
+    ]
+    # And what it says it would take back stays as it was.
+    assert (await quiet.says("deshacer"))[-1] == words.SHADOW
+    assert await bouts_kept(worker, account) == [(TODAY, True)]
 
 
 async def test_sets_reported_in_shadow_or_twice_are_kept_never_or_once(
@@ -1501,8 +1696,15 @@ async def test_what_is_kept_is_sealed_and_bound_to_its_place(
     await he.says("quiero perder grasa")
     await he.says("peso 80,4, cintura 85")
     await he.says("press de banca 61,5 kg 9 9 7")
+    await he.says("cardio 137")
     stored = b""
-    for table in ("trainer_profiles", "trainer_measurements", "trainer_pending", "trainer_sets"):
+    for table in (
+        "trainer_profiles",
+        "trainer_measurements",
+        "trainer_pending",
+        "trainer_sets",
+        "trainer_aerobic",
+    ):
         rows = await superuser.fetch(
             f"SELECT t.* FROM {table} t JOIN trainer_users u ON u.id = t.user_id"
             " WHERE u.account = $1",
@@ -1514,7 +1716,7 @@ async def test_what_is_kept_is_sealed_and_bound_to_its_place(
             stored += bytes(row["ciphertext"])
     # Nothing he said can be found in what the database holds, by anybody.
     said = (b"build_muscle", b"lose_fat", b"knee", b"80.4", b"weight", b"dumbbells")
-    for word in (*said, b"bench_press", b"61.5", b"[9, 9, 7]", b"9,9,7"):
+    for word in (*said, b"bench_press", b"61.5", b"[9, 9, 7]", b"9,9,7", b"minutes", b":137"):
         assert word not in stored
     # Another key does not open it, and neither does this one for a row that was moved.
     other = Desk(engine, account, keys=ring())
@@ -1535,8 +1737,8 @@ async def test_rotating_the_key_rewraps_what_the_trainer_keeps_and_it_still_open
 ) -> None:
     # Rows other tests sealed with keys of their own are not this ring's to rewrap.
     await superuser.execute(
-        "TRUNCATE trainer_pending, trainer_measurements, trainer_sets, trainer_profiles,"
-        " trainer_users"
+        "TRUNCATE trainer_pending, trainer_measurements, trainer_sets, trainer_aerobic,"
+        " trainer_profiles, trainer_users"
     )
     old_key, new_key = os.urandom(32), os.urandom(32)
     old = KeyRing(OWN, {1: old_key})
@@ -1546,16 +1748,18 @@ async def test_rotating_the_key_rewraps_what_the_trainer_keeps_and_it_still_open
     await he.says("quiero perder grasa")
     await he.says("peso 80,4")
     await he.says("press de banca 61,5 kg 9 9 7")
+    await he.says("cardio 30")
     both = KeyRing(OWN, {1: old_key, 2: new_key})
     async with engine.begin() as conn:
-        # A profile, a change that waits, a measure and the sets of an exercise. The
-        # second time there is nothing.
-        assert await rewrap_trainer(conn, both) == 4
+        # A profile, a change that waits, a measure, the sets of an exercise and a bout of
+        # aerobic work. The second time there is nothing.
+        assert await rewrap_trainer(conn, both) == 5
         assert await rewrap_trainer(conn, both) == 0
     only_new = Desk(engine, account, keys=KeyRing(OWN, {2: new_key}))
     assert "- Objetivo: ganar músculo" in await only_new.says("perfil")
     assert (await only_new.says("sí"))[:2] == [words.ACCEPTED, "- objetivo: perder grasa"]
     # The last thing he reported is taken back first, and then the one before it.
+    assert (await only_new.says("deshacer"))[0] == "Quitado: cardio, 30 min hoy."
     assert (await only_new.says("deshacer"))[:2] == [
         "Quitado:",
         "- Press de banca, 61,5 kg: 9, 9, 7",

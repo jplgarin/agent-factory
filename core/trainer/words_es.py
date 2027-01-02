@@ -25,7 +25,7 @@ from core.trainer.conditioning import (
 )
 from core.trainer.cycle import CycleDay, DayKind
 from core.trainer.exercises import BY_ID, Exercise, Pattern
-from core.trainer.log import Day, Done, Proposal
+from core.trainer.log import Bout, Day, Done, Proposal
 from core.trainer.measures import UNITS, Measure, Measurement, Unit
 from core.trainer.models import (
     Area,
@@ -219,6 +219,10 @@ UNCLEAR = {
         "No me han quedado claras las series. Dímelas así: 1 80 8 8 8 7 (ejercicio de hoy,"
         " kilos y repeticiones)."
     ),
+    Unclear.AEROBIC_DONE: (
+        "No me ha quedado claro cuánto cardio has hecho o qué día. Dímelo así: cardio 30, o"
+        " cardio 30 ayer."
+    ),
     Unclear.MISSED: (
         "Muevo las sesiones de una en una y necesito saber de qué día es. Dímelo así: el"
         " jueves no puedo entrenar."
@@ -276,23 +280,25 @@ NOTHING_WAITING: tuple[str, ...] = ("No hay ningún cambio esperando tu respuest
 EXPIRED: tuple[str, ...] = ("Ese cambio ya había caducado. Si lo quieres, dímelo otra vez.",)
 ACCEPTED = "Hecho. Cambio aplicado:"
 REJECTED: tuple[str, ...] = ("De acuerdo, lo dejo como estaba.",)
-NOTHING_TO_UNDO: tuple[str, ...] = ("No hay ninguna medida ni serie tuya que deshacer.",)
+NOTHING_TO_UNDO: tuple[str, ...] = ("No hay ninguna medida, serie ni cardio que deshacer.",)
 ALREADY: tuple[str, ...] = ("Ese mensaje ya lo había apuntado.",)
 READ_FAILED: tuple[str, ...] = (
     "No he podido leer tu mensaje ahora. Prueba otra vez en un momento.",
     "Lo que se pide con una palabra o con números sigue funcionando: hoy, plan, peso 80,5.",
 )
 NOTHING_NEW: tuple[str, ...] = ("Eso ya lo tenía apuntado así.",)
+UNDO_HINT = "Escribe deshacer para quitar lo último."
 HELP: tuple[str, ...] = (
     "Soy tu entrenador. Esto es lo que entiendo:",
     "- hoy: tu día del ciclo y la sesión que toca",
     "- plan: el plan de tu ciclo",
     "- perfil: lo que sé de ti",
-    "- progreso: cómo han cambiado tu peso, tus medidas y tus cargas",
+    "- progreso: cómo han cambiado tu peso, tus medidas, tus cargas y tu cardio",
     "- peso 80,4 o cintura 85: apunta una medida. Puedes juntar varias con comas",
     "- 1 80 8 8 8 7: apunta el ejercicio 1 de hoy, con 80 kg y las repeticiones de cada"
     " serie. Sin peso, pon 0",
-    "- deshacer: quita lo último que apuntaste, medidas o series",
+    "- cardio 30: apunta los minutos de cardio que has hecho hoy. Si fue ayer: cardio 30 ayer",
+    "- deshacer: quita lo último que apuntaste: medidas, series o cardio",
     "- sí o no: responde a un cambio que te haya consultado",
     "También puedes contarme con tus palabras tu objetivo, tu material, tus minutos, tus"
     " molestias y tus turnos, qué grupo muscular quieres mejorar, cuánto cardio haces a la"
@@ -715,12 +721,40 @@ def done_lines(
     return lines
 
 
+STILL_KEPT = "Sigue guardado como retirado: no se borra y ya no cuenta."
+
+
 def undone_sets_lines(taken: Sequence[Done]) -> list[str]:
-    return [
-        "Quitado:",
-        *(f"- {sets_said(one)}" for one in taken),
-        "Sigue guardado como retirado: no se borra y ya no cuenta.",
+    return ["Quitado:", *(f"- {sets_said(one)}" for one in taken), STILL_KEPT]
+
+
+def bouts_said(bouts: Sequence[Bout], today: date) -> str:
+    """Aerobic work as it is told back to him: the minutes and the day of each bout."""
+    told = [
+        f"{one.minutes} min {'hoy' if one.day == today else f'el {weekday(one.day)}'}"
+        for one in bouts
     ]
+    return f"cardio, {listed(told)}"
+
+
+def bout_lines(
+    bouts: Sequence[Bout], today: date, *, so_far: int | None = None, planned: int = 0
+) -> list[str]:
+    """What was kept of the aerobic work he reported, and where that leaves the cycle he
+    is in. `so_far`: the minutes he has reported in it, or None where none of these is of
+    it or there is no plan. `planned`: the ones his plan has in it."""
+    lines = [f"Apuntado: {bouts_said(bouts, today)}."]
+    if so_far is not None and so_far < planned:
+        lines.append(f"Este ciclo llevas {so_far} de los {planned} min de tu plan.")
+    elif so_far is not None and planned:
+        lines.append(f"Este ciclo llevas {so_far} min: ya tienes los {planned} de tu plan.")
+    elif so_far is not None:
+        lines.append(f"Este ciclo llevas {so_far} min.")
+    return [*lines, UNDO_HINT]
+
+
+def undone_bouts_lines(taken: Sequence[Bout], today: date) -> list[str]:
+    return [f"Quitado: {bouts_said(taken, today)}.", STILL_KEPT]
 
 
 def rest(seconds: int) -> str:
@@ -790,15 +824,26 @@ def _how_hard(minutes: int) -> str:
     return f"{minutes} min a ritmo moderado, un {low} o {high} sobre 10"
 
 
-def aerobic_day_lines(minutes: int, *, sore: Collection[Area] = (), cut: bool = False) -> list[str]:
+def _to_report(minutes: int, did: int) -> str:
+    """How he reports the aerobic work of today, or that he has. `did`: the minutes he has
+    reported today."""
+    if did:
+        return f"Hoy ya has apuntado {did} min de cardio."
+    return f"Apunta los minutos que hagas, así: cardio {minutes}."
+
+
+def aerobic_day_lines(
+    minutes: int, *, sore: Collection[Area] = (), cut: bool = False, did: int = 0
+) -> list[str]:
     """What he does on a day with aerobic work and no lifting. `cut`: he has less time
-    today than the plan counted on."""
+    today than the plan counted on. `did`: the minutes he has reported today."""
     shorter = ", recortado" if cut else ""
     return [
         f"Hoy no hay pesas. Toca cardio{shorter}: {_how_hard(minutes)}. A ese ritmo puedes"
         " hablar, pero no cantar.",
         ways_line(sore),
         *([LONGEST_RUN] if Way.RUN in ways(sore) else []),
+        _to_report(minutes, did),
     ]
 
 
@@ -825,6 +870,7 @@ def session_lines(
     planned: date | None = None,
     in_its_place: bool = False,
     sore: Collection[Area] = (),
+    did: int = 0,
 ) -> list[str]:
     """One session, an exercise to a line. Under it, what he did of it last and the load
     for today, or the one thing to keep in mind while he has not done it yet. Then what
@@ -832,7 +878,8 @@ def session_lines(
     `cut_to`: the minutes he has today, when the session was cut to them.
     `planned`: the day it was moved from, if it was.
     `in_its_place`: today had aerobic work of its own, and the session has its place.
-    `sore`: the parts of him that hurt."""
+    `sore`: the parts of him that hurt.
+    `did`: the aerobic minutes he has reported today."""
     name, after = KINDS[session.kind], follows or Follows()
     whole = session.minutes + after.minutes
     lifting = f", {session.minutes} de fuerza" if after.minutes else ""
@@ -855,7 +902,8 @@ def session_lines(
         lines.append(
             f"· {slot.exercise.cue}" if before is None else last_time(slot.exercise, before)
         )
-    return [*lines, *follows_lines(after, sore=sore), LEGEND, LOG_HINT]
+    report = [_to_report(after.aerobic_min, did)] if after.aerobic_min else []
+    return [*lines, *follows_lines(after, sore=sore), LEGEND, LOG_HINT, *report]
 
 
 def _named(notes: Sequence[Note], kind: NoteKind) -> list[Note]:
@@ -946,6 +994,19 @@ def _aerobic_places(after: Conditioning) -> str:
     return " y ".join(places)
 
 
+def _how_it_rises(after: Conditioning) -> list[str]:
+    """What makes his minutes rise, and how he says he did them. Rules
+    `cardio_progression` and `aerobic_cycles`."""
+    done = "1 ciclo" if after.risen == 1 else f"{after.risen} ciclos"
+    so_far = f" Llevas {done}." if after.risen else ""
+    each = next(one.aerobic_min for one in (*after.days, *after.sessions) if one.aerobic_min)
+    return [
+        "Sube un 10 % tras cada ciclo en que haces tres cuartas partes o más, hacia los"
+        f" {CARDIO_AIM_MIN} min semanales que recomienda la OMS.",
+        f"Para que cuente, apúntalo así: cardio {each}.{so_far}",
+    ]
+
+
 def _where_it_rises(after: Conditioning) -> list[str]:
     """Where the minutes that are still to come go, when there are days with no lifting
     for them. Rule `aerobic_days`: those days first, and then the sessions."""
@@ -1008,12 +1069,9 @@ def aerobic_lines(after: Conditioning, missing: Sequence[str] = ()) -> list[str]
     elif after.full:
         lines += _full_lines(after, asked=bool(missing))
     else:
-        lines.append(
-            f"Sube un 10 % cada ciclo que entrenes, hacia los {CARDIO_AIM_MIN} min semanales que"
-            " recomienda la OMS."
-        )
+        lines += _how_it_rises(after)
         lines += _where_it_rises(after)
-        if after.start_assumed:
+        if after.start_assumed and not after.risen:
             lines.append("Parto de cero: si ya haces cardio, dime cuántos minutos a la semana.")
     return [*lines, *_left_to_rest(after), *missing]
 
@@ -1094,13 +1152,12 @@ def measure_lines(
         lines.append(
             f"Tu media de peso de los últimos siete días: {number(mean)} kg, con {made_of}."
         )
-    lines.append("Escribe deshacer para quitar lo último.")
-    return lines
+    return [*lines, UNDO_HINT]
 
 
 NO_PROGRESS = (
-    "Aún no hay nada que comparar. Apunta tu peso, tus medidas o tus series y aquí verás"
-    " cómo cambian."
+    "Aún no hay nada que comparar. Apunta tu peso, tus medidas, tus series o tu cardio y aquí"
+    " verás cómo cambian."
 )
 
 
@@ -1159,9 +1216,19 @@ def lift_line(one: Lift) -> str:
     return f"- {exercise.name}: de {first} a {last}, en {one.days} sesiones"
 
 
+def aerobic_progress_lines(weeks: Sequence[int]) -> list[str]:
+    """His aerobic minutes, a week at a time."""
+    if not weeks:
+        return []
+    if len(weeks) == 1:
+        return [f"Cardio: {weeks[0]} min en los últimos siete días."]
+    told = ", ".join(str(one) for one in weeks)
+    return [f"Cardio, min por semana (la última es esta): {told}."]
+
+
 def progress_lines(found: Progress, *, cycles_done: int = 0) -> list[str]:
-    """What his weight, his measures and his loads have done. It describes, and calls
-    nothing good or bad."""
+    """What his weight, his measures, his loads and his aerobic work have done. It
+    describes, and calls nothing good or bad."""
     if found.empty:
         return [NO_PROGRESS]
     lines = [f"Tu progreso de las últimas {WEEKS} semanas:"]
@@ -1179,6 +1246,7 @@ def progress_lines(found: Progress, *, cycles_done: int = 0) -> list[str]:
         lines.append(
             "Cargas: aún no has repetido ningún ejercicio, así que no hay con qué comparar."
         )
+    lines += aerobic_progress_lines(found.aerobic)
     trained = "1 día" if found.trained_days == 1 else f"{found.trained_days} días"
     cycles = "1 ciclo entrenado" if cycles_done == 1 else f"{cycles_done} ciclos entrenados"
     lines.append(f"Series apuntadas en {trained} de los últimos {RECENT_DAYS}. Llevas {cycles}.")
@@ -1186,7 +1254,4 @@ def progress_lines(found: Progress, *, cycles_done: int = 0) -> list[str]:
 
 
 def undone_lines(taken: Sequence[Measurement]) -> list[str]:
-    return [
-        "Quitado: " + ", ".join(measured(one) for one in taken) + ".",
-        "Sigue guardado como retirado: no se borra y ya no cuenta.",
-    ]
+    return ["Quitado: " + ", ".join(measured(one) for one in taken) + ".", STILL_KEPT]

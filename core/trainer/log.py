@@ -1,12 +1,14 @@
-"""What he did in a session, and the load that follows from it (docs/TRAINER.md).
+"""What he did, and what follows from it (docs/TRAINER.md).
 
 He reports the sets of an exercise with numbers alone, by the place the exercise has in
 the day's session: `1 80 8 8 8 7` is the first exercise, 80 kg, and the repetitions of
-each set. Code reads that, so the commonest thing he tells the trainer in a session
-costs nothing, takes no time, and cannot be read wrong by a model.
+each set. And his aerobic work by its minutes: `cardio 30`. Code reads both, so the
+commonest things he tells the trainer cost nothing, take no time, and cannot be read
+wrong by a model.
 
-From what he did, code proposes the load for next time (rule `progression` in
-core/trainer/evidence.py). Nothing here is a model's.
+From what he lifted, code proposes the load for next time (rule `progression` in
+core/trainer/evidence.py). From the cycles he trained in rise the weekly sets, and from
+the aerobic work of each cycle the minutes of the next. Nothing here is a model's.
 """
 
 import re
@@ -24,7 +26,8 @@ from core.trainer.models import Cycle, Equipment
 from core.trainer.progression import next_load
 
 # The rules this module applies, by their names in core/trainer/evidence.py. The load
-# itself is raised by rule `progression`, which core/trainer/progression.py applies.
+# itself is raised by rule `progression` and aerobic work by rule `aerobic_cycles`, which
+# core/trainer/progression.py applies.
 USES = ("smallest_step", "cycles_trained")
 
 MAX_LOAD_KG = Decimal(500)
@@ -50,6 +53,12 @@ STEP_KG: dict[Equipment, Decimal] = {
 OTHER_STEP_KG = Decimal("2.5")
 # Rule `cycles_trained`: a cycle counts when he reported sets on this many of its days.
 DAYS_FOR_A_CYCLE = 2
+# The most minutes of aerobic work he can report at once, and how far back its day may lie.
+# More, or further, and it was misread. Ours.
+MAX_BOUT_MIN = 600
+BOUT_REACH = timedelta(days=14)
+# The bouts of aerobic work in one message.
+MAX_BOUTS_REPORTED = 12
 
 
 class Done(BaseModel):
@@ -108,6 +117,49 @@ def quick_sets(text: str) -> Numbered | None:
         return None
     reps = tuple(int(one) for one in re.findall(r"\d+", match.group(3)))
     return Numbered(int(match.group(1)), Decimal(match.group(2).replace(",", ".")), reps)
+
+
+class Bout(BaseModel):
+    """Aerobic work he did on a day. Its minutes count, however few and however he did
+    them: rule `aerobic_effort` gives no least length."""
+
+    model_config = ConfigDict(frozen=True)
+
+    day: date
+    minutes: int = Field(ge=1, le=MAX_BOUT_MIN)
+
+
+def bout(day: date, minutes: int, *, today: date) -> Bout | None:
+    """Aerobic work he says he did, or None if its day or its minutes cannot be right."""
+    if not timedelta(0) <= today - day <= BOUT_REACH or not 1 <= minutes <= MAX_BOUT_MIN:
+        return None
+    return Bout(day=day, minutes=minutes)
+
+
+@dataclass(frozen=True, slots=True)
+class Timed:
+    """Aerobic work reported in the short form, by its minutes."""
+
+    minutes: int
+    days_ago: int
+
+
+_DAYS_AGO = {"hoy": 0, "today": 0, "ayer": 1, "yesterday": 1}
+_A_DAY = "|".join(_DAYS_AGO)
+# `cardio 30`, and `cardio 30 ayer` when it was yesterday.
+_TIMED = re.compile(
+    rf"^(?:({_A_DAY}) )?cardio ?:? ?(\d{{1,4}}) ?(?:min|minutos|minutes)?(?: ({_A_DAY}))?$"
+)
+
+
+def quick_aerobic(text: str) -> Timed | None:
+    """Aerobic work in the short form, or None if the message is not in that form. What he
+    wants to do, or does in a week, is never in it: those are sentences."""
+    match = _TIMED.match(fold(text).rstrip(" .!"))
+    if match is None or (match.group(1) and match.group(3)):
+        return None
+    when = match.group(1) or match.group(3) or "hoy"
+    return Timed(int(match.group(2)), _DAYS_AGO[when])
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,11 +226,40 @@ def proposal(days: Sequence[Day], exercise: Exercise, *, top: int) -> Proposal |
     return Proposal(last, load)
 
 
+def _cycle_of(cycle: Cycle, day: date) -> int:
+    """Which cycle a day falls in, counted from the one that starts on his first day of
+    work. Negative before it."""
+    return (day - cycle.first_work_day).days // (cycle.work_days + cycle.off_days)
+
+
 def cycles_trained(cycle: Cycle, days: Iterable[date], today: date, *, sessions: int) -> int:
     """How many cycles before the one today falls in he trained in: the ones in which he
     reported sets on at least two days, or on one where his plan has one session."""
-    length = cycle.work_days + cycle.off_days
-    this = (today - cycle.first_work_day).days // length
-    per_cycle = Counter((day - cycle.first_work_day).days // length for day in set(days))
+    this = _cycle_of(cycle, today)
+    per_cycle = Counter(_cycle_of(cycle, day) for day in set(days))
     needed = max(1, min(DAYS_FOR_A_CYCLE, sessions))
     return sum(1 for index, count in per_cycle.items() if index < this and count >= needed)
+
+
+def aerobic_by_cycle(cycle: Cycle, bouts: Iterable[Bout], today: date) -> tuple[int, ...]:
+    """The aerobic minutes he reported in each cycle before the one today falls in, oldest
+    first. One with none is left out. After as long with none as an exercise is remembered
+    for, it starts again. Rule `aerobic_cycles`."""
+    standing: list[Bout] = []
+    for one in sorted(bouts, key=lambda one: one.day):
+        if standing and one.day - standing[-1].day > HISTORY:
+            standing.clear()
+        standing.append(one)
+    if standing and today - standing[-1].day > HISTORY:
+        return ()
+    minutes: Counter[int] = Counter()
+    for one in standing:
+        minutes[_cycle_of(cycle, one.day)] += one.minutes
+    this = _cycle_of(cycle, today)
+    return tuple(total for index, total in sorted(minutes.items()) if index < this)
+
+
+def aerobic_this_cycle(cycle: Cycle, bouts: Iterable[Bout], today: date) -> int:
+    """The aerobic minutes he reported in the cycle today falls in."""
+    this = _cycle_of(cycle, today)
+    return sum(one.minutes for one in bouts if _cycle_of(cycle, one.day) == this)

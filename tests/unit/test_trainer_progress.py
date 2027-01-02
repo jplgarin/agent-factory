@@ -7,7 +7,7 @@ from decimal import Decimal
 from core.messaging.models import MAX_LINE_CHARS, MAX_REPLY_LINES
 from core.trainer import words_es as words
 from core.trainer.intent import WORDS, Word
-from core.trainer.log import Day, Done, done
+from core.trainer.log import MAX_BOUT_MIN, Bout, Day, Done, done
 from core.trainer.measures import SIDED, Measure, Measurement, measurement
 from core.trainer.models import Side
 from core.trainer.progress import (
@@ -20,6 +20,7 @@ from core.trainer.progress import (
     Progress,
     WeekOf,
     Weight,
+    aerobic_weeks,
     changes,
     lifts_of,
     progress,
@@ -27,7 +28,9 @@ from core.trainer.progress import (
 )
 
 TODAY = date(2027, 3, 1)
-NOTHING = Progress(weight=None, measures=(), lifts=(), more_lifts=0, done_once=0, trained_days=0)
+NOTHING = Progress(
+    weight=None, measures=(), lifts=(), more_lifts=0, done_once=0, trained_days=0, aerobic=()
+)
 
 
 def ago(days: int) -> date:
@@ -48,6 +51,11 @@ def did(exercise: str, load: float, *reps: int) -> Done:
 
 def weights(*points: tuple[int, float]) -> list[tuple[date, Decimal]]:
     return [(ago(days), Decimal(str(value))) for days, value in points]
+
+
+def bouts(*points: tuple[int, int]) -> list[Bout]:
+    """Aerobic work so many days ago, of so many minutes."""
+    return [Bout(day=ago(days), minutes=minutes) for days, minutes in points]
 
 
 def test_weight_is_told_in_means_of_a_week_the_latest_and_the_oldest() -> None:
@@ -150,6 +158,27 @@ def test_only_so_many_exercises_are_shown_and_the_rest_are_counted() -> None:
     assert NOTHING.empty
 
 
+def test_aerobic_work_is_told_a_week_at_a_time_from_the_first_he_reported_any_in() -> None:
+    # Weeks are counted back from today: the last one is the seven days that end today.
+    told = aerobic_weeks(bouts((30, 20), (28, 25), (9, 40), (7, 10), (6, 30), (0, 15)), TODAY)
+    assert told == (45, 0, 0, 50, 45)
+    # What is older than the weeks it looks at is left out, and so is a day to come.
+    edge = bouts((WINDOW.days, 90), (WINDOW.days - 1, 30), (-1, 60))
+    assert aerobic_weeks(edge, TODAY) == (30, *(0,) * (WEEKS - 1))
+    assert aerobic_weeks(bouts((3, 30), (3, 20)), TODAY) == (50,)
+    assert aerobic_weeks([], TODAY) == ()
+    found = progress(measured=[], entries=[], bouts=bouts((9, 40), (1, 45)), today=TODAY)
+    assert found.aerobic == (40, 45)
+    assert not found.empty
+    assert words.progress_lines(found) == [
+        "Tu progreso de las últimas 12 semanas:",
+        "Cardio, min por semana (la última es esta): 40, 45.",
+        "Series apuntadas en 0 días de los últimos 28. Llevas 0 ciclos entrenados.",
+    ]
+    one = progress(measured=[], entries=[], bouts=bouts((1, 45)), today=TODAY)
+    assert "Cardio: 45 min en los últimos siete días." in words.progress_lines(one)
+
+
 def test_the_summary_says_what_changed_and_calls_nothing_good_or_bad() -> None:
     record = [
         (ago(back), measured(Measure.WEIGHT, kilos))
@@ -235,10 +264,16 @@ def test_the_fullest_summary_fits_a_reply_and_the_word_for_it_is_his() -> None:
     longest = sorted(words.BY_ID.values(), key=lambda one: len(one.name))[-(MOST_LIFTS + 2) :]
     entries = [(ago(back), did(one.id, 222.5, 100)) for back in (80, 0) for one in longest]
     entries.append((ago(3), did(sorted(words.BY_ID)[0], 10, 5)))
-    found = progress(measured=sorted(record, key=lambda one: one[0]), entries=entries, today=TODAY)
+    found = progress(
+        measured=sorted(record, key=lambda one: one[0]),
+        entries=entries,
+        bouts=bouts(*((7 * week, MAX_BOUT_MIN) for week in range(WEEKS) for _ in range(2))),
+        today=TODAY,
+    )
     lines = words.progress_lines(found, cycles_done=99)
     assert found.more_lifts
     assert found.done_once
+    assert len(found.aerobic) == WEEKS
     assert len(lines) <= MAX_REPLY_LINES
     assert all(len(line) <= MAX_LINE_CHARS for line in lines)
     assert words.fitted(lines) == tuple(lines)

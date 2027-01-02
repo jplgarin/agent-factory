@@ -1,9 +1,11 @@
-"""His progress: what his weight, his measures and his loads have done (docs/TRAINER.md).
+"""His progress: what his weight, his measures, his loads and his aerobic work have done
+(docs/TRAINER.md).
 
 It describes and judges nothing: no figure here is called good or bad, and none is set
 against an aim. Weight is told as the mean of a week, because a body's weight moves from
 one day to the next for reasons that are neither fat nor muscle. The other measures and
-the loads are told as the first time and the last in the weeks it looks at.
+the loads are told as the first time and the last in the weeks it looks at. Aerobic work
+is told as its minutes, a week at a time.
 
 It reads only what he reported. A week with no weigh-in and an exercise done once are
 said to be that, and nothing is filled in.
@@ -14,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from core.trainer.log import Day, Done, history
+from core.trainer.log import Bout, Day, Done, history
 from core.trainer.measures import TENTH, WEEK, Measure, Measurement, week_mean
 from core.trainer.models import Side
 
@@ -89,6 +91,9 @@ class Progress:
     done_once: int
     # On how many of the last days he reported sets.
     trained_days: int
+    # His aerobic minutes a week at a time, oldest first, from the first week he reported
+    # any in to the one that ends today.
+    aerobic: tuple[int, ...]
 
     @property
     def empty(self) -> bool:
@@ -98,6 +103,7 @@ class Progress:
             and not self.lifts
             and not self.done_once
             and not self.trained_days
+            and not self.aerobic
         )
 
 
@@ -151,14 +157,27 @@ def lifts_of(entries: Iterable[tuple[date, Done]], today: date) -> tuple[list[Li
     return often, len(by_exercise) - len(often)
 
 
+def aerobic_weeks(bouts: Iterable[Bout], today: date) -> tuple[int, ...]:
+    """His aerobic minutes a week at a time, oldest first, from the first week he reported
+    any in. Weeks are counted back from today. One with none after that is a zero."""
+    minutes = [0] * WEEKS
+    for one in bouts:
+        if _within(one.day, today):
+            minutes[(today - one.day) // WEEK] += one.minutes
+    while minutes and not minutes[-1]:
+        minutes.pop()
+    return tuple(reversed(minutes))
+
+
 def progress(
     *,
     measured: Sequence[tuple[date, Measurement]],
     entries: Sequence[tuple[date, Done]],
+    bouts: Sequence[Bout] = (),
     today: date,
 ) -> Progress:
     """What he reported in the last weeks, set side by side. `measured` and `entries`
-    are oldest first, and may hold days from before the weeks it looks at."""
+    are oldest first, and all three may hold days from before the weeks it looks at."""
     weights = [(day, one.value) for day, one in measured if one.measure is Measure.WEIGHT]
     often, once = lifts_of(entries, today)
     recent = timedelta(days=RECENT_DAYS)
@@ -169,4 +188,5 @@ def progress(
         more_lifts=max(len(often) - MOST_LIFTS, 0),
         done_once=once,
         trained_days=len({day for day, _ in entries if _within(day, today, recent)}),
+        aerobic=aerobic_weeks(bouts, today),
     )

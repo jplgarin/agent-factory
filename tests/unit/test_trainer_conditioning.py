@@ -1,9 +1,10 @@
 """What he does besides lifting: aerobic work and stretching after it, in the minutes
-kept for them, and aerobic work on days of its own, rising with the cycles he trains in
-and never past the time he has (docs/TRAINER.md)."""
+kept for them, and aerobic work on days of its own. The stretching rises with the cycles
+he trains in and the aerobic work after the ones he did it in, and neither goes past the
+time he has (docs/TRAINER.md)."""
 
 from collections.abc import Iterator
-from datetime import date
+from datetime import date, timedelta
 from itertools import combinations
 
 import pytest
@@ -29,6 +30,7 @@ from core.trainer.conditioning import (
     ways,
     wishes,
 )
+from core.trainer.log import MAX_BOUT_MIN, Bout
 from core.trainer.models import (
     DAYS_IN_A_WEEK,
     MAX_MINUTES,
@@ -41,7 +43,15 @@ from core.trainer.models import (
     Profile,
     Tight,
 )
-from core.trainer.planning import CyclePlan, cycle_plan, own_day_minutes
+from core.trainer.planning import (
+    NO_PAST,
+    CyclePlan,
+    Past,
+    cycle_plan,
+    cycles_of,
+    own_day_minutes,
+    plan_of,
+)
 from core.trainer.progression import (
     CARDIO_AIM_MIN,
     CARDIO_FROM_NOTHING_MIN,
@@ -49,6 +59,7 @@ from core.trainer.progression import (
     STRETCH_SESSION_MAX_MIN,
     STRETCH_WEEK_MAX_MIN,
     cardio_minutes,
+    kept_up,
 )
 from core.trainer.schedule import SHORTEST_SESSION_MIN, longest_run
 
@@ -90,13 +101,23 @@ def following(
         cycle_days=cycle_days,
         now_a_week=now_a_week,
         asked=asked,
-        cycles_done=cycles_done,
+        did=all_of_it(cycles_done),
     )
+
+
+def all_of_it(cycles: int) -> tuple[int, ...]:
+    """The aerobic minutes of so many cycles in which he did all there was, and more."""
+    return (MAX_BOUT_MIN,) * cycles
+
+
+def grown(profile: Profile, cycles: int = 0) -> CyclePlan | None:
+    """His plan after so many cycles in which he did all there was in it."""
+    return cycle_plan(profile, cycles_done=cycles, aerobic_done=all_of_it(cycles))
 
 
 def of_him(cycles_done: int = 0, **changed: object) -> tuple[list[int], list[Follows]]:
     """The minutes of lifting and what follows it, a session at a time."""
-    plan = cycle_plan(HIM.model_copy(update=changed), cycles_done=cycles_done)
+    plan = grown(HIM.model_copy(update=changed), cycles_done)
     assert plan is not None
     return [one.minutes for one in plan.strength.sessions], list(plan.conditioning.sessions)
 
@@ -116,7 +137,7 @@ def test_a_quarter_of_a_session_is_kept_and_a_short_one_is_all_lifting() -> None
     assert kept(25) == 0
 
 
-def test_aerobic_work_starts_low_and_rises_with_the_cycles_he_trains_in() -> None:
+def test_aerobic_work_starts_low_and_rises_with_the_cycles_he_does_it_in() -> None:
     first = following(FOUR_OF_90, cycle_days=8, now_a_week=None)
     # Rule `cardio_progression`: somebody who has not said starts as from nothing.
     assert first.start_assumed
@@ -133,6 +154,89 @@ def test_aerobic_work_starts_low_and_rises_with_the_cycles_he_trains_in() -> Non
     # It is never asked for more than the rule gives this far into the plan.
     for done, held in enumerate(weeks):
         assert held <= cardio_minutes(0, done)
+
+
+def test_only_a_cycle_in_which_he_did_most_of_it_makes_it_rise() -> None:
+    """Rule `aerobic_cycles`."""
+
+    def after(*did: int, now_a_week: int = 100) -> Conditioning:
+        return conditioning([most(90, Wishes())] * 4, cycle_days=7, now_a_week=now_a_week, did=did)
+
+    first = after()
+    assert (first.asked_week, first.a_cycle, first.risen) == (100, 88, 0)
+    roomy = conditioning([most(200, Wishes())] * 4, cycle_days=7, now_a_week=100)
+    assert roomy.a_cycle == 100
+    # Three quarters of the minutes the plan had is enough, on whichever days. One less
+    # is not, and neither is having lifted: that is not asked about here at all.
+    assert after(66).risen == 1
+    assert after(65).risen == 0
+    assert after(MAX_BOUT_MIN).risen == 1
+    assert kept_up(75, 100)
+    assert not kept_up(74, 100)
+    assert not kept_up(30, 0)
+    # After a cycle that does not count the minutes stay, and never go down for it.
+    for missed in ((), (0,), (20,), (0, 0, 0)):
+        assert after(*missed) == first
+        assert after(MAX_BOUT_MIN, *missed).asked_week == after(MAX_BOUT_MIN).asked_week
+    # Each cycle is set against what the plan had in it by then. So somebody who does the
+    # same forty minutes every time stops rising once they are less than three quarters.
+    wide = [most(200, Wishes())] * 5
+    weeks = [
+        conditioning(wide, cycle_days=7, now_a_week=40, did=(40,) * cycles).a_cycle
+        for cycles in range(12)
+    ]
+    assert weeks == [40, 40, 45, 50, *[55] * 8]
+    assert kept_up(40, 50)
+    assert not kept_up(40, 55)
+
+
+def test_he_rises_as_the_rule_says_when_he_does_only_what_the_plan_shows() -> None:
+    """Whole minutes, blocks of five at least and days with no room take a little from
+    what the rule asks for. Doing all the plan shows has to count all the same, or he
+    would stand still for ever through no fault of his."""
+    shapes = (
+        (FOUR_OF_90, 8),
+        ((90,) * 6, 7),
+        ((30, 30, 90, 90), 7),
+        ((45,) * 5, 7),
+        ((60, 120), 2),
+        ((90,), 7),
+    )
+    for minutes, cycle_days in shapes:
+        rooms = [most(one, Wishes()) for one in minutes]
+        did: tuple[int, ...] = ()
+        plan = conditioning(rooms, cycle_days=cycle_days, now_a_week=None)
+        for done in range(1, 25):
+            did = (*did, plan.a_cycle)
+            plan = conditioning(rooms, cycle_days=cycle_days, now_a_week=None, did=did)
+            assert plan.risen == done, (minutes, cycle_days, done)
+        assert plan.full or plan.asked_week == CARDIO_AIM_MIN
+
+
+def test_his_plan_rises_with_what_he_did_and_each_kind_of_work_with_its_own() -> None:
+    """The sets rise with the cycles he lifted in and the aerobic work with the ones he
+    did it in: neither is earned by the other."""
+    today = MONDAY + timedelta(days=8 * 6)
+    days_off = [MONDAY + timedelta(days=8 * n + day) for n in range(6) for day in (4, 5, 6)]
+    lifted = Past(trained=tuple(days_off))
+    ran = Past(bouts=tuple(Bout(day=day, minutes=60) for day in days_off))
+    start = cycle_plan(HIM)
+    assert start is not None
+    assert plan_of(HIM, NO_PAST, today) == start
+    assert (cycles_of(HIM, lifted, today), cycles_of(HIM, ran, today)) == (6, 0)
+    stronger, fitter = plan_of(HIM, lifted, today), plan_of(HIM, ran, today)
+    assert stronger == cycle_plan(HIM, cycles_done=6)
+    assert fitter == cycle_plan(HIM, aerobic_done=(180,) * 6)
+    assert stronger is not None
+    assert fitter is not None
+    assert stronger.strength.aim > start.strength.aim == fitter.strength.aim
+    assert fitter.conditioning.a_cycle > start.conditioning.a_cycle
+    assert stronger.conditioning.a_cycle == start.conditioning.a_cycle
+    assert (stronger.conditioning.risen, fitter.conditioning.risen) == (0, 6)
+    # Without his shifts, or with something else missing, there is no plan to rise.
+    for lacking in (HIM.model_copy(update={"cycle": None}), HIM.model_copy(update={"goal": None})):
+        assert plan_of(lacking, ran, today) is None
+        assert cycles_of(lacking, lifted, today) == 0
 
 
 def test_what_he_does_now_is_where_it_starts() -> None:
@@ -260,8 +364,8 @@ def test_the_plan_of_his_cycle_lifts_in_what_is_left_and_carries_what_follows() 
     # Saying that he does none changes no session, so it is no other plan.
     assert cycle_plan(HIM.model_copy(update={"aerobic_week_minutes": 0})) == plan
     # Nor is a figure that his sessions, already full, have no room to follow.
-    full = cycle_plan(HIM, cycles_done=10)
-    more = cycle_plan(HIM.model_copy(update={"aerobic_week_minutes": 140}), cycles_done=10)
+    full = grown(HIM, 10)
+    more = grown(HIM.model_copy(update={"aerobic_week_minutes": 140}), 10)
     assert full is not None
     assert more is not None
     assert full.conditioning.asked_week != more.conditioning.asked_week
@@ -274,7 +378,7 @@ def test_the_plan_of_his_cycle_lifts_in_what_is_left_and_carries_what_follows() 
 
 
 def test_a_day_with_less_time_keeps_less_and_never_more_than_was_planned() -> None:
-    plan = cycle_plan(HIM.model_copy(update={"tight": TWO_TIGHT}), cycles_done=6)
+    plan = grown(HIM.model_copy(update={"tight": TWO_TIGHT}), 6)
     assert plan is not None
     day = plan.placement.days[0]
     usual, planned = plan.strength.sessions[0], plan.conditioning.sessions[0]
@@ -338,10 +442,10 @@ def test_the_lifting_gives_its_minutes_up_only_as_the_aerobic_work_needs_them() 
     usual = HIM.model_copy(update={"off_day_minutes": 120})
     # While what he asked for still fits the share, nothing changes for the lifting.
     assert cycle_plan(wants) == cycle_plan(usual)
-    assert cycle_plan(wants, cycles_done=8) == cycle_plan(usual, cycles_done=8)
+    assert grown(wants, 8) == grown(usual, 8)
     # Later the aerobic work passes the share. It has what he asked for, the lifting
     # has the rest, and the session still fits his minutes.
-    late, share = cycle_plan(wants, cycles_done=20), cycle_plan(usual, cycles_done=20)
+    late, share = grown(wants, 20), grown(usual, 20)
     assert late is not None
     assert share is not None
     assert [one.aerobic_min for one in share.conditioning.sessions] == [kept(120)] * 4
@@ -354,12 +458,12 @@ def test_the_lifting_gives_its_minutes_up_only_as_the_aerobic_work_needs_them() 
     assert late.conditioning.asked_week == CARDIO_AIM_MIN
     assert not late.conditioning.full
     # Asking for none gives the lifting everything, and nothing follows it.
-    none = cycle_plan(wants.model_copy(update={"aerobic_session_minutes": 0}), cycles_done=20)
+    none = grown(wants.model_copy(update={"aerobic_session_minutes": 0}), 20)
     assert none is not None
     assert [one.minutes for one in none.conditioning.sessions] == [0] * 4
     assert max(one.minutes for one in none.strength.sessions) > lifting(120)
     # Asking for fewer than the share is a ceiling from the first day.
-    few = cycle_plan(wants.model_copy(update={"aerobic_session_minutes": 15}), cycles_done=20)
+    few = grown(wants.model_copy(update={"aerobic_session_minutes": 15}), 20)
     assert few is not None
     assert [one.aerobic_min for one in few.conditioning.sessions] == [15] * 4
     assert few.conditioning.full
@@ -384,7 +488,7 @@ def test_moderate_is_told_as_the_source_gives_it() -> None:
 
 
 def planned(cycles_done: int = 0, **changed: object) -> CyclePlan:
-    plan = cycle_plan(HIM.model_copy(update=changed), cycles_done=cycles_done)
+    plan = grown(HIM.model_copy(update=changed), cycles_done)
     assert plan is not None
     return plan
 
@@ -468,7 +572,7 @@ def _shapes() -> Iterator[tuple[CyclePlan, Profile]]:
                     }
                 )
                 for done in (0, 6, 30):
-                    plan = cycle_plan(profile, cycles_done=done)
+                    plan = grown(profile, done)
                     assert plan is not None
                     yield plan, profile
 

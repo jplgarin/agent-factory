@@ -15,7 +15,15 @@ from core.trainer.conditioning import Follows, OwnDay, Stretch, Way, kept
 from core.trainer.cycle import day_of
 from core.trainer.exercises import BY_ID, Muscle, Pattern
 from core.trainer.intent import WORDS, Word
-from core.trainer.log import Day, Done, Proposal
+from core.trainer.log import (
+    MAX_BOUT_MIN,
+    MAX_BOUTS_REPORTED,
+    MAX_SETS_REPORTED,
+    Bout,
+    Day,
+    Done,
+    Proposal,
+)
 from core.trainer.measures import Measure, measurement
 from core.trainer.models import (
     Area,
@@ -37,6 +45,7 @@ from core.trainer.planning import CyclePlan, cycle_plan
 from core.trainer.profile import ASKED_IN_ORDER, Said, Topic, missing
 from core.trainer.reading import Unclear
 from core.trainer.schedule import SHORTEST_SESSION_MIN
+from tests.unit.test_trainer_conditioning import grown
 
 TODAY = date(2026, 12, 25)
 CYCLE = Cycle(work_days=4, off_days=4, first_work_day=date(2026, 12, 24))
@@ -94,6 +103,10 @@ FULLEST = EVERYTHING.model_copy(
 )
 
 
+RISES = (
+    "Sube un 10 % tras cada ciclo en que haces tres cuartas partes o más, hacia los 150 min"
+    " semanales que recomienda la OMS."
+)
 MOVED = Move(day=TODAY, to=TODAY + timedelta(days=5))
 CROWDED = Offer(
     move=MOVED, missed=TODAY, kind=Kind.UPPER, running=5, crowded=True, cut_to=45, aerobic_min=30
@@ -152,6 +165,13 @@ def test_every_answer_fits_what_a_reply_can_carry() -> None:
         words.today_lines(Profile(), TODAY, None),
         words.measure_lines([weight, arm], (Decimal("80.4"), 1)),
         words.undone_lines([weight, arm]),
+        words.bout_lines(
+            [Bout(day=TODAY - timedelta(days=5), minutes=MAX_BOUT_MIN)] * MAX_BOUTS_REPORTED,
+            TODAY,
+            so_far=MAX_BOUT_MIN,
+            planned=300,
+        ),
+        words.undone_bouts_lines([Bout(day=TODAY, minutes=30)], TODAY),
         words.doubt_lines([Topic.CYCLE, Topic.SHIFTS, Topic.TRAINING_DAYS, Measure.WEIGHT]),
         words.unclear_lines(list(Unclear)),
         words.question_lines([Topic.CYCLE], awaits_day=True),
@@ -167,7 +187,7 @@ def test_every_answer_fits_what_a_reply_can_carry() -> None:
         *(
             words.plan_lines(STRETCHED, plan, cycles_done=done)
             for done in (0, 30)
-            for plan in [cycle_plan(STRETCHED, cycles_done=done)]
+            for plan in [grown(STRETCHED, done)]
             if plan is not None
         ),
         *(
@@ -297,19 +317,27 @@ def test_the_plan_says_what_follows_the_lifting_and_where_it_is_going() -> None:
     # A day is told with all its minutes, and how many of them are lifting.
     first = plan.strength.sessions[0].minutes
     assert lines[1] == f"- Día libre 1: cuerpo completo, {first + 11} min, {first} de fuerza"
-    assert lines[-6:-2] == [
+    assert lines[-7:-2] == [
         "Cardio: 11 min después de las pesas, a ritmo moderado. Unos 38 min semanales.",
-        "Sube un 10 % cada ciclo que entrenes, hacia los 150 min semanales que recomienda la OMS.",
+        RISES,
+        "Para que cuente, apúntalo así: cardio 11.",
         "Parto de cero: si ya haces cardio, dime cuántos minutos a la semana.",
         words.NO_STRETCHING,
     ]
+    # Once it has risen he is told with how many cycles, and no longer that it starts from
+    # nothing: it goes by what he did.
+    for cycles, so_far in ((1, "1 ciclo"), (4, "4 ciclos")):
+        risen = told_of(OFF_DAYS, cycles)
+        (report,) = [line for line in risen if line.startswith("Para que cuente")]
+        assert report.endswith(f" Llevas {so_far}.")
+        assert not any(line.startswith("Parto de cero") for line in risen)
     # Once he has said what he does, nothing is assumed and nothing is asked.
     said = OFF_DAYS.model_copy(update={"aerobic_week_minutes": 0})
     assert not any(
         line.startswith("Parto de cero") for line in words.plan_lines(said, planned(said))
     )
     # When his sessions are full that is said, with what is recommended and is not there.
-    late = cycle_plan(OFF_DAYS, cycles_done=30)
+    late = grown(OFF_DAYS, 30)
     assert late is not None
     told = words.plan_lines(OFF_DAYS, late, cycles_done=30)
     assert (
@@ -320,10 +348,11 @@ def test_the_plan_says_what_follows_the_lifting_and_where_it_is_going() -> None:
     assert told[told.index(words.MORE_AEROBIC) - 1] == (
         "Es el cuarto de la sesión que le toca. La OMS recomienda 150 min semanales."
     )
-    assert not any(line.startswith(("Sube un 10 %", "Parto de cero")) for line in told)
+    rising = ("Sube un 10 %", "Para que cuente", "Parto de cero")
+    assert not any(line.startswith(rising) for line in told)
     # Once he has said how much he wants, a full session is full by his own word.
     capped = OFF_DAYS.model_copy(update={"aerobic_session_minutes": 15})
-    limit = cycle_plan(capped, cycles_done=30)
+    limit = grown(capped, 30)
     assert limit is not None
     own = words.plan_lines(capped, limit, cycles_done=30)
     assert "Cardio: 15 min después de las pesas, a ritmo moderado. Unos 52 min semanales." in own
@@ -333,7 +362,7 @@ def test_the_plan_says_what_follows_the_lifting_and_where_it_is_going() -> None:
     without = OFF_DAYS.model_copy(update={"aerobic_session_minutes": 0})
     bare = words.plan_lines(without, planned(without))
     assert words.NO_AEROBIC in bare
-    assert not any(line.startswith(("Sube un 10 %", "Parto de cero", "Es el")) for line in bare)
+    assert not any(line.startswith((*rising, "Es el")) for line in bare)
     assert bare[1].endswith(" min")
     assert words.said(Said(Topic.AEROBIC_SESSION, 45)) == "- cardio por sesión: hasta 45 minutos"
     assert words.said(Said(Topic.AEROBIC_SESSION, 0)) == "- cardio por sesión: ninguno"
@@ -345,7 +374,7 @@ def test_the_plan_says_what_follows_the_lifting_and_where_it_is_going() -> None:
     assert long.aerobic_session_minutes is None
     reached = words.plan_lines(long, planned(long))
     assert "Con eso estás en los 150 min semanales que recomienda la OMS." in reached
-    assert not any(line.startswith(("Sube un 10 %", "Es el")) for line in reached)
+    assert not any(line.startswith((*rising, "Es el")) for line in reached)
     # And sessions too short to keep anything say that they hold none.
     brief = OFF_DAYS.model_copy(update={"off_day_minutes": 24, "tight": (Tight.CALVES,)})
     none = words.plan_lines(brief, planned(brief))
@@ -359,7 +388,7 @@ def test_the_muscles_he_says_are_tight_are_named_with_how_long_they_are_held() -
         "Estiramientos al final de cada sesión: femorales y flexores de cadera, 30 s por lado."
         in words.plan_lines(two, planned(two))
     )
-    later = cycle_plan(two, cycles_done=4)
+    later = grown(two, 4)
     assert later is not None
     assert any(
         line.endswith("femorales y flexores de cadera, 2 x 30 s por lado.")
@@ -403,21 +432,54 @@ def test_a_session_ends_with_its_aerobic_work_and_then_its_stretches() -> None:
     )
     # The lifting is told as it was, and what follows comes after it and before the rest.
     assert lines[1 : len(plain) - 2] == plain[1:-2]
-    assert lines[-4:] == [
+    assert lines[-5:] == [
         "Después, cardio: 17 min a ritmo moderado, un 5 o 6 sobre 10. Vale andar deprisa, bici,"
         " elíptica, remo o correr.",
         "Para acabar, estira sin dolor: femorales y gemelos, 2 x 30 s por lado.",
         words.LEGEND,
         words.LOG_HINT,
+        "Apunta los minutos que hagas, así: cardio 17.",
     ]
+    # Once he has reported some today, that is what he is told instead.
+    did = words.session_lines(session, follows=follows, did=15)
+    assert did == [*lines[:-1], "Hoy ya has apuntado 15 min de cardio."]
     assert words.follows_lines(Follows()) == []
     assert words.follows_lines(Follows(stretches=(Stretch(Tight.CHEST, 1),))) == [
         "Para acabar, estira sin dolor: pecho, 30 s por lado."
     ]
-    # A session with nothing after it is told as before, with no word about lifting.
+    # A session with nothing after it is told as before, with no word about lifting, and
+    # one with stretches alone has no aerobic work to report.
     assert plain[0] == f"Sesión de hoy: cuerpo completo, {session.minutes} minutos."
-    # The longest day there can be still fits a reply.
-    assert 2 + 2 * MOST_SLOTS + 1 + 2 + 2 <= MAX_REPLY_LINES
+    for other in (Follows(), Follows(stretches=(Stretch(Tight.CHEST, 1),))):
+        assert words.session_lines(session, follows=other)[-1] == words.LOG_HINT
+
+
+def test_the_longest_day_there_can_be_is_told_whole() -> None:
+    """A reply is cut at its last line, so a day that did not fit would lose how he
+    reports it and nobody would notice."""
+    long = STRETCHED.model_copy(
+        update={"off_day_minutes": 240, "aerobic_session_minutes": None, "training_days": 2}
+    )
+    plan = planned(long)
+    session = max(plan.strength.sessions, key=lambda one: len(one.slots))
+    assert len(session.slots) == MOST_SLOTS
+    # Each exercise with the longest line on what he did of it last.
+    did = Day(TODAY, Decimal("222.5"), (12,) * MAX_SETS_REPORTED)
+    found = {one.exercise.id: Proposal(did, Decimal(225)) for one in session.slots}
+    lines = [
+        *words.today_lines(long, TODAY, day_of(CYCLE, TODAY)),
+        *words.session_lines(
+            session,
+            found=found,
+            follows=plan.conditioning.sessions[0],
+            planned=TODAY,
+            in_its_place=True,
+            sore=(Area.KNEE,),
+        ),
+    ]
+    wrapped = [part for line in lines for part in textwrap.wrap(line, MAX_LINE_CHARS)]
+    assert len(wrapped) <= MAX_REPLY_LINES
+    assert list(words.fitted(lines)) == wrapped
 
 
 def test_a_cycle_of_a_week_names_its_days_as_the_week_does() -> None:
@@ -504,7 +566,7 @@ def test_the_plan_says_how_many_cycles_he_has_trained_once_he_has() -> None:
     plan = planned(OFF_DAYS)
     first = words.plan_lines(OFF_DAYS, plan)
     assert any(line.startswith("Parte de unas 10 series") for line in first)
-    later = cycle_plan(OFF_DAYS, cycles_done=4)
+    later = grown(OFF_DAYS, 4)
     assert later is not None
     told = words.plan_lines(OFF_DAYS, later, cycles_done=4)
     assert any(
@@ -647,8 +709,8 @@ def test_a_plan_with_moved_sessions_is_whole_in_a_reply() -> None:
     session = words.session_lines(
         plan.strength.sessions[0], follows=plan.conditioning.sessions[0], planned=TODAY
     )
-    for done in (0, 30):
-        fullest = cycle_plan(FULLEST, cycles_done=done)
+    for done in (0, 1, 5, 9, 14, 30):
+        fullest = grown(FULLEST, done)
         assert fullest is not None
         assert fullest.conditioning.days
         told = words.plan_lines(FULLEST, fullest, cycles_done=done, moves=(MOVED,) * 4)
@@ -663,7 +725,7 @@ def test_a_plan_with_moved_sessions_is_whole_in_a_reply() -> None:
 
 
 def told_of(profile: Profile, cycles_done: int = 0) -> list[str]:
-    plan = cycle_plan(profile, cycles_done=cycles_done)
+    plan = grown(profile, cycles_done)
     assert plan is not None
     return words.plan_lines(profile, plan, cycles_done=cycles_done)
 
@@ -676,8 +738,10 @@ def test_the_plan_names_the_days_with_aerobic_work_and_says_where_it_is_going() 
     start = first.index(
         "Cardio: 22 min en 2 días sin pesas, a ritmo moderado. Unos 38 min semanales."
     )
-    assert first[start + 1 : start + 4] == [
-        "Sube un 10 % cada ciclo que entrenes, hacia los 150 min semanales que recomienda la OMS.",
+    assert first[start + 1 : start + 5] == [
+        RISES,
+        # With the minutes of a day of its own, which is where he does it now.
+        "Para que cuente, apúntalo así: cardio 22.",
         "Según suba irá a más días sin pesas y, si no cabe, después de las pesas.",
         "Parto de cero: si ya haces cardio, dime cuántos minutos a la semana.",
     ]
@@ -685,7 +749,7 @@ def test_the_plan_names_the_days_with_aerobic_work_and_says_where_it_is_going() 
     assert rest not in first
     # With every day he can use in use, the one that is left is told, and why.
     later = told_of(OWN_DAYS, 5)
-    assert "- Días de trabajo 2, 3 y 4: cardio, 22 min" in later
+    assert "- Días de trabajo 2, 3 y 4: cardio, 24 min" in later
     assert "Lo que no quepa en esos días irá después de las pesas." in later
     assert rest in later
     # Then both places hold it, and it is all that is recommended.
@@ -698,9 +762,11 @@ def test_the_plan_names_the_days_with_aerobic_work_and_says_where_it_is_going() 
     assert not any(line.startswith(("Según suba", "Lo que no quepa")) for line in late)
     # On the way there, not every session has some.
     assert any(
-        "30 min en 3 días sin pesas y 6 min después de las pesas en 2 sesiones," in line
+        "30 min en 3 días sin pesas y 5 min después de las pesas en 3 sesiones," in line
         for line in told_of(OWN_DAYS, 9)
     )
+    # What he is shown to report is a day of its own, and not the little after a session.
+    assert "Para que cuente, apúntalo así: cardio 30. Llevas 9 ciclos." in told_of(OWN_DAYS, 9)
     # An hour a day holds all of it, so nothing is said to go after the lifting.
     hour = OWN_DAYS.model_copy(update={"aerobic_work_day_minutes": 60})
     assert "Según suba irá a más días sin pesas." in told_of(hour)
@@ -787,11 +853,17 @@ def test_a_day_of_aerobic_work_says_how_long_how_hard_and_how() -> None:
         "Vale andar deprisa, bici, elíptica, remo o correr.",
         "Si corres, no pases de un 10 % más que tu carrera más larga del último mes. Si no has"
         " corrido, alterna con andar.",
+        "Apunta los minutos que hagas, así: cardio 22.",
+    ]
+    assert words.aerobic_day_lines(22, did=30) == [
+        *lines[:-1],
+        "Hoy ya has apuntado 30 min de cardio.",
     ]
     # With a sore knee he is told of nothing that loads it, and nothing of running.
     knee = words.aerobic_day_lines(22, sore=(Area.KNEE,))
     assert knee[1:] == [
-        "Por lo que te molesta, mejor andar deprisa, bici o elíptica, y para si te duele."
+        "Por lo que te molesta, mejor andar deprisa, bici o elíptica, y para si te duele.",
+        "Apunta los minutos que hagas, así: cardio 22.",
     ]
     assert not any("corr" in line for line in knee)
     # So is the aerobic work that follows a session.
@@ -802,6 +874,34 @@ def test_a_day_of_aerobic_work_says_how_long_how_hard_and_how() -> None:
     assert words.aerobic_day_lines(15, cut=True)[0].startswith(
         "Hoy no hay pesas. Toca cardio, recortado: 15 min "
     )
+
+
+def test_aerobic_work_he_reports_is_told_back_with_where_it_leaves_his_cycle() -> None:
+    today = Bout(day=TODAY, minutes=30)
+    monday = Bout(day=date(2026, 12, 21), minutes=20)
+    assert words.bout_lines([today], TODAY, so_far=52, planned=66) == [
+        "Apuntado: cardio, 30 min hoy.",
+        "Este ciclo llevas 52 de los 66 min de tu plan.",
+        words.UNDO_HINT,
+    ]
+    assert words.bout_lines([monday, today], TODAY, so_far=70, planned=66)[:2] == [
+        "Apuntado: cardio, 20 min el lunes 21 dic y 30 min hoy.",
+        "Este ciclo llevas 70 min: ya tienes los 66 de tu plan.",
+    ]
+    # Exactly what the plan has is all of it. With none in his plan there is nothing to
+    # set it against, and with no plan, or nothing of this cycle, nothing is said.
+    assert "ya tienes los 66" in words.bout_lines([today], TODAY, so_far=66, planned=66)[1]
+    assert words.bout_lines([today], TODAY, so_far=30)[1] == "Este ciclo llevas 30 min."
+    assert words.bout_lines([monday], TODAY) == [
+        "Apuntado: cardio, 20 min el lunes 21 dic.",
+        words.UNDO_HINT,
+    ]
+    assert words.undone_bouts_lines([today], TODAY) == [
+        "Quitado: cardio, 30 min hoy.",
+        "Sigue guardado como retirado: no se borra y ya no cuenta.",
+    ]
+    # He is told of the short form wherever he is told what the trainer takes.
+    assert any(line.startswith("- cardio 30: ") for line in words.HELP)
 
 
 def test_a_session_in_the_place_of_aerobic_work_says_so() -> None:

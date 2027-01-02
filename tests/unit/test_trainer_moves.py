@@ -36,6 +36,7 @@ from core.trainer.moves import (
 from core.trainer.planning import CyclePlan, cycle_plan
 from core.trainer.profile import Said, Topic, change, confirmed, with_move
 from core.trainer.schedule import SHORTEST_SESSION_MIN
+from tests.unit.test_trainer_conditioning import grown
 
 DAY = timedelta(days=1)
 MONDAY = date(2026, 12, 28)
@@ -379,7 +380,7 @@ def test_a_missed_session_goes_to_a_day_with_nothing_on_it_when_that_is_as_good(
     # that he misses the Monday, that same Sunday is as good as the Tuesday and comes first.
     two = HIM.model_copy(update={"training_days": 2, "off_day_minutes": 60})
     monday = MONDAY + 8 * DAY
-    plan = cycle_plan(two, cycles_done=6)
+    plan = grown(two, 6)
     assert plan is not None
     usual = moved(two, plan, missed=monday, today=monday - DAY)
     assert isinstance(usual, Offer)
@@ -387,7 +388,7 @@ def test_a_missed_session_goes_to_a_day_with_nothing_on_it_when_that_is_as_good(
     # Once the Sunday has aerobic work of its own and the Tuesday has nothing, it is the
     # Tuesday, with no less rest, no more days running and no fewer minutes.
     own = two.model_copy(update={"aerobic_work_day_minutes": 30, "aerobic_off_day_minutes": 30})
-    plan = cycle_plan(own, cycles_done=6)
+    plan = grown(own, 6)
     assert plan is not None
     assert aerobic_on(own, plan, monday - DAY) > 0 == aerobic_on(own, plan, monday + DAY)
     found = moved(own, plan, missed=monday, today=monday - DAY)
