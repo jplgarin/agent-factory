@@ -94,7 +94,9 @@ It is off until he writes it, because each sentence costs a little and is sent t
 model's provider. The agent needs its prompt, `prompts/message_reader.md`, copied from
 `config.example/spaces/personal/prompts/`.
 
-How often it names the right thing has not been measured on a labelled set yet.
+How often it names the right thing is counted on the made-up sentences the trainer's
+readers are measured on ([TRAINER.md](TRAINER.md#how-well-he-is-read)). The first run is
+still to be made.
 
 ## A file
 

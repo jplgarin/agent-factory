@@ -580,6 +580,24 @@ key in `.env`. Without the key it says so and keeps nothing.
 Each sentence a model reads is two small runs, one of each reader, on the bill like any
 other (`af spend`). Words and short measures cost nothing.
 
+## How well he is read
+
+What code does with a form is tested. Whether a model fills the form in right cannot be: it
+is measured. [evals/trainer/personal.yaml](../evals/trainer/personal.yaml) holds 89 made-up
+sentences, 76 for his trainer and 13 for something else, with what a careful person would
+read in each ([README](../evals/trainer/README.md)).
+
+`make trainer-live` gives them to the real models as the worker does, the step that says
+whose a sentence is and then the two readers, and counts three things above all: the
+sentences read whole and right, the ones something was taken from that he did not say, and
+the ones something was lost from without a word of it. It has a cheaper model read them
+too. It needs the space's key, some minutes and between one and two dollars, so it is run
+by hand, when a prompt or the model a reader runs on is to change.
+
+**It has not been run yet.** What the first run finds goes here. The rule by which the
+readers would move to a cheaper model is already written, so that the figures do not
+choose it ([README](../evals/trainer/README.md#when-a-cheaper-model-would-do)).
+
 ## Limits
 
 - **It is not medical advice.** It diagnoses nothing and prescribes nothing. The signs of
@@ -595,8 +613,8 @@ other (`af spend`). Words and short measures cost nothing.
 - **Whoever writes from his account writes as him.** They can add a false measure or
   change his profile, which he would see and undo, and nothing else. Telegram's two-step
   verification is the lock on that door.
-- **A reading is not measured yet.** There is no labelled set to say how often the reader
-  gets a sentence right.
+- **How often a sentence is read right is not known yet.** There is a set to count it on,
+  and no run of it ([above](#how-well-he-is-read)).
 - **Aerobic work goes on days with no lifting only if he asks for it.** Until then, with
   the quarter, sessions of 90 minutes hold about half of the 150 minutes a week the WHO
   recommends, and the plan says so and how to have more. Intervals and agility are not
@@ -664,6 +682,10 @@ other (`af spend`). Words and short measures cost nothing.
   a tool or a field for free text, and no agent's form is larger than we allow.
 - `make forms-live`: the real provider takes both forms. By hand, with the key, before a
   change to a form is merged. Nothing in CI can say this.
+- [tests/unit/test_trainer_eval.py](../tests/unit/test_trainer_eval.py): the made-up
+  sentences ask about everything the forms hold and none of them is in a prompt, what
+  counts as the same reading, and how a run is counted. How well the real models read them
+  is `make trainer-live`, by hand.
 - [tests/unit/test_trainer_boundary.py](../tests/unit/test_trainer_boundary.py): what its
   code may reach.
 - [tests/unit/test_trainer_evidence.py](../tests/unit/test_trainer_evidence.py): every

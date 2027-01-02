@@ -32,8 +32,8 @@ taking out of the inbox. A second agent, also without tools, drafts a reply to m
 sender expects one: code addresses it and puts it among the drafts, and only the owner
 sends. `af digest` shows the owner a day of his mail, with what needs him first, and
 `af mail shadow` what was recorded in shadow mode and not done. How well the model sorts
-is measured on forty synthetic messages per space (`make eval-live`), and that has not
-been run with a real model yet.
+is measured on forty synthetic messages per space (`make eval-live`,
+[the first run](docs/MAIL_TRIAGE.md#measuring-it)).
 
 The first use of all of it is a **job applications tracker** in the personal space
 ([docs/JOB_TRACKER.md](docs/JOB_TRACKER.md)): code picks out the mail that may be about an
@@ -166,7 +166,7 @@ Without a model key in `.env` the task ends at its first model call with `llm_no
 | `make test` | Unit, database and workflow tests with coverage (needs Docker; downloads Temporal's test servers once) |
 | `make test-integration` | Tests against the running stack |
 | `make migrate` | Create or update database roles, apply migrations |
-| `make eval` | Check the synthetic evaluation sets and measure what is code, the attacks included: what code is meant to stop, it stops. `make eval-live` asks the real model, and `make redteam-live` runs the attacks on it ([docs/REDTEAM.md](docs/REDTEAM.md)) |
+| `make eval` | Check the synthetic evaluation sets and measure what is code, the attacks included: what code is meant to stop, it stops. `make eval-live` asks the real model, `make redteam-live` runs the attacks on it ([docs/REDTEAM.md](docs/REDTEAM.md)), and `make trainer-live` counts how well what is written to the trainer is read ([docs/TRAINER.md](docs/TRAINER.md#how-well-he-is-read)) |
 | `make backup` | Seal a dump of the database, `.env` and the private configuration into your backup folder. `make backup-drill` restores the latest into a scratch database and checks it ([docs/BACKUP.md](docs/BACKUP.md)) |
 | `make llm-smoke` | One live model call through the runtime (needs `AF_ANTHROPIC_API_KEY`) |
 | `make forms-live` | Ask the real provider whether it takes the form every agent answers with. Run it before merging a change to a form: no test that fakes the provider can say this ([docs/RUNTIME.md](docs/RUNTIME.md#checked-against-the-real-api)) |
