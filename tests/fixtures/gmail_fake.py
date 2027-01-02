@@ -12,6 +12,8 @@ first real draft (docs/MAIL_TOOLS.md)."""
 import base64
 import json
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
@@ -26,6 +28,15 @@ from integrations.mail.gmail import API
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
 TOKEN = "ya29.synthetic-gmail-access-token"
 ADDRESS = "alex.example@example.com"
+
+
+def clock() -> Callable[[], datetime]:
+    """A clock that reads NOW when it is made and runs on from there, for a sync of this
+    fake's mail. By the real clock the messages would grow older with every day that
+    passes, until they fell out of the thirty days a mailbox is copied for. It runs and
+    does not stand still, because a sync tells what it has seen by when it saw it."""
+    made = time.monotonic()
+    return lambda: NOW + timedelta(seconds=time.monotonic() - made)
 
 
 def _error(status: int, reason: str, message: str) -> httpx.Response:

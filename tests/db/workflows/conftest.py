@@ -534,6 +534,8 @@ class MailAuth:
     # is off, as it is without a file. A test changes the one entry of `brain_settings`.
     brain: BrainActivities
     brain_settings: list[Brain]
+    # The day of the fake mailboxes, which the sync goes by.
+    clock: Callable[[], datetime]
     # Where the tracker writes its report. The folder is not there until a test makes it.
     reports_dir: Path | None = None
     # The database, where a test has it, to log in to as the space's gateway role: the
@@ -719,6 +721,7 @@ def mail_auth_for(
         space=space, engine=engine, mailboxes=lambda: mailboxes, keys=keys, google=oauth
     )
     access = GoogleAccess(space=space, engine=engine, keys=keys, google=oauth)
+    clock = gmail_fake.clock()
     sync = MailSyncActivities(
         space=space,
         engine=engine,
@@ -726,6 +729,7 @@ def mail_auth_for(
         access=access,
         http=gmail_http,
         imap=reached,
+        now=clock,
     )
     reach = MailReach(
         space=space,
@@ -810,6 +814,7 @@ def mail_auth_for(
         sources,
         BrainActivities(space=space, engine=engine, keys=keys, settings=lambda: brain_settings[0]),
         brain_settings,
+        clock,
         reports_dir,
     )
 
