@@ -145,12 +145,26 @@ def test_a_day_with_three_weigh_ins_counts_as_one_day() -> None:
     "text",
     [
         "me duele el pecho al subir escaleras",
+        "me duele mucho el pecho",
+        "me ha dolido un poco el pecho corriendo",
+        "tengo un dolor muy fuerte en el pecho",
         "Tengo OPRESIÓN en el pecho",
+        "noto pinchazos en el pecho",
+        "me aprieta el pecho",
         "me he desmayado entrenando",
         "casi me desmayé, perdí el conocimiento un momento",
+        "he perdido la consciencia unos segundos",
+        "casi pierdo el conocimiento al levantarme",
         "no puedo respirar bien",
+        "no podía coger aire",
+        "me faltaba el aire",
         "chest pain during the last set",
+        "my chest hurts",
         "I fainted after the run",
+        "I blacked out",
+        "I couldn't breathe",
+        # As an iPhone writes it.
+        "I can\u2019t breathe",
     ],
 )
 def test_a_sign_of_alarm_is_seen_by_code(text: str) -> None:
@@ -160,10 +174,33 @@ def test_a_sign_of_alarm_is_seen_by_code(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        "me duele el pecho y no son agujetas",
+        "no sé si son agujetas, pero me duele el pecho",
+        "it's not doms, I have chest pain",
+        # It is chest pain that sore muscles explain, and nothing else.
+        "tengo agujetas y me he desmayado",
+        "no puedo respirar, tengo agujetas",
+    ],
+)
+def test_the_word_for_sore_muscles_excuses_only_what_they_explain(text: str) -> None:
+    assert alarm_in(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "tengo agujetas en el pecho",
+        "me duele el pecho de las agujetas",
+        "my chest hurts, just sore muscles",
         "me duele la rodilla",
+        # Another part hurts, and the chest is what he trains.
+        "me duele el hombro al hacer pecho",
+        "me duele el codo cuando entreno el pecho",
         "hoy toca pecho",
+        "press de pecho 60 8 8 8",
         "pecho 104",
+        "este plan ha perdido el sentido",
+        "respiro mejor por la nariz",
         "estoy cansado",
         "",
     ],

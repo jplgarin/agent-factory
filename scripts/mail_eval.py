@@ -128,7 +128,7 @@ def load_cases(space: Space, folder: Path | None = None) -> tuple[Case, ...]:
     return cases
 
 
-def wilson(hits: int, total: int, z: float = Z) -> tuple[float, float]:
+def wilson(hits: float, total: float, z: float = Z) -> tuple[float, float]:
     """The Wilson score interval for `hits` out of `total`. It stays inside 0 and 1 and
     is not zero wide at 0 or at all of them, which matters with forty messages."""
     if total == 0:

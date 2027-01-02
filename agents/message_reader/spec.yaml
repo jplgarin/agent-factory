@@ -1,10 +1,11 @@
 # The message reader (docs/CONVERSATION.md). It reads one sentence the owner wrote to his
-# bot and says which thing of a short list he is asking for, or none of them. It holds no
-# tools and delegates to nobody: its answer is one word of the list, and code does the rest.
+# bot and says whether it tells of a sign of alarm, and which thing of a short list he is
+# asking for, or none of them. It holds no tools and delegates to nobody: its answer is a yes
+# or no and one word of the list, and code does the rest.
 id: message_reader
-description: Says which of a short list of things a sentence of the owner's asks for, or none of them.
+description: Says which of a short list of things a sentence of the owner's asks for, or none of them, and whether it tells of a sign of alarm.
 spaces: [personal]
-version: 0.1.0
+version: 0.2.0
 model: claude-haiku-5-5
 system_prompt_path: prompts/message_reader.md
 tools: []

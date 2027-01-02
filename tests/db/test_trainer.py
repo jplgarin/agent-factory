@@ -28,6 +28,7 @@ from apps.worker.trainer import ASKED_WINDOW, PENDING_LIFE, Claim, TrainerDesk
 from core.domain.space import Space
 from core.messaging.inbound import HELP_LINES, Command, Incoming
 from core.messaging.models import Channel, Message, Reply
+from core.messaging.reading import Heard
 from core.trainer import words_es as words
 from core.trainer.exercises import Exercise
 from core.trainer.measures import Measure
@@ -1790,15 +1791,17 @@ class Phone:
 
 
 class Sorter:
-    """The model that says which thing of the list a sentence is for."""
+    """The model that says which thing of the list a sentence is for, and whether it tells
+    of a sign of alarm."""
 
-    def __init__(self, *answers: Command | None) -> None:
+    def __init__(self, *answers: Command | Heard | None) -> None:
         self.answers = list(answers)
         self.read_: list[str] = []
 
-    async def read(self, text: str) -> Command | None:
+    async def read(self, text: str) -> Heard:
         self.read_.append(text)
-        return self.answers.pop(0)
+        answer = self.answers.pop(0)
+        return answer if isinstance(answer, Heard) else Heard(answer)
 
 
 class Canned:
@@ -1927,6 +1930,29 @@ async def test_a_sentence_reaches_the_trainer_and_so_does_the_answer_to_its_ques
         "the answer to markets",
     )
     assert "- Experiencia: intermedio" in await he.says("perfil")
+
+
+async def test_a_sign_of_alarm_the_first_reader_sees_is_answered_at_once(
+    engine: AsyncEngine, worker: asyncpg.Connection, account: str
+) -> None:
+    """It is for nothing of the list, as somebody writes it who feels like that. So it must
+    not hang on whose the sentence is, on there being a trainer, or on his readers."""
+    clock = Clock()
+    on, off = Desk(engine, account), Desk(engine, account, settings=Trainer(enabled=False))
+    for desk in (on.desk, off.desk, None):
+        felt = clock.written("se me va la cabeza y todo se pone negro", sender=account)
+        # And one that asks for something else in the same breath.
+        both = clock.written("me va a estallar el pecho, qué correos hay", sender=account)
+        phone = Phone(account, [felt, both])
+        sorter = Sorter(Heard(None, alarm=True), Heard(Command.MAIL, alarm=True))
+        await listening(engine, phone, clock, desk=desk, sorter=sorter).step()
+        assert len(sorter.read_) == 2
+        for message, answer in zip((felt, both), phone.carried, strict=True):
+            assert isinstance(answer, Reply)
+            assert list(answer.lines) == lines_of(words.ALARM)
+            # Nothing of it is left in the clear: not what he wrote, and not what he was told.
+            assert await record(worker, message) == (None, "trainer", "answered", NOT_KEPT, "sent")
+    assert (on.reader.shown, off.reader.shown) == ([], [])
 
 
 async def test_where_there_is_no_trainer_its_words_say_so_and_the_rest_goes_on(

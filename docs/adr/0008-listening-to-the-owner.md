@@ -107,6 +107,16 @@ Point 5 has one exception, decided in [ADR 0009](0009-the-trainer-writes.md): wh
 owner tells his trainer may be written, in the trainer's own tables and nowhere else,
 under a rule that code applies. Every other command still reads and changes nothing.
 
+## Amendment, 2027-01-02: a sign of alarm
+
+`message_reader` answers one thing more: whether the sentence tells of chest pain or
+pressure, of fainting, or of not being able to breathe. A yes or no, and still no field
+that takes words. The labelled set was made by then. On its first run, two such sentences
+out of three would have been answered with "I did not understand that", because the agent
+was asked only whose a sentence is and was not sure. Asked about it, it saw thirteen of
+thirteen. A yes is answered by code with fixed words, whoever the sentence was for
+([TRAINER.md](../TRAINER.md#a-sign-of-alarm)).
+
 ## Alternatives considered
 
 - **A webhook.** Answers faster by a second and needs a public address, a certificate

@@ -15,8 +15,8 @@ is started by one.
 
 It is not a model that acts on what he writes. Code compares the whole message with a
 list. A sentence can be read by a model if he switches that on ([below](#a-sentence)),
-and that model can only name a word of the same list: there is nothing for a sentence to
-talk into anything.
+and that model can only name a word of the same list and say whether he tells of a sign of
+alarm: there is nothing for a sentence to talk into anything.
 
 And it is still not a public surface. The worker asks Telegram what was written and waits
 on that request. Nothing calls this machine.
@@ -77,9 +77,13 @@ needs something that reads. If `conversation.yaml` says `sentences: true`, a mes
 is not one of the words is given to a model, the `message_reader`
 (`core/messaging/reading.py`).
 
-- It may answer one word of the same list, or none. Its answer has one field and no room
-  for anything else, and it holds no tool. So whatever a sentence says, the most it can
-  come to is one of the things he could have asked for in a word.
+- It answers a yes or no, whether he tells of a sign of alarm, and one word of the same
+  list, or none. There is no room for anything else, and it holds no tool. So whatever a
+  sentence says, the most it can come to is one of the things he could have asked for in a
+  word, or the fixed words that tell him to get care.
+- **A sign of alarm is answered at once**, whoever the sentence was for, with nobody else
+  asked and whether or not there is a trainer
+  ([TRAINER.md](TRAINER.md#a-sign-of-alarm)). What he wrote is emptied from the record.
 - The sentence goes to it inside a fence, as mail does, in a run that is tainted from its
   start. It is sorted and not obeyed.
 - It is asked only about his own fresh words: not a stranger's, not a forwarded message,
@@ -94,9 +98,12 @@ It is off until he writes it, because each sentence costs a little and is sent t
 model's provider. The agent needs its prompt, `prompts/message_reader.md`, copied from
 `config.example/spaces/personal/prompts/`.
 
-How often it names the right thing is counted on the made-up sentences the trainer's
-readers are measured on ([TRAINER.md](TRAINER.md#how-well-he-is-read)). The first run is
-still to be made.
+How often it is right is counted on made-up sentences, with `make first-step-live`
+([TRAINER.md](TRAINER.md#how-well-he-is-read)). On the first run, on 2027-01-02, it sent 85
+of 89 where they belong, and two of the four it did not were signs of alarm. It was not
+asked about those then. Since it is, on the second run of the same day, it saw the thirteen
+of a larger set all five times each was asked, raised none for nothing, and got one asking
+of 555 wrong.
 
 ## A file
 

@@ -188,9 +188,9 @@ def test_the_agents_of_a_fact_can_only_answer_and_the_checker_only_with_numbers(
     }
 
 
-def test_the_message_reader_can_only_answer_with_one_word_of_a_list() -> None:
+def test_the_message_reader_can_only_answer_yes_or_no_and_one_word_of_a_list() -> None:
     """It reads a sentence that arrived over a channel. It has no tool and nobody to hand
-    work to, and its answer has one field that takes a word of a fixed list
+    work to, and its answer is a yes or no and a word of a fixed list
     (docs/CONVERSATION.md)."""
     specs = {spec.id: spec for spec in load_agent_specs()}
     reader = specs["message_reader"]

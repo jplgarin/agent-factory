@@ -100,6 +100,8 @@ class Handled(StrEnum):
 class Verdict:
     outcome: Handled
     command: Command | None = None
+    # A model saw a sign of alarm in it (core/trainer/safety.py).
+    alarm: bool = False
 
 
 # The words each thing is asked for by, after `plain`. A whole message must be one of
