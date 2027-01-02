@@ -308,14 +308,18 @@ async def run_agent(
     registry: ToolRegistry | None = None,
     tools: ToolExecutor | None = None,
     brain: tuple[Entry, ...] = (),
+    model: str | None = None,
 ) -> RunResult:
     """One run of a shipped agent as the worker runs it: its spec, the prompt and the
     profile of `config_dir`, the runtime, and a brief that holds mail, so the run is
-    tainted from its start. Not durable, and nothing is recorded."""
+    tainted from its start. Not durable, and nothing is recorded. `model` runs it on
+    another model than its spec names, to compare the two."""
     known = registry or ToolRegistry(space, ())
     agent, context = context_of(
         space, agent_id, brief, config_dir=config_dir, registry=known, brain=brain
     )
+    if model is not None:
+        agent = agent.model_copy(update={"model": model})
     runtime = AgentRuntime(
         RunConfig(
             space=space,
